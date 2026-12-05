@@ -1,0 +1,55 @@
+# FM-1 Desktop
+
+A local Apple Silicon macOS player for VIBE WASM firmware, including compatible converted FM-1 firmware. It runs firmware and audio on the Mac, and can use an FM-1 running Link as a MIDI controller and secondary display. The native window uses Rune and Metal. See [the compatibility and benchmark notes](docs/COMPATIBILITY.md).
+
+## Run
+
+Open `dist/FM-1 Desktop.app` after packaging. Import a `.wasm` using **Import firmware…**, or drop it in the window. Click any item in the library to boot it. **Stop firmware** stops sound and saves the session. Click the same item to restart it.
+
+- Play the on-screen keys, use **A W S E D F T G Y H U J K** for short notes, or connect a CoreMIDI controller. The on-screen transport controls send events to the firmware. **Stop firmware** controls the desktop session.
+- Use the **Stage** tab on firmware that declares a stage. **Parameters** shows and edits values exposed through the VIBE parameter ABI.
+- With Link running on the FM-1, connect it via USB and enable **Link mirror**. The app uses the converted firmware's 240 × 240 image when it has one and letterboxes a VIBE display otherwise. Mirroring starts disabled each launch. Stock sends are limited to 128 bytes with one packet in flight.
+- Put songs or samples in `~/Library/Application Support/FM-1 Desktop/Media` and restart the firmware. Firmware with the SDK media API sees a read-only “Local media” source. The app loads up to 128 MiB and 2,048 entries at boot. `FM1_MEDIA` can point to a different read-only folder when launching from a shell.
+- The offline library and saved files are in `~/Library/Application Support/FM-1 Desktop`. Set `FM1_HOME` before launch to use a separate library and state. State is isolated by firmware content, so a firmware update begins with its own state.
+
+### Build and package
+
+Install Apple's Command Line Tools and Rust 1.99.1 or newer on Apple Silicon. The first build fetches locked dependencies. Subsequent builds work offline with a populated Cargo cache.
+
+```sh
+cargo build --locked
+cargo run --locked
+./scripts/package.sh
+open 'dist/FM-1 Desktop.app'
+```
+
+The packaging script builds a local release and verifies its ad-hoc signature. `FM1_BUILD_PROFILE=debug` packages a debug build. CLI commands also work via the bundle's `Contents/MacOS/fm1-desktop` binary.
+
+### Firmware sources
+
+Build `examples/example-synth` and `examples/example-seq` from the VIBE SDK at `1c7b938cc89b9ac505b376161244a4d4249eefec`, using Zig 0.13.0 and `sh tools/build.sh examples/example-synth` or `examples/example-seq`. Import the resulting `.wasm` files from the SDK's `build/` directory. The SDK examples and VIBE firmware come from their authors under their stated licenses.
+
+```sh
+# Show the public catalog. An explicit firmware ID downloads that firmware only.
+python3 scripts/hub-import.py
+python3 scripts/hub-import.py target/debug/fm1-desktop jiant felucca
+
+# Optional separate native raw-package runner, with a local virtual-flash file.
+target/debug/fm1-desktop raw /absolute/path/to/fm1-live /absolute/path/to/Firmware.fwsc
+```
+
+Raw packages run through the separately installed, MIT-licensed [fm1-live](https://github.com/joakimeriksson/fm1-emu) interpreter/JIT and use its own window. Converted FM-1 WASM from the Hub runs in the desktop window. The repository and app bundle contain no third-party firmware binaries. The local installation on this Mac includes the SDK synth, sequencer and stage examples, JIANT FM and Felucca in the separate application data library.
+
+### Acceptance
+
+```sh
+VIBE_SDK=/absolute/path/to/vibe-fm-sdk FM1_ACCEPT_DIR=/tmp/fm1-accept ./scripts/accept.sh
+FM1_CHECK_AUDIO=1 VIBE_SDK=/absolute/path/to/vibe-fm-sdk \
+  FM1_ACCEPT_DIR=/tmp/fm1-accept ./scripts/accept.sh
+```
+
+The first command runs tests, two real firmware replays, the mirror model, a Rune UI script and a Metal snapshot. The second also plays one second per firmware over the default CoreAudio output. Use a macOS desktop session that can see Metal and CoreAudio. [Timed virtual Link acceptance](docs/COMPATIBILITY.md#verification) uses the published Link package and the native emulator.
+
+## Physical validation
+
+Start with a device already running stock Link. Play keys and turn knobs before enabling the mirror. Enable it, switch between JIANT and Felucca, then stress controls during a whole-screen repaint. Watch for a missing lower screen, intermittent corruption, input lag and partial updates after reconnect. Launch the bundle binary from a terminal with `FM1_LINK_TRACE=1` to log host send and ACK times. Record the Link firmware revision and FM-1 hardware variant with any results.

@@ -1,0 +1,5 @@
+[
+  {"t": 0.05, "type": "click", "key": "firmware-1"},
+  {"t": 0.18, "type": "click", "key": "stop-session"},
+  {"t": 0.31, "type": "click", "key": "firmware-0"}
+]
