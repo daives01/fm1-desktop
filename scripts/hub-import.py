@@ -7,15 +7,14 @@ import subprocess
 import sys
 import tempfile
 from urllib.parse import urljoin, urlparse
-from urllib.request import urlopen
 
 BASE = "https://play.thefirmwarehub.com/"
 LIMIT = 64 * 1024 * 1024
 
 
 def fetch(url, limit):
-    with urlopen(url, timeout=30) as response:
-        data = response.read(limit + 1)
+    data = subprocess.check_output(["/usr/bin/curl", "-q", "-fsS", "--max-time", "60",
+                                    "--max-filesize", str(limit), url])
     if len(data) > limit:
         raise ValueError(f"Download exceeded the size limit: {url}")
     return data

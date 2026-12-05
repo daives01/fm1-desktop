@@ -1,0 +1,1336 @@
+{
+  "schema": 1,
+  "date_utc": "2026-12-05",
+  "index": "https://play.thefirmwarehub.com/firmware/index.json",
+  "firmware": [
+    {
+      "id": "echofield-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/echofield-vibe.wasm?v=20261203125136",
+      "name": "ECHOFIELD",
+      "version": "1.0.0",
+      "author": "PhilipsKnobs",
+      "license": "MIT",
+      "sha256": "753e2c509822162a5416592ebd607c0fe0e6bcfd407f6bbf1fb95f2721342672",
+      "bytes": 2307394
+    },
+    {
+      "id": "obervave",
+      "url": "https://play.thefirmwarehub.com/firmware/obervave.wasm?v=20261203183929",
+      "name": "OBERVAVE",
+      "version": "3.10.1",
+      "author": "zvenson",
+      "license": "GPL-3.0",
+      "sha256": "daa77510e6a0ca4c254aa1f479fbe6c6d71cb66221bb1e24cd0d027014ff5cdc",
+      "bytes": 1190190
+    },
+    {
+      "id": "arctic-scream-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/arctic-scream-vibe.wasm?v=20261203125136",
+      "name": "ARCTIC SCREAM",
+      "version": "2.2.0",
+      "author": "PolarPatch",
+      "license": "GPL-3.0",
+      "sha256": "06eb28ff36af97885bc93deb7ca16a83f67e4cc42c190d0c02c080751c007c22",
+      "bytes": 2788495
+    },
+    {
+      "id": "valve",
+      "url": "https://play.thefirmwarehub.com/firmware/valve.wasm?v=20261203125106",
+      "name": "VALVE",
+      "version": "0.9",
+      "author": "zvenson",
+      "sha256": "5bd55a19da4b8df855cc2c2167f5af58b182c14fba536648d08743ecc97c6c1b",
+      "bytes": 554872
+    },
+    {
+      "id": "boom",
+      "url": "https://play.thefirmwarehub.com/firmware/boom.wasm?v=20261203125106",
+      "name": "BOOM FM",
+      "version": "0.41",
+      "author": "zvenson",
+      "license": "GPL-3.0",
+      "sha256": "c532ffd24426d114a4ccbdc64ce0b7cc1c2d4483be4d4bf9916f8c0d8f26741a",
+      "bytes": 24170922
+    },
+    {
+      "id": "s1vave",
+      "url": "https://play.thefirmwarehub.com/firmware/s1vave.wasm?v=20261203125106",
+      "name": "S1VAVE",
+      "version": "2.0",
+      "author": "Andrew GG",
+      "license": "GPL-3.0",
+      "sha256": "020ec9d32ee52882f8fd607a19506d3070e07d63a8beab9d4eb3ca572c961c76",
+      "bytes": 717597
+    },
+    {
+      "id": "halo",
+      "url": "https://play.thefirmwarehub.com/firmware/halo.wasm?v=20261203125106",
+      "name": "HALO",
+      "version": "0.3",
+      "author": "zvenson",
+      "license": "GPL-3.0",
+      "sha256": "5ed65bacfe893a11e87d95411097edf04bc7ddd644a3e75f797e9b52ec5af6e2",
+      "bytes": 455065
+    },
+    {
+      "id": "player",
+      "url": "https://play.thefirmwarehub.com/firmware/player.wasm?v=20261203125106",
+      "name": "VIBE DJ",
+      "version": "2.8",
+      "author": "zvenson",
+      "license": "GPL-3.0",
+      "sha256": "4b1cc5cb589b711b4bf25b15a32a1106b643bbe57d2a44d7475bc46fd5c5b0ff",
+      "bytes": 756909
+    },
+    {
+      "id": "zp12n",
+      "url": "https://play.thefirmwarehub.com/firmware/zp12n.wasm?v=20261203125106",
+      "name": "ZP12",
+      "version": "3.1",
+      "author": "zvenson",
+      "license": "GPL-3.0",
+      "sha256": "c69da5a38aa9be7084f5756804821c5ae001e5b91de2245979a028902c9326e1",
+      "bytes": 952930
+    },
+    {
+      "id": "vox",
+      "url": "https://play.thefirmwarehub.com/firmware/vox.wasm?v=20261203125106",
+      "name": "VOX",
+      "version": "1.6",
+      "author": "zvenson",
+      "license": "GPL-3.0",
+      "sha256": "05789df826d9699d239abad0dbc04d6112e70131855bebb9855510840a03385d",
+      "bytes": 503379
+    },
+    {
+      "id": "doom",
+      "url": "https://play.thefirmwarehub.com/firmware/doom.wasm?v=20261203125106",
+      "name": "DOOM",
+      "version": "0.1",
+      "author": "zvenson",
+      "license": "GPL-3.0",
+      "sha256": "355a0ed158eb338a72394e2350670731775458f33d1ab98b2fd5107ccbcc598d",
+      "bytes": 1870038
+    },
+    {
+      "id": "performance-garden",
+      "url": "https://play.thefirmwarehub.com/firmware/performance-garden.wasm?v=20261203125136",
+      "name": "Mutable Dreams · Performance Garden",
+      "version": "0.18.0-preview",
+      "author": "Kid Bunka",
+      "license": "GPL-3.0-only",
+      "sha256": "6b6f9f92a47b118c0dfc87ecd3bbca723bbda1c2413467c32f2d26d36fedd5cd",
+      "bytes": 1012836
+    },
+    {
+      "id": "aisling-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/aisling-vibe.wasm?v=20261203125136",
+      "name": "AISLING",
+      "version": "1.7",
+      "author": "CU_STE",
+      "license": "GPL-3.0",
+      "sha256": "ff62dd5bbda8fe298696da17f260f4327fb9961ce335e0c848a78166d0413189",
+      "bytes": 1376584
+    },
+    {
+      "id": "kriechstrom-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/kriechstrom-vibe.wasm?v=20261203125136",
+      "name": "KRIECHSTROM",
+      "version": "0.5.21",
+      "author": "Grigorii Bezborodov",
+      "license": "GPL-3.0",
+      "sha256": "e570f5d415f8ffca69e63482f66178ce8a67aa3ccf6cb7613e17770a4f91ce89",
+      "bytes": 2109916
+    },
+    {
+      "id": "kracht-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/kracht-vibe.wasm?v=20261205130258",
+      "name": "KRACHT",
+      "version": "0.6.1",
+      "author": "S.Kracht",
+      "license": "GPL-3.0-or-later",
+      "sha256": "ea5239109c717d80f210e31ea6eddfd0d3de0ea98e0cf88d34acb35f7381f84a",
+      "bytes": 473299
+    },
+    {
+      "id": "mvane-yard-native",
+      "url": "https://play.thefirmwarehub.com/firmware/mvane-yard-native.wasm?v=20261204070259",
+      "name": "MVANE YARD NATIVE",
+      "version": "0.20",
+      "author": "Alex Enkerli",
+      "license": "GPL-3.0-only",
+      "sha256": "233138be45980451df0ae8d137a50b36cd91f1561e3fc278e4744432a9b6e29e",
+      "bytes": 1657059
+    },
+    {
+      "id": "polycercle-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/polycercle-vibe.wasm?v=20261203125136",
+      "name": "POLYCERCLE",
+      "version": "1.0.1",
+      "author": "Polycercle",
+      "license": "GPL-3.0",
+      "sha256": "fb93f0d91fba334ad43331c5c9389bbfb7554449a8c4cb510f63506106dcd3bd",
+      "bytes": 549492
+    },
+    {
+      "id": "sfx-forge-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/sfx-forge-vibe.wasm?v=20261203125136",
+      "name": "SFX FORGE",
+      "version": "1.7.2",
+      "author": "Cat Splat Studios",
+      "license": "GPL-3.0-or-later",
+      "sha256": "e06896756c24c573e3e261c24bad32dd2f19191c2b14df57fb64486bc5f45b8c",
+      "bytes": 285292
+    },
+    {
+      "id": "ghostchop-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/ghostchop-vibe.wasm?v=20261203125136",
+      "name": "GHOST CHOP",
+      "version": "0.2",
+      "author": "Bexx",
+      "license": "MIT",
+      "sha256": "bb3f8a8298a804db6be16d48a33f349584aca0fc7f76fba70e50662717128a00",
+      "bytes": 358370
+    },
+    {
+      "id": "drover-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/drover-vibe.wasm?v=20261203125136",
+      "name": "DROVER",
+      "version": "0.1",
+      "author": "CU_STE",
+      "license": "Apache-2.0",
+      "sha256": "e05e1830f43c20feb14513676c6b80fd1e836f7590975b9de99f3b081eabff90",
+      "bytes": 296760
+    },
+    {
+      "id": "pulsar-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/pulsar-vibe.wasm?v=20261203125137",
+      "name": "PULSAR",
+      "version": "1.1.2",
+      "author": "Polaris Sound Lab",
+      "license": "AGPL-3.0-or-later",
+      "sha256": "34dad5fa4eabf5b6c598df8751e96721f757ca99a82cb4d3e012b47cc15a844f",
+      "bytes": 3404506
+    },
+    {
+      "id": "andromeda-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/andromeda-vibe.wasm?v=20261203125137",
+      "name": "ANDROMEDA",
+      "version": "1.1.2",
+      "author": "Polaris Sound Lab",
+      "license": "AGPL-3.0-or-later",
+      "sha256": "7ffedf023ea03cd771cbbca702d71bee0b5db000a9aab0cad3c46fd52c6358f6",
+      "bytes": 837500
+    },
+    {
+      "id": "ison-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/ison-vibe.wasm?v=20261204155101",
+      "name": "ISON",
+      "version": "1.1",
+      "author": "Akashic Trance Machines",
+      "license": "MPL-2.0",
+      "sha256": "01a74787ea0239f1bddf1e5db04a4c69457233c080fa8e9c3b2497c631406caa",
+      "bytes": 564635
+    },
+    {
+      "id": "sf2-player-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/sf2-player-vibe.wasm?v=20261204160952",
+      "name": "SF2 PLAYER",
+      "version": "1.2.1",
+      "author": "Kester Simm",
+      "license": "Apache-2.0 AND MIT",
+      "sha256": "4479d03d68e0afc73a2600ec6c286c04941e360bb563209487935a3d6712caef",
+      "bytes": 425159
+    },
+    {
+      "id": "bar-rock-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/bar-rock-vibe.wasm?v=20261204160955",
+      "name": "BAR-ROCK",
+      "version": "1.4.1",
+      "author": "Kester Simm",
+      "license": "Apache-2.0",
+      "sha256": "fbfedb5566d8cf62dbd9972f1e819a04beeef64f05008e99da6397f78899051f",
+      "bytes": 357259
+    },
+    {
+      "id": "bar-fly-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/bar-fly-vibe.wasm?v=20261204160959",
+      "name": "BAR-FLY",
+      "version": "1.1.0",
+      "author": "Kester Simm",
+      "license": "Apache-2.0; Nuked-OPL3 LGPL-2.1-or-later; bank data MIT/DMXOPL",
+      "sha256": "631d97f79f720fcc3f238223d9943d60c2386f2516a67241967c908b52f9ab23",
+      "bytes": 423986
+    },
+    {
+      "id": "wah-wah-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/wah-wah-vibe.wasm?v=20261204161002",
+      "name": "wah-wah",
+      "version": "1.2.0",
+      "author": "Kester Simm",
+      "license": "Apache-2.0",
+      "sha256": "8577e29db0abb42ae8986f72f7b989e11cab98df73881d0818c38d328ab0d223",
+      "bytes": 318507
+    },
+    {
+      "id": "funky-train-vibe",
+      "url": "https://play.thefirmwarehub.com/firmware/funky-train-vibe.wasm?v=20261204161006",
+      "name": "FUNKY-TRAIN",
+      "version": "1.0.2",
+      "author": "Kester Simm",
+      "license": "Apache-2.0",
+      "sha256": "06a3832a4c282ef69858f0875b575ecafa31919ca2b60a1696a504dfe4a09a09",
+      "bytes": 350751
+    },
+    {
+      "id": "sloop",
+      "url": "https://play.thefirmwarehub.com/firmware/sloop.wasm?v=da93c3d17d",
+      "name": "SLOOP",
+      "version": "v2.8.5",
+      "author": "isod89",
+      "license": "GPL-3.0",
+      "sha256": "da93c3d17d0404f123c6fbaae69633153c833a2e46821ae3bd6fabff2792cc42",
+      "bytes": 826210
+    },
+    {
+      "id": "jiant",
+      "url": "https://play.thefirmwarehub.com/firmware/jiant.wasm?v=c0679ae0dd",
+      "name": "JIANT FM",
+      "version": "V10.8.82",
+      "author": "juanjiant-bit",
+      "license": "GPL-3.0",
+      "sha256": "c0679ae0dde9839066b1aa2e90a33caa17ffc72ed99621bfb983dcecbaca6884",
+      "bytes": 1361779
+    },
+    {
+      "id": "skiff",
+      "url": "https://play.thefirmwarehub.com/firmware/skiff.wasm?v=9ba9da47eb",
+      "name": "Skiff",
+      "version": "v2.7.2",
+      "author": "illuminus5",
+      "license": "GPL-3.0",
+      "sha256": "9ba9da47eb47c91f610985ae42e47f4b80fea849ab032491470fe182d5072fa8",
+      "bytes": 1285839
+    },
+    {
+      "id": "felucca",
+      "url": "https://play.thefirmwarehub.com/firmware/felucca.wasm?v=2d5ddc5922",
+      "name": "Felucca",
+      "version": "v1.8.4",
+      "author": "Leo Kuroshita (Hügelton Instruments)",
+      "license": "GPL-3.0",
+      "sha256": "2d5ddc59228de163608d1ea6e95306fa14b44f7292561f070bab51229bb7d7ff",
+      "bytes": 1068356
+    },
+    {
+      "id": "amb",
+      "url": "https://play.thefirmwarehub.com/firmware/amb.wasm?v=84904e01de",
+      "name": "AMB-1",
+      "version": "v1.3.3",
+      "author": "Charles Vestal",
+      "license": "MPL-2.0",
+      "sha256": "84904e01de3cbd585be837e699e84039ab6fe2b671661a732ffc513101479a2c",
+      "bytes": 257889
+    },
+    {
+      "id": "fmini",
+      "url": "https://play.thefirmwarehub.com/firmware/fmini.wasm?v=bde1e09600",
+      "name": "FMini-1",
+      "version": "v2.6.0",
+      "author": "Ruppert",
+      "license": "GPL-3.0",
+      "sha256": "bde1e096008ff845948429114ef1dbac4af07e3a3124d83ce9913d9c63930e4e",
+      "bytes": 762941
+    },
+    {
+      "id": "x0x",
+      "url": "https://play.thefirmwarehub.com/firmware/x0x.wasm?v=3f81f24c93",
+      "name": "X0X",
+      "version": "v1.3.1",
+      "author": "Charles Vestal",
+      "license": "GPL-3.0",
+      "sha256": "3f81f24c9340ea3c72adbf1561f03e825719ba2e2018ed16e3edd8a8a95d2d9c",
+      "bytes": 759924
+    },
+    {
+      "id": "coralflower",
+      "url": "https://play.thefirmwarehub.com/firmware/coralflower.wasm?v=f5a33944c7",
+      "name": "CoralFlower",
+      "version": "v0.7.1",
+      "author": "FicusFicusov",
+      "license": "GPL-3.0",
+      "sha256": "f5a33944c7520c2d74b71f0e8f822095ad2c20eb61ea543000aaf7d16f3e30ee",
+      "bytes": 810419
+    },
+    {
+      "id": "melodee",
+      "url": "https://play.thefirmwarehub.com/firmware/melodee.wasm?v=a42b830e1b",
+      "name": "Melodee",
+      "version": "v1.6.1",
+      "author": "keremimo",
+      "license": "GPL-3.0",
+      "sha256": "a42b830e1bfd3a21cb2b960b69927c9b96dcb498ab9bf6fd1a5e9a3eb1bd835b",
+      "bytes": 1527621
+    },
+    {
+      "id": "clipper",
+      "url": "https://play.thefirmwarehub.com/firmware/clipper.wasm?v=20261203125106",
+      "name": "Clipper",
+      "version": "1.3.1",
+      "author": "isod89",
+      "license": "GPL-3.0",
+      "sha256": "87dc0c9cc78d2692a0b9ca574b273d4e382e6b252ff91aa131b2052aa0b461f2",
+      "bytes": 785995
+    },
+    {
+      "id": "frasil",
+      "url": "https://play.thefirmwarehub.com/firmware/frasil.wasm?v=ff4a32bb18",
+      "name": "FRASIL",
+      "version": "v3.4.1",
+      "author": "Styves Goupil",
+      "license": "MPL-2.0",
+      "sha256": "ff4a32bb18de624e6688170f821a0c89b6c0bc952ed7ed357f8251f8fc566248",
+      "bytes": 1000621
+    },
+    {
+      "id": "grimm",
+      "url": "https://play.thefirmwarehub.com/firmware/grimm.wasm?v=4dffaef693",
+      "name": "GR!MM",
+      "version": "v3.0",
+      "author": "GR!MM",
+      "license": "GPL-3.0",
+      "sha256": "4dffaef6935c8a7a2f9e45374339ffeed553ba3d40bae9aadc9309c03566973e",
+      "bytes": 929758
+    },
+    {
+      "id": "choralroot",
+      "url": "https://play.thefirmwarehub.com/firmware/choralroot.wasm?v=20261203125106",
+      "name": "ChoralRoot",
+      "version": "0.29.2",
+      "author": "Quixotic7",
+      "license": "GPL-3.0",
+      "sha256": "ddd3a3557e7c05a7ed8da4ddaddfbfffa933071f1a8699db5855d6bf2b1d022c",
+      "bytes": 1171471
+    },
+    {
+      "id": "ghoulbox-fm1-dungeon-synth",
+      "url": "https://play.thefirmwarehub.com/firmware/ghoulbox-fm1-dungeon-synth.wasm?v=20261203125106",
+      "name": "GHOULBOX",
+      "version": "v2.4",
+      "author": "Jason Persinger",
+      "license": "GPL-3.0",
+      "sha256": "2b52e6e19ae8af69069944c598c07fff997a8f2761103e0bf0811752a340b2b3",
+      "bytes": 1052403
+    },
+    {
+      "id": "loom",
+      "url": "https://play.thefirmwarehub.com/firmware/loom.wasm?v=e39b6007bd",
+      "name": "LOOM-8",
+      "version": "v0.24.1",
+      "author": "Charles Vestal",
+      "license": "MPL-2.0",
+      "sha256": "e39b6007bd2ed8d0821e0a9372f83926c4b6ab816a3401126010436b9d67fcbf",
+      "bytes": 1335763
+    },
+    {
+      "id": "niagara",
+      "url": "https://play.thefirmwarehub.com/firmware/niagara.wasm?v=37a7f5948b",
+      "name": "Niagara Drift",
+      "version": "v0.3.1",
+      "author": "Evan Yerburgh",
+      "license": "GPL-3.0",
+      "sha256": "37a7f5948b4b95c38adb50e4c0012d82ba3974fac201431954466c1407aef39d",
+      "bytes": 587666
+    },
+    {
+      "id": "tonitor",
+      "url": "https://play.thefirmwarehub.com/firmware/tonitor.wasm?v=20261203125106",
+      "name": "Tonitor",
+      "version": "2026.11.10",
+      "author": "Nuno Zimas",
+      "license": "GPL-3.0",
+      "sha256": "8e28146bfa0d8b68161eb0ab6d29cd86c7aece87fe7477dd24b6fef53e156641",
+      "bytes": 1102698
+    },
+    {
+      "id": "dub",
+      "url": "https://play.thefirmwarehub.com/firmware/dub.wasm?v=28d69df60b",
+      "name": "DUB-1",
+      "version": "v1.5.0",
+      "author": "sbegueria",
+      "license": "GPL-3.0",
+      "sha256": "28d69df60bab39226fe3385abefa099da4044ab4cb79a9af0016819065282880",
+      "bytes": 655238
+    },
+    {
+      "id": "zen-1",
+      "url": "https://play.thefirmwarehub.com/firmware/zen-1.wasm?v=20261203125106",
+      "name": "ZEN-1",
+      "version": "1.2",
+      "author": "aceyprime",
+      "license": "GPL-3.0",
+      "sha256": "36cfa8553b81d6d6a02590b099b4658a37438f5b1be40c13a04ee8a46e7d58dc",
+      "bytes": 805926
+    },
+    {
+      "id": "spampy",
+      "url": "https://play.thefirmwarehub.com/firmware/spampy.wasm?v=66e77689a9",
+      "name": "SPAMPY",
+      "version": "v1.2-r080",
+      "author": "Spampy-Droid",
+      "license": "GPL-3.0",
+      "sha256": "66e77689a9d5e1740df271fef1732ab5896f8ed43614ce3afaacf634e90b49aa",
+      "bytes": 848217
+    },
+    {
+      "id": "fart-machine-one",
+      "url": "https://play.thefirmwarehub.com/firmware/fart-machine-one.wasm?v=3b5a6b6c87",
+      "name": "Fart Machine One",
+      "version": "V1.1.0",
+      "author": "adamcharleswilsonmusic-code",
+      "license": "GPL-3.0",
+      "sha256": "3b5a6b6c87e5c9cbe60f4deeef22d50b8daa1522265f91925cf926254c40866f",
+      "bytes": 421489
+    },
+    {
+      "id": "h1",
+      "url": "https://play.thefirmwarehub.com/firmware/h1.wasm?v=ab870e0e73",
+      "name": "h1",
+      "version": "v0.4.0",
+      "author": "Jake Handy",
+      "license": "MIT",
+      "sha256": "ab870e0e738d44e904336cc90dd358d1da7a332cd502c8ce21c426a53b69bf10",
+      "bytes": 826653
+    },
+    {
+      "id": "nachtfahrt",
+      "url": "https://play.thefirmwarehub.com/firmware/nachtfahrt.wasm?v=f8378334ea",
+      "name": "NACHTFAHRT",
+      "version": "v1.0.2",
+      "author": "Cranky Man",
+      "license": "GPL-3.0",
+      "sha256": "f8378334eae5f7284fbbb6734a607c1d6d703753b92944122ea3b0c888dd2f26",
+      "bytes": 618016
+    },
+    {
+      "id": "hyp1",
+      "url": "https://play.thefirmwarehub.com/firmware/hyp1.wasm?v=20261203125106",
+      "name": "HYP-1",
+      "version": "v1.5.62",
+      "author": "RedtailWorks",
+      "license": "GPL-3.0",
+      "sha256": "843ed1f9f9be78ad6f993211de860cc62f973468194d99c0c950f483403e118f",
+      "bytes": 326912
+    },
+    {
+      "id": "hortator",
+      "url": "https://play.thefirmwarehub.com/firmware/hortator.wasm?v=20261203125106",
+      "name": "Hortator",
+      "version": "1.0.1",
+      "author": "DEADACTIVE",
+      "license": "GPL-3.0",
+      "sha256": "1152e99c18946d18c0fb6d84f5416d1c05a9eece8b3511275adb874587ff048c",
+      "bytes": 800642
+    },
+    {
+      "id": "fomni",
+      "url": "https://play.thefirmwarehub.com/firmware/fomni.wasm?v=4ccad08596",
+      "name": "FoMni",
+      "version": "v0.5",
+      "author": "Charles Vestal",
+      "license": "GPL-3.0",
+      "sha256": "4ccad08596a6b7bd5eae27709787b296c5d72eded5b6addbab8a309f2dfd5c16",
+      "bytes": 267659
+    },
+    {
+      "id": "ravel",
+      "url": "https://play.thefirmwarehub.com/firmware/ravel.wasm?v=fa2d3ed5b1",
+      "name": "Ravel",
+      "version": "v0.8.4",
+      "author": "De-Pattern",
+      "license": "GPL-3.0",
+      "sha256": "fa2d3ed5b1234fb5f759a1bc4df3e32cf9cce9edac6959c154631ca5eb30116d",
+      "bytes": 773956
+    },
+    {
+      "id": "choppah",
+      "url": "https://play.thefirmwarehub.com/firmware/choppah.wasm?v=643f73e9fe",
+      "name": "CHOPPAH",
+      "version": "v1.4.1",
+      "author": "Laurens Profittlich",
+      "license": "MPL-2.0",
+      "sha256": "643f73e9fe374ad76fa2cbae46dc747148e062bf02e7842511b6f3fe42abb404",
+      "bytes": 426754
+    },
+    {
+      "id": "mono2k",
+      "url": "https://play.thefirmwarehub.com/firmware/mono2k.wasm?v=a43838bb42",
+      "name": "MONO2K",
+      "version": "v1.4.2",
+      "author": "Iñigo Hernandez",
+      "license": "GPL-3.0",
+      "sha256": "a43838bb423e37376391ff6fe11d06ae1a1e3ec9a5b68d9ec53e6af442ee2a97",
+      "bytes": 690388
+    },
+    {
+      "id": "loafbreaker",
+      "url": "https://play.thefirmwarehub.com/firmware/loafbreaker.wasm?v=f525aa76db",
+      "name": "LOAF BREAKER",
+      "version": "loaf-v0.9.122",
+      "author": "FLEXOR",
+      "license": "MPL-2.0",
+      "sha256": "f525aa76db137cfda98750be01731da17ca0caff3fbeac065a60f6aba1bede42",
+      "bytes": 1067115
+    },
+    {
+      "id": "karma",
+      "url": "https://play.thefirmwarehub.com/firmware/karma.wasm?v=300799f4de",
+      "name": "KARMA",
+      "version": "v3.1.6",
+      "author": "Ariel Muchnik",
+      "license": "GPL-3.0",
+      "sha256": "300799f4de77303252059fd23b8b57f1a264f875c01994ca0e3574e9b9822e71",
+      "bytes": 968551
+    },
+    {
+      "id": "dark1",
+      "url": "https://play.thefirmwarehub.com/firmware/dark1.wasm?v=a4c58e04e1",
+      "name": "DARK-1",
+      "version": "v1.0.7",
+      "author": "Polystellarflow",
+      "license": "GPL-3.0",
+      "sha256": "a4c58e04e1581d30ffe0ea60dc7cec80afd12205ce42af8a7972e122f8685ca9",
+      "bytes": 673693
+    },
+    {
+      "id": "dxsloop",
+      "url": "https://play.thefirmwarehub.com/firmware/dxsloop.wasm?v=89e8a0b401",
+      "name": "sloopDX",
+      "version": "v4.0.2",
+      "author": "zvenson",
+      "license": "GPL-3.0",
+      "sha256": "89e8a0b40136a4b7c7217545748215f7bc8e451481a3fc6688005aec4e6b57eb",
+      "bytes": 522623
+    },
+    {
+      "id": "atek303",
+      "url": "https://play.thefirmwarehub.com/firmware/atek303.wasm?v=3f7fc3c387",
+      "name": "ATEK303",
+      "version": "atek303-v1.6.1",
+      "author": "Animatek",
+      "license": "GPL-3.0",
+      "sha256": "3f7fc3c387161c815475434a253e10b55e518415d5fde003f793de9a4f7c400c",
+      "bytes": 351672
+    },
+    {
+      "id": "guru600",
+      "url": "https://play.thefirmwarehub.com/firmware/guru600.wasm?v=adb23c609f",
+      "name": "Guru-600",
+      "version": "v1.4.3",
+      "author": "Marc Massé",
+      "license": "GPL-3.0",
+      "sha256": "adb23c609f9475b1f1dfdd0e5821b3f4adb1ccaf4bb7af09dbeac1a8a8861130",
+      "bytes": 1120813
+    },
+    {
+      "id": "fmel",
+      "url": "https://play.thefirmwarehub.com/firmware/fmel.wasm?v=2af668e049",
+      "name": "FMEL-1",
+      "version": "v1.3",
+      "author": "Antonio Altea",
+      "license": "GPL-3.0",
+      "sha256": "2af668e0498a4ba3900763fbcdcc119206c9e0392a43f4712c37a51825de61aa",
+      "bytes": 673401
+    },
+    {
+      "id": "monk",
+      "url": "https://play.thefirmwarehub.com/firmware/monk.wasm?v=e28c087cf9",
+      "name": "MONK-1",
+      "version": "v0.10.1",
+      "author": "Charles Vestal",
+      "license": "GPL-3.0",
+      "sha256": "e28c087cf9bd63d963dcf89ce6158b1e8bc0fb7266ac16f6f21488604adbd045",
+      "bytes": 414499
+    },
+    {
+      "id": "fimba",
+      "url": "https://play.thefirmwarehub.com/firmware/fimba.wasm?v=20261203125106",
+      "name": "FiMba-1",
+      "version": "v0.7.0",
+      "author": "jadamsowers",
+      "license": "GPL-3.0",
+      "sha256": "4701085e0b95d63ff0d2b1eb8abf76e0c3ad865c5c68e027a9658e07757a1d09",
+      "bytes": 244333
+    },
+    {
+      "id": "tessera",
+      "url": "https://play.thefirmwarehub.com/firmware/tessera.wasm?v=4429f3c6e5",
+      "name": "Tessera",
+      "version": "v3.7.6",
+      "author": "Theo Dainis (Rastapopolix)",
+      "license": "GPL-3.0",
+      "sha256": "4429f3c6e5258753baa88e6da01863b74cffd991cf120b09bfb96c28f1edb4aa",
+      "bytes": 1722439
+    },
+    {
+      "id": "cs-1",
+      "url": "https://play.thefirmwarehub.com/firmware/cs-1.wasm?v=20261203125106",
+      "name": "CS-1",
+      "version": "2026.10.22",
+      "author": "twochannels",
+      "license": "GPL-3.0",
+      "sha256": "e91bafe64a3f54f2f86c758b950314285ccd93da41ab8a70a799e1bdc6f76a9b",
+      "bytes": 168944
+    },
+    {
+      "id": "penumbra",
+      "url": "https://play.thefirmwarehub.com/firmware/penumbra.wasm?v=fd751d0133",
+      "name": "Penumbra",
+      "version": "v1.14",
+      "author": "Lunar Eclipse Forge",
+      "license": "GPL-3.0",
+      "sha256": "fd751d0133b78d4b8e591f15003ba04a0baf3b53a43215f10d96aee2eb84290d",
+      "bytes": 460566
+    },
+    {
+      "id": "chipbox",
+      "url": "https://play.thefirmwarehub.com/firmware/chipbox.wasm?v=2b3565e791",
+      "name": "Chipbox",
+      "version": "v1.7.0-signatureshowcase",
+      "author": "pbarilla",
+      "license": "GPL-3.0",
+      "sha256": "2b3565e79116503654a4c286b5ce62a18e8a68c49e177de9cc1684afe80a2c62",
+      "bytes": 926607
+    },
+    {
+      "id": "golana",
+      "url": "https://play.thefirmwarehub.com/firmware/golana.wasm?v=20261203125106",
+      "name": "Golana",
+      "version": "1.5.1",
+      "author": "Gadlele",
+      "license": "GPL-3.0",
+      "sha256": "468d8e036a7feb4c307d4e4ac88e1b1bd2d6a2ff38243f94bbb7d3abfea7fd60",
+      "bytes": 977458
+    },
+    {
+      "id": "fumi",
+      "url": "https://play.thefirmwarehub.com/firmware/fumi.wasm?v=75a7cc15e8",
+      "name": "FuMi-1",
+      "version": "fumi-1.1.0",
+      "author": "cartesive",
+      "license": "GPL-3.0",
+      "sha256": "75a7cc15e8c5edce07e0e8667a07336de20dbaf69ee8fff071ad71eb9b988816",
+      "bytes": 296644
+    },
+    {
+      "id": "orbit",
+      "url": "https://play.thefirmwarehub.com/firmware/orbit.wasm?v=367f9e5af6",
+      "name": "ORBIT",
+      "version": "v1.0.1B",
+      "author": "dspaudio",
+      "license": "GPL-3.0",
+      "sha256": "367f9e5af61ea694c518b35d4bf94993996ebe98247b0ef6d21c409183d7646c",
+      "bytes": 962150
+    },
+    {
+      "id": "frodhes",
+      "url": "https://play.thefirmwarehub.com/firmware/frodhes.wasm?v=c27b6128ef",
+      "name": "Frodhes",
+      "version": "v0.9.17",
+      "author": "Leonardo Mirabal",
+      "license": "GPL-3.0",
+      "sha256": "c27b6128efe0558b5227b0d0d408fa34571dbfb0242fb946feb04967723d458a",
+      "bytes": 754432
+    },
+    {
+      "id": "hadal1",
+      "url": "https://play.thefirmwarehub.com/firmware/hadal1.wasm?v=70c28c3e9b",
+      "name": "HADAL-1",
+      "version": "v1.0.1",
+      "author": "Polystellarflow",
+      "license": "MPL-2.0",
+      "sha256": "70c28c3e9bc0332235e95462df6d8785dd968bf9be4a74b8bbc0b50bd881603b",
+      "bytes": 450561
+    },
+    {
+      "id": "offworld",
+      "url": "https://play.thefirmwarehub.com/firmware/offworld.wasm?v=2d4dcd25b1",
+      "name": "OFFWORLD",
+      "version": "v0.5.0",
+      "author": "swtdr34mz",
+      "license": "MPL-2.0",
+      "sha256": "2d4dcd25b180b411a0717f9985e48a1faf2f0c47c98620ec2f1180f289ed2149",
+      "bytes": 364602
+    },
+    {
+      "id": "chord",
+      "url": "https://play.thefirmwarehub.com/firmware/chord.wasm?v=f690d1d41d",
+      "name": "fm1-chord",
+      "version": "v0.3",
+      "author": "math0ne",
+      "license": "GPL-3.0",
+      "sha256": "f690d1d41d60313adeaa3d1d802443cf4fb777b891a9c66c219bb114ac0ef4e3",
+      "bytes": 953529
+    },
+    {
+      "id": "sloopdub",
+      "url": "https://play.thefirmwarehub.com/firmware/sloopdub.wasm?v=6fe136b05d",
+      "name": "sloop-DUB",
+      "version": "v1.8",
+      "author": "altessproduction",
+      "license": "GPL-3.0",
+      "sha256": "6fe136b05d9052bf4be1a6347a484faec67ad71c45a2bb74e9b33126a81c5253",
+      "bytes": 839678
+    },
+    {
+      "id": "vesper",
+      "url": "https://play.thefirmwarehub.com/firmware/vesper.wasm?v=55f1ae665a",
+      "name": "VESPER",
+      "version": "vesper-2.0.2",
+      "author": "Fat Cat Studios",
+      "license": "unknown",
+      "sha256": "55f1ae665a1ef1b248b1ae536797777824e0ddac8802ff303928778f4d1a6837",
+      "bytes": 734071
+    },
+    {
+      "id": "blop",
+      "url": "https://play.thefirmwarehub.com/firmware/blop.wasm?v=0492dbdd8b",
+      "name": "Blop",
+      "version": "v1.1.0",
+      "author": "Obsimo",
+      "license": "GPL-3.0",
+      "sha256": "0492dbdd8b038c55f4702861e1e1e532fae599d2008e41e1beeb65e38ce2ebe3",
+      "bytes": 190300
+    },
+    {
+      "id": "minitone",
+      "url": "https://play.thefirmwarehub.com/firmware/minitone.wasm?v=6ced27ef31",
+      "name": "Mini-Tone",
+      "version": "minitone-1.0.5",
+      "author": "Stéphane Schmitz",
+      "license": "GPL-3.0",
+      "sha256": "6ced27ef31e194e4a470f05c3c45455daab94d9f8c2ed5d3ba74c00b3138cc2c",
+      "bytes": 1087333
+    },
+    {
+      "id": "elixir",
+      "url": "https://play.thefirmwarehub.com/firmware/elixir.wasm?v=0d6686dd01",
+      "name": "Elixir",
+      "version": "v1.7.1",
+      "author": "Dan Majka",
+      "license": "GPL-3.0",
+      "sha256": "0d6686dd013e3bde8b694c11390c219481eb7d06ddb29152ec5a70b6eed873d0",
+      "bytes": 1254734
+    },
+    {
+      "id": "kawa",
+      "url": "https://play.thefirmwarehub.com/firmware/kawa.wasm?v=1c756b31f9",
+      "name": "KAWA",
+      "version": "v0.9",
+      "author": "Omnipotard",
+      "license": "GPL-3.0",
+      "sha256": "1c756b31f97931c457f0c97bb074f656aa48e108b907417df29c1ecec8b163f3",
+      "bytes": 686313
+    },
+    {
+      "id": "maku",
+      "url": "https://play.thefirmwarehub.com/firmware/maku.wasm?v=a4b9de1364",
+      "name": "MAKU",
+      "version": "v0.1",
+      "author": "okumurari",
+      "license": "GPL-3.0",
+      "sha256": "a4b9de136425689be2a0d66545ac3f9c8c02c215d83462ff52bcc5627aa07bea",
+      "bytes": 801908
+    },
+    {
+      "id": "shineon",
+      "url": "https://play.thefirmwarehub.com/firmware/shineon.wasm?v=7046ffce99",
+      "name": "Shine On",
+      "version": "v3.5.2",
+      "author": "zvenson",
+      "license": "GPL-3.0",
+      "sha256": "7046ffce99c5b9b56f5bb65b35f1d46f9953ddf28a2cdf8333f0c5f157ff0e5c",
+      "bytes": 330979
+    },
+    {
+      "id": "bigorna",
+      "url": "https://play.thefirmwarehub.com/firmware/bigorna.wasm?v=797ac59ca4",
+      "name": "Bigorna",
+      "version": "0.8",
+      "author": "Nuno Zimas",
+      "license": "GPL-3.0",
+      "sha256": "797ac59ca4532021ae5b136b344e5544fa45330bdc9ee9fdcbd6ad627475557d",
+      "bytes": 841823
+    },
+    {
+      "id": "mnm1",
+      "url": "https://play.thefirmwarehub.com/firmware/mnm1.wasm?v=3bad7e81de",
+      "name": "MNM-1",
+      "version": "v1.0.1",
+      "author": "Veff",
+      "license": "GPL-3.0",
+      "sha256": "3bad7e81de830a140db0319092c247aca6955117b750a2636f22b13f360caf12",
+      "bytes": 978384
+    },
+    {
+      "id": "smileyface",
+      "url": "https://play.thefirmwarehub.com/firmware/smileyface.wasm?v=f3632f6bad",
+      "name": "Smileyface",
+      "version": "v1.3.0-tutorialtime",
+      "author": "pbarilla",
+      "license": "GPL-3.0",
+      "sha256": "f3632f6bad77565078865558a54c19d595dd4344cdda20ea9bbca4ea24698f56",
+      "bytes": 270990
+    },
+    {
+      "id": "fm1chimeravocal",
+      "url": "https://play.thefirmwarehub.com/firmware/fm1chimeravocal.wasm?v=a6bb20253d",
+      "name": "FM-1 Chimera Vocal",
+      "version": "v1.1.1",
+      "author": "Shan-Sherif",
+      "license": "unknown",
+      "sha256": "a6bb20253df2f4b1dd6bcaf5262726bc08c48c4076da1f0795b7950d0d986fc5",
+      "bytes": 563039
+    },
+    {
+      "id": "strangersynth",
+      "url": "https://play.thefirmwarehub.com/firmware/strangersynth.wasm?v=ad2b600b7a",
+      "name": "STRANGER SYNTH",
+      "version": "v0.9.0",
+      "author": "swtdr34mz",
+      "license": "MPL-2.0",
+      "sha256": "ad2b600b7ac9a2983df14479bebb5ba259a7758c6735bed6d183f797148959ae",
+      "bytes": 354594
+    },
+    {
+      "id": "waveloop",
+      "url": "https://play.thefirmwarehub.com/firmware/waveloop.wasm?v=02232f6ea2",
+      "name": "WaveLoop FM-1",
+      "version": "v1.0.5.2",
+      "author": "ELI7VH",
+      "license": "GPL-3.0",
+      "sha256": "02232f6ea27500245b82a1013bd3159ff27a8f9dc137f9fafe3b7857781bd196",
+      "bytes": 798928
+    },
+    {
+      "id": "purplemonkey",
+      "url": "https://play.thefirmwarehub.com/firmware/purplemonkey.wasm?v=3b3a8099ba",
+      "name": "PurpleMonkey",
+      "version": "v0.11",
+      "author": "Quixotic7",
+      "license": "GPL-3.0",
+      "sha256": "3b3a8099ba9893a589590d9db53da506cdada3aef816e6e2e9cfb6d174bb793f",
+      "bytes": 735815
+    },
+    {
+      "id": "sloopbanks",
+      "url": "https://play.thefirmwarehub.com/firmware/sloopbanks.wasm?v=5d9d1026d5",
+      "name": "SLOOP DX7 Banks",
+      "version": "v2.3",
+      "author": "majnikool",
+      "license": "GPL-3.0",
+      "sha256": "5d9d1026d5e5b886f42f950880dab9657943ea157cb53ac56bc0d9b274187cfc",
+      "bytes": 824682
+    },
+    {
+      "id": "artihive",
+      "url": "https://play.thefirmwarehub.com/firmware/artihive.wasm?v=50f4a1683c",
+      "name": "ARTIHIVE",
+      "version": "artihive-2.0.7",
+      "author": "KHAV",
+      "license": "GPL-3.0",
+      "sha256": "50f4a1683cf5b8eb6e0ced63d0b40409dc755ba346e646d2b8b0447fa2273794",
+      "bytes": 276281
+    },
+    {
+      "id": "winampfm",
+      "url": "https://play.thefirmwarehub.com/firmware/winampfm.wasm?v=1b8f74b1bc",
+      "name": "winampFM Synth",
+      "version": "v0.12",
+      "author": "Hericdk",
+      "license": "GPL-3.0",
+      "sha256": "1b8f74b1bc91d90f95411514a355ce0428a19582c244d25e16590533c39eab49",
+      "bytes": 1079554
+    },
+    {
+      "id": "kitten",
+      "url": "https://play.thefirmwarehub.com/firmware/kitten.wasm?v=586919a89a",
+      "name": "Kitten Synths",
+      "version": "v2.8-kitten.14",
+      "author": "Black Kitten Devices",
+      "license": "GPL-3.0",
+      "sha256": "586919a89a7df8758c50b5ea126c0def28583c1d9ac590c684b544da9d4eff27",
+      "bytes": 827775
+    },
+    {
+      "id": "tuna",
+      "url": "https://play.thefirmwarehub.com/firmware/tuna.wasm?v=08b20ee656",
+      "name": "Tuna",
+      "version": "v1.2",
+      "author": "delirioux",
+      "license": "GPL-3.0",
+      "sha256": "08b20ee656d182350611f2deacfa92813efa86096a726f417115b4af26275fe2",
+      "bytes": 1016469
+    },
+    {
+      "id": "caravel",
+      "url": "https://play.thefirmwarehub.com/firmware/caravel.wasm?v=5e98ab4d51",
+      "name": "Caravel",
+      "version": "v1.2.2",
+      "author": "BonszaiMusic",
+      "license": "GPL-3.0",
+      "sha256": "5e98ab4d51f9bb44d2c24d75a0cfc0c47e56e6903915458881d56332bf462848",
+      "bytes": 1266215
+    },
+    {
+      "id": "drift",
+      "url": "https://play.thefirmwarehub.com/firmware/drift.wasm?v=ba43078964",
+      "name": "DRIFT",
+      "version": "v0.9.6",
+      "author": "FBNFRTG",
+      "license": "GPL-3.0",
+      "sha256": "ba43078964c06b7eeeff977f905108b29bead02ae7d0ffb43f54842e985c8eb7",
+      "bytes": 677321
+    },
+    {
+      "id": "arcturus",
+      "url": "https://play.thefirmwarehub.com/firmware/arcturus.wasm?v=8d135579af",
+      "name": "Arcturus S6",
+      "version": "v1.7",
+      "author": "Zeptosecond DSP",
+      "license": "GPL-3.0",
+      "sha256": "8d135579af3e8d75ec2999ec3d66a5ea999f3ec3ac9ac9df6e1989c7e256d7a9",
+      "bytes": 317128
+    },
+    {
+      "id": "bunker",
+      "url": "https://play.thefirmwarehub.com/firmware/bunker.wasm?v=a27999776d",
+      "name": "Bunker Evolved",
+      "version": "v1.0.0",
+      "author": "Kid Bunka",
+      "license": "GPL-3.0",
+      "sha256": "a27999776d9ccf8e260137f2f9142a2df384c0dc308b0b011c49228afae77387",
+      "bytes": 1051342
+    },
+    {
+      "id": "duell",
+      "url": "https://play.thefirmwarehub.com/firmware/duell.wasm?v=6b5f77f7f9",
+      "name": "DUELL",
+      "version": "v1.0",
+      "author": "OSCILL/R",
+      "license": "GPL-3.0",
+      "sha256": "6b5f77f7f9db55b9795bb597f21ac2d73b6a89fcf65a8707893d954157154d45",
+      "bytes": 981100
+    },
+    {
+      "id": "neon",
+      "url": "https://play.thefirmwarehub.com/firmware/neon.wasm?v=729e1d8d32",
+      "name": "NEON",
+      "version": "v0.2",
+      "author": "Neon Summers",
+      "license": "GPL-3.0",
+      "sha256": "729e1d8d320f2469650010f72e6db665b8b748c58392be92e23ae640d555b469",
+      "bytes": 1134448
+    },
+    {
+      "id": "zenith1",
+      "url": "https://play.thefirmwarehub.com/firmware/zenith1.wasm?v=6f5f197e3c",
+      "name": "ZENITH-1",
+      "version": "v1.0",
+      "author": "Polystellarflow",
+      "license": "MPL-2.0",
+      "sha256": "6f5f197e3c939f12f6d0be45fe5320ec314017707b4811fb1d7c86d794bfebf2",
+      "bytes": 385533
+    },
+    {
+      "id": "scintilla",
+      "url": "https://play.thefirmwarehub.com/firmware/scintilla.wasm?v=5eba27dec4",
+      "name": "Scintilla",
+      "version": "v0.3.2",
+      "author": "Joakim Eriksson",
+      "license": "GPL-3.0",
+      "sha256": "5eba27dec459410094f75821016ab294d1154012c8285df7f89311bd2192060b",
+      "bytes": 195603
+    },
+    {
+      "id": "carnac",
+      "url": "https://play.thefirmwarehub.com/firmware/carnac.wasm?v=5c032ef3c8",
+      "name": "Carnac OS",
+      "version": "v0.9.6",
+      "author": "OrbVorgis",
+      "license": "GPL-3.0",
+      "sha256": "5c032ef3c8c0bcf6740fc5f9a23fae44f7653a7dbdc4f6237c4f1d16e071309c",
+      "bytes": 837813
+    },
+    {
+      "id": "gammawave",
+      "url": "https://play.thefirmwarehub.com/firmware/gammawave.wasm?v=52d4142456",
+      "name": "Pocket GammaWave",
+      "version": "v1.2.1-GW",
+      "author": "ShadowTune (GammaWave Audio)",
+      "license": "GPL-3.0",
+      "sha256": "52d41424560a3bcdf2dde6d5a64bd43301074c6d49a4d496654f22627aa6da09",
+      "bytes": 1263342
+    },
+    {
+      "id": "j6",
+      "url": "https://play.thefirmwarehub.com/firmware/j6.wasm?v=d9a0e422e3",
+      "name": "J6",
+      "version": "v1.4.0",
+      "author": "JackieAlacrity2373",
+      "license": "MPL-2.0",
+      "sha256": "d9a0e422e3fb8e507d912eaba0b00e7b8f893c96dd337ba731a6c58680bb61b6",
+      "bytes": 213984
+    },
+    {
+      "id": "polly",
+      "url": "https://play.thefirmwarehub.com/firmware/polly.wasm?v=789a7bef35",
+      "name": "Polly",
+      "version": "v0.6.4",
+      "author": "Charles Vestal",
+      "license": "GPL-3.0",
+      "sha256": "789a7bef35b7dcaebc9dcd52e3aad751e4fd539f7458c0ba0c61ef3c38ddc713",
+      "bytes": 966058
+    },
+    {
+      "id": "delrio",
+      "url": "https://play.thefirmwarehub.com/firmware/delrio.wasm?v=4d7c4eda75",
+      "name": "Del Rio",
+      "version": "v1.0",
+      "author": "Jess Del Rio",
+      "license": "MPL-2.0",
+      "sha256": "4d7c4eda75da2dd71a27cb749ff039c465d8be916de4ba5c290b89750b5fac59",
+      "bytes": 619629
+    },
+    {
+      "id": "sill",
+      "url": "https://play.thefirmwarehub.com/firmware/sill.wasm?v=3849b5df95",
+      "name": "Sill",
+      "version": "v1.0.4",
+      "author": "delirioux",
+      "license": "GPL-3.0",
+      "sha256": "3849b5df95417f3efe54f630fdafc8566dd929042f3bf45b2446165634ccae5b",
+      "bytes": 1108144
+    },
+    {
+      "id": "x0xrmx",
+      "url": "https://play.thefirmwarehub.com/firmware/x0xrmx.wasm?v=844fc91e99",
+      "name": "X0X-RMX",
+      "version": "v1.1.0",
+      "author": "Mr-Roboto (Oliver)",
+      "license": "GPL-3.0",
+      "sha256": "844fc91e99b031b300529dcf2d649cfed4f1762e863c289743316b0b30048fa7",
+      "bytes": 737444
+    },
+    {
+      "id": "hortator-bt",
+      "url": "https://play.thefirmwarehub.com/firmware/hortator-bt.wasm?v=1152e99c18",
+      "name": "Hortator (Bluetooth)",
+      "version": "drum-v1.0.1",
+      "author": "DEADACTIVE",
+      "license": "GPL-3.0",
+      "sha256": "1152e99c18946d18c0fb6d84f5416d1c05a9eece8b3511275adb874587ff048c",
+      "bytes": 800642
+    },
+    {
+      "id": "alter",
+      "url": "https://play.thefirmwarehub.com/firmware/alter.wasm?v=248f54385c",
+      "name": "ALTER",
+      "version": "v1.1",
+      "author": "Forban5929",
+      "license": "GPL-3.0",
+      "sha256": "248f54385c7e072ed6726896ec0d55d90be9c6e23665022842a220014a9f5846",
+      "bytes": 721182
+    },
+    {
+      "id": "sillage",
+      "url": "https://play.thefirmwarehub.com/firmware/sillage.wasm?v=176db61518",
+      "name": "Sillage",
+      "version": "v3.0.0",
+      "author": "T-TAURI",
+      "license": "GPL-3.0",
+      "sha256": "176db615183f57db7bae74e8e7fbfea6bb18657cfd82bae26fbf1749554d5e88",
+      "bytes": 1470311
+    },
+    {
+      "id": "jangada",
+      "url": "https://play.thefirmwarehub.com/firmware/jangada.wasm?v=ef60c91b00",
+      "name": "Jangada",
+      "version": "v1.0.1",
+      "author": "zednaked",
+      "license": "GPL-3.0",
+      "sha256": "ef60c91b006dc807fc8bf07e4100c03a5677c8a3ea850e00ec3cea16cc498282",
+      "bytes": 798744
+    },
+    {
+      "id": "grainpiano",
+      "url": "https://play.thefirmwarehub.com/firmware/grainpiano.wasm?v=1a39b9ffc3",
+      "name": "GRAIN PIANO",
+      "version": "v1.5",
+      "author": "swtdr34mz",
+      "license": "GPL-3.0",
+      "sha256": "1a39b9ffc3a95164c1e91bd2047b0855de0b80ba5cd33e9511c5e9c9ce5cbce8",
+      "bytes": 559741
+    },
+    {
+      "id": "floyd",
+      "url": "https://play.thefirmwarehub.com/firmware/floyd.wasm?v=ccfd34d3d2",
+      "name": "SLOOP Floyd FM",
+      "version": "v2.4",
+      "author": "René Bohne",
+      "license": "GPL-3.0",
+      "sha256": "ccfd34d3d22e8e3a91f913978acbdd7d65a9c851464a8db0aaef974d2cc721dc",
+      "bytes": 846630
+    },
+    {
+      "id": "fadedsignal",
+      "url": "https://play.thefirmwarehub.com/firmware/fadedsignal.wasm?v=9349019b60",
+      "name": "Faded Signal",
+      "version": "v3.1",
+      "author": "A.V. (AveyCole)",
+      "license": "GPL-3.0",
+      "sha256": "9349019b605951ab4c9bec073ce67229f3e580c7aadbecca95ebc5f52416d5e1",
+      "bytes": 337142
+    },
+    {
+      "id": "b3organ",
+      "url": "https://play.thefirmwarehub.com/firmware/b3organ.wasm?v=c701aad976",
+      "name": "B3 ORGAN",
+      "version": "v0.7.3",
+      "author": "R-Jeb",
+      "license": "GPL-3.0",
+      "sha256": "c701aad9768428114e5da5a594655307cc2fb683f6db780eeee5ac649766b398",
+      "bytes": 213611
+    },
+    {
+      "id": "darkfunkdurcalsynt",
+      "url": "https://play.thefirmwarehub.com/firmware/darkfunkdurcalsynt.wasm?v=8bb1c5b5a4",
+      "name": "Dark Funk Durcal Synt",
+      "version": "v1.8.2-dfd10",
+      "author": "Polaris Sound Lab",
+      "license": "GPL-3.0",
+      "sha256": "8bb1c5b5a4ee592e214cc4eed52277f2bfeb5da0be5ac13c2c3aac19a32ddf37",
+      "bytes": 1119835
+    },
+    {
+      "id": "bluesbox",
+      "url": "https://play.thefirmwarehub.com/firmware/bluesbox.wasm?v=b362c0e75f",
+      "name": "Blues Box",
+      "version": "v1.5.1",
+      "author": "Brian Provost",
+      "license": "GPL-3.0",
+      "sha256": "b362c0e75f3265370f2506b64c14bf94a36413cd847318c109f78ae711dd37cb",
+      "bytes": 173490
+    },
+    {
+      "id": "textura",
+      "url": "https://play.thefirmwarehub.com/firmware/textura.wasm?v=d6c9ca91eb",
+      "name": "Textura",
+      "version": "textura-v0.3.1",
+      "author": "Leonardo Mirabal",
+      "license": "GPL-3.0",
+      "sha256": "d6c9ca91ebc8c5dffe930c4aa1c3cfcef72a125baa9cae4aa8bda12b9f11c096",
+      "bytes": 646168
+    },
+    {
+      "id": "monodrone",
+      "url": "https://play.thefirmwarehub.com/firmware/monodrone.wasm?v=f26eb2e4ef",
+      "name": "Monodrone",
+      "version": "v1.5",
+      "author": "Michael Monoeater",
+      "license": "MPL-2.0",
+      "sha256": "f26eb2e4ef4cd249dd5bbb14fa9f66d3d5176a8c1e5e7e03462092aac1aeed1b",
+      "bytes": 364021
+    },
+    {
+      "id": "dfdacidengine",
+      "url": "https://play.thefirmwarehub.com/firmware/dfdacidengine.wasm?v=4e12e7cfda",
+      "name": "DFD ACID ENGINE",
+      "version": "fm1-v1.8.2-da1-r5",
+      "author": "Polaris Sound Lab",
+      "license": "GPL-3.0",
+      "sha256": "4e12e7cfda305e5d1ce78a1d0835a9bfcbd4dbc1ea00c10eadea9f4e16d6f2b6",
+      "bytes": 751263
+    },
+    {
+      "id": "freitakt",
+      "url": "https://play.thefirmwarehub.com/firmware/freitakt.wasm?v=aaf46fc8b0",
+      "name": "FREITAKT",
+      "version": "v1.0.1",
+      "author": "StripedBear",
+      "license": "GPL-3.0",
+      "sha256": "aaf46fc8b0679f2f23be92f53e0b644be1d9aa19c67321261a7ea691fd64e79f",
+      "bytes": 691683
+    },
+    {
+      "id": "gabberkix",
+      "url": "https://play.thefirmwarehub.com/firmware/gabberkix.wasm?v=b6ce1d39b6",
+      "name": "GABBERKIX",
+      "version": "v1.1.0",
+      "author": "Presethead",
+      "license": "GPL-3.0",
+      "sha256": "b6ce1d39b6fd6616caf4abad00f799df787f7c3bc7ef407491edd5878f5cd974",
+      "bytes": 275037
+    },
+    {
+      "id": "rand",
+      "url": "https://play.thefirmwarehub.com/firmware/rand.wasm?v=ae33a44792",
+      "name": "RAND",
+      "version": "v1.1.0",
+      "author": "swtdr34mz",
+      "license": "MPL-2.0",
+      "sha256": "ae33a44792df3c7d0aa27b84559d66d7c6e488f10b89f6d1d44892dc5a2d9842",
+      "bytes": 230880
+    },
+    {
+      "id": "fm1tonic",
+      "url": "https://play.thefirmwarehub.com/firmware/fm1tonic.wasm?v=c4d1b72f80",
+      "name": "FM1 TONIC",
+      "version": "v1.9.4",
+      "author": "Luigi Rossi",
+      "license": "GPL-3.0",
+      "sha256": "c4d1b72f8042c0860b658890f6b39600d180f12d59bf64a1b653a7e452f34597",
+      "bytes": 892553
+    },
+    {
+      "id": "pvox",
+      "url": "https://play.thefirmwarehub.com/firmware/pvox.wasm?v=20261203125106",
+      "name": "P-Vox",
+      "version": "v1.0-7869",
+      "author": "HanzVolt",
+      "license": "GPL-3.0",
+      "sha256": "a8e11ed8efe2cfef4a11ec343f706369ae66322aba2ced53a77676a6c935b1d0",
+      "bytes": 243530
+    },
+    {
+      "id": "sebastian",
+      "url": "https://play.thefirmwarehub.com/firmware/sebastian.wasm?v=d5ef8f206c",
+      "name": "SEBASTIAN",
+      "version": "v0.4.5",
+      "author": "Bradbury Apartments Instruments",
+      "license": "MIT",
+      "sha256": "d5ef8f206c7765df05b2bc046c1b2dbc65373915a3c65be8382c40b182013bde",
+      "bytes": 281685
+    },
+    {
+      "id": "dubplate",
+      "url": "https://play.thefirmwarehub.com/firmware/dubplate.wasm?v=3d130bc04e",
+      "name": "DUBPLATE",
+      "version": "v0.9",
+      "author": "KyleWerle",
+      "license": "GPL-3.0",
+      "sha256": "3d130bc04e11384db2075e3c291849ecb1864588cc5d1c94471c233cec483b93",
+      "bytes": 896192
+    },
+    {
+      "id": "satie-1",
+      "url": "https://play.thefirmwarehub.com/firmware/satie-1.wasm?v=20261203125106",
+      "name": "SATIE-1",
+      "version": "v0.1.3-beta",
+      "author": "OCKM Studio",
+      "license": "GPL-3.0",
+      "sha256": "f7860e869f91511f1bd50ef69d7e2055c7199050250e0f028933295b6844a351",
+      "bytes": 749194
+    }
+  ]
+}

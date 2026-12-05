@@ -1248,6 +1248,7 @@ dependencies = [
  "midir",
  "rtrb",
  "rune",
+ "serde_json",
  "sha2",
  "wasmtime",
  "wat",

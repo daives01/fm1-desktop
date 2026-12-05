@@ -12,7 +12,7 @@ The SDK emulator and the served Player were inspected separately on 2026-12-05. 
 
 | Area | Desktop support | Remaining |
 | --- | --- | --- |
-| Browse / add firmware | Offline content-addressed WASM library, drag/drop and file picker. Explicit public catalog lookup and selected installs via CLI. | In-window Hub browsing, browser favorites and metadata, ZIP or custom editor bundles. |
+| Browse / add firmware | Searchable offline WASM library, drag/drop and file picker. Full Web Player catalog sync by live index or pinned source and digest. | In-window online Hub browsing, browser favorites, ZIP or custom editor bundles. |
 | Boot / switch / sound | VIBE ABI 1–8 including shared memory, CoreAudio stereo, silent clock fallback, stop and fresh switch. Verified against SDK examples and two converted Hub builds. | Audio input and device picker, sample-exact host or DAW transport, broader catalog sweep. |
 | Raw FM-1 | Separate pinned `fm1-live` runner with local flash state. Upstream supplies ARM64 JIT, interpreter, virtual USB, timed LCD, headless scripts and snapshots. | Embedded raw-backend window, common session lifecycle and unified controls. |
 | Controls / MIDI | Screen touch, encoders, keys, pads and transport. CoreMIDI channel messages, stock Link CC profile, endpoint discovery and hotplug. | User mapping editor and profiles, LED feedback, SysEx dumps, MIDI output and tempo/phase recovery. |
@@ -77,3 +77,15 @@ cargo test --locked virtual_coremidi -- --ignored
 ```
 
 Use `scripts/native-switch.json` with Rune's `--window-script` against a library containing only the two SDK examples to reproduce the native sequence. Set `FM1_SESSION_TRACE=1` for boot and stop timestamps. Set `FM1_LINK_PORT` to an exact Link endpoint name to select a specific display when multiple controllers are available.
+
+
+### Catalog snapshot
+
+The [tracked Web Player snapshot](../catalog/web-player.lock.json) contains 133 public WASM entries from December 5, 2026, totaling 128,545,825 bytes. The local cache contains the full snapshot, including assets with unresolved license metadata, for private testing. Firmware binaries stay outside Git and are fetched from the original host on each Mac.
+
+```sh
+python3 scripts/hub-sync.py
+python3 scripts/probe-hub.py 'dist/FM-1 Desktop.app/Contents/MacOS/fm1-desktop'
+```
+
+The isolated release probe booted all 133 firmware entries, drew one frame and ran one 128-sample audio block per entry at 48 kHz. Extended playback, media, editor and hardware behavior still depend on the individual firmware. The Hub may change assets behind existing URLs. A locked sync reports that change and a live sync can record the newer assets.

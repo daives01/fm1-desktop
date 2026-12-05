@@ -14,6 +14,7 @@ use std::{
 
 pub fn dispatch(args: &[String]) -> Option<Result<()>> {
     match args.first()?.as_str() {
+        "probe" => Some(probe(&args[1..])),
         "mirror-bench" => Some(bench()),
         "mirror-trace" => Some(trace(&args[1..])),
         "replay" => Some(if args.len() > 1 {
@@ -32,6 +33,21 @@ pub fn dispatch(args: &[String]) -> Option<Result<()>> {
         _ => None,
     }
 }
+fn probe(args: &[String]) -> Result<()> {
+    ensure!(args.len() == 1, "Usage: fm1-desktop probe FILE.wasm");
+    let bytes = catalog::bytes(Path::new(&args[0]))?;
+    let mut fw = Firmware::boot(&bytes, Path::new(""), 48000)?;
+    let picture = fw.picture()?;
+    let mut audio = [[0.; 2]; BLOCK];
+    fw.audio(&mut audio)?;
+    ensure!(
+        !picture.screen.is_empty(),
+        "Firmware returned an empty display"
+    );
+    println!("OK {}", args[0]);
+    Ok(())
+}
+
 fn raw(args: &[String]) -> Result<()> {
     ensure!(
         args.len() == 2,

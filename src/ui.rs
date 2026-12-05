@@ -4,13 +4,14 @@ use crate::{
     session::Session,
 };
 use rune::{
-    AppSpec, Color, Cx, El, FileDialogOptions, Key, KeyEvent, Phase, Pixels, Tx, Waker, col, el,
-    row, text, tok::type_,
+    AppSpec, Color, Cx, El, FileDialogOptions, Key, KeyEvent, Phase, Pixels, TextEdit, Tx, Waker,
+    col, el, row, text, text_input, tok::type_,
 };
 use std::{path::PathBuf, sync::atomic::Ordering::Relaxed};
 
 struct State {
-    paths: Vec<PathBuf>,
+    paths: Vec<catalog::Entry>,
+    query: TextEdit,
     selected: Option<usize>,
     pixels: Pixels,
     stage_pixels: Pixels,
@@ -36,21 +37,11 @@ enum Mode {
     Parameters,
 }
 
-fn title(path: &std::path::Path) -> String {
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    if let Some((name, digest)) = stem.rsplit_once('-')
-        && digest.len() == 12
-        && digest.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        name.into()
-    } else {
-        stem.into()
-    }
-}
 impl State {
     fn new() -> Self {
         Self {
             paths: catalog::list(),
+            query: TextEdit::default(),
             selected: None,
             pixels: Pixels::new(),
             stage_pixels: Pixels::new(),
@@ -92,7 +83,7 @@ impl State {
     fn start(&mut self, i: usize) {
         self.stop();
         self.selected = Some(i);
-        let Some(path) = self.paths.get(i).cloned() else {
+        let Some(path) = self.paths.get(i).map(|entry| entry.path.clone()) else {
             return;
         };
         self.status = "Starting firmware…".into();
@@ -142,7 +133,11 @@ impl State {
             }
         }
         self.paths = catalog::list();
-        if let Some(i) = last.and_then(|path| self.paths.iter().position(|p| p == &path)) {
+        if let Some(i) = last.and_then(|path| {
+            self.paths
+                .iter()
+                .position(|entry| entry.path.file_name() == path.file_name())
+        }) {
             self.start(i);
         }
         if let Some(error) = error {
@@ -412,16 +407,39 @@ fn modes(s: &State) -> El {
 }
 fn view(s: &State, _: &mut Cx<State>) -> El {
     let mut list = col().gap(5.).w_full();
-    for (i, path) in s.paths.iter().enumerate() {
+    let query = s.query.text.trim().to_lowercase();
+    let mut matches = 0;
+    for (i, entry) in s
+        .paths
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.search.contains(&query))
+    {
+        matches += 1;
         list = list.child(
-            button(format!("firmware-{i}"), &title(path), s.selected == Some(i))
+            button(format!("firmware-{i}"), &entry.name, s.selected == Some(i))
                 .w_full()
                 .on_press(move |s: &mut State| s.start(i)),
         );
     }
-    if s.paths.is_empty() {
-        list = list.child(heading("Drop a .wasm here"));
+    if matches == 0 {
+        list = list.child(heading(if s.paths.is_empty() {
+            "Drop a .wasm here"
+        } else {
+            "No matching firmware"
+        }));
     }
+    let search = text_input(&s.query, type_::LABEL.lh(24.))
+        .key("firmware-search")
+        .label("Search firmware")
+        .single_line()
+        .color(c("#e5efea"))
+        .placeholder("Search firmware", c("#96b4ad"))
+        .w_full()
+        .px(8.)
+        .radius(6.)
+        .fill(c("#26333a"))
+        .on_edit(|s: &mut State| &mut s.query);
     let library = col()
         .w(200.)
         .gap(12.)
@@ -429,6 +447,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
         .radius(10.)
         .fill(c("#172329"))
         .child(heading("Firmware library"))
+        .child(search)
         .child(el().h(245.).w_full().scroll(Default::default()).child(list))
         .child(
             button("import", "Import firmware…", false).on_press_tx(|_: &mut State, tx| {

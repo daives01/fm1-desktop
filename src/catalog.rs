@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -14,20 +15,77 @@ pub fn root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Library/Application Support/FM-1 Desktop")
 }
-pub fn list() -> Vec<PathBuf> {
-    let mut paths: Vec<_> = fs::read_dir(root().join("Firmware"))
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("wasm"))
-        })
-        .collect();
-    paths.sort();
-    paths
+pub struct Entry {
+    pub path: PathBuf,
+    pub name: String,
+    pub search: String,
 }
+
+fn title(path: &Path) -> String {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    if let Some((name, digest)) = stem.rsplit_once('-')
+        && digest.len() == 12
+        && digest.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        name.into()
+    } else {
+        stem.into()
+    }
+}
+
+pub fn list() -> Vec<Entry> {
+    let home = root();
+    let hub = home.join("HubFirmware").canonicalize().ok();
+    let names: BTreeMap<String, String> = hub
+        .as_ref()
+        .and_then(|path| fs::read(path.join("catalog.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|catalog| {
+            catalog["firmware"].as_array().map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let id = entry["id"].as_str()?;
+                        let hash = entry["sha256"].as_str()?.get(..12)?;
+                        let name = entry["name"].as_str()?;
+                        Some((format!("{id}-{hash}.wasm"), name.to_owned()))
+                    })
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    let mut paths = BTreeMap::new();
+    // Keep a reference to the resolved snapshot so a sync cannot invalidate an open library.
+    for directory in std::iter::once(home.join("Firmware")).chain(hub) {
+        for entry in fs::read_dir(directory)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+        {
+            let path = entry.path();
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("wasm"))
+                && path.is_file()
+            {
+                paths.insert(entry.file_name(), path);
+            }
+        }
+    }
+    paths
+        .into_iter()
+        .map(|(file, path)| {
+            let id = title(&path);
+            let name = names
+                .get(file.to_string_lossy().as_ref())
+                .cloned()
+                .unwrap_or_else(|| id.clone());
+            let search = format!("{name} {id}").to_lowercase();
+            Entry { path, name, search }
+        })
+        .collect()
+}
+
 pub fn bytes(path: &Path) -> Result<Vec<u8>> {
     if path
         .extension()

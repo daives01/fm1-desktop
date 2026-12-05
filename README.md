@@ -25,20 +25,40 @@ open 'dist/FM-1 Desktop.app'
 
 The packaging script builds a local release and verifies its ad-hoc signature. `FM1_BUILD_PROFILE=debug` packages a debug build. CLI commands also work via the bundle's `Contents/MacOS/fm1-desktop` binary.
 
-### Firmware sources
-
-Build `examples/example-synth` and `examples/example-seq` from the VIBE SDK at `1c7b938cc89b9ac505b376161244a4d4249eefec`, using Zig 0.13.0 and `sh tools/build.sh examples/example-synth` or `examples/example-seq`. Import the resulting `.wasm` files from the SDK's `build/` directory. The SDK examples and VIBE firmware come from their authors under their stated licenses.
+### Web Player library
 
 ```sh
-# Show the public catalog. An explicit firmware ID downloads that firmware only.
-python3 scripts/hub-import.py
-python3 scripts/hub-import.py target/debug/fm1-desktop jiant felucca
+# Install the checked-in Web Player snapshot into your local library.
+python3 scripts/hub-sync.py
 
-# Optional separate native raw-package runner, with a local virtual-flash file.
+# Follow today's Web Player catalog instead.
+python3 scripts/hub-sync.py --live
+
+# Refresh the tracked reference after successfully downloading the live catalog.
+python3 scripts/hub-sync.py --live --write-lock catalog/web-player.lock.json
+```
+
+The snapshot records public source URLs, sizes, SHA-256 hashes and the catalog's author and license fields. The default sync checks each downloaded module against that snapshot. Live sync takes the server's current catalog and swaps the local listing after all downloads complete. Assets, older cached versions and personal imports stay in the application data folder. Relaunch the app after syncing, then search by the Web Player name or firmware ID. The pinned snapshot contains 133 firmware entries from 2026-12-05. Three have a missing or unknown license field and are cached for private use. The repository and app bundle contain no firmware binaries.
+
+The SDK synth, sequencer and stage examples installed separately on the Mac mini come from the Apache-2.0 VIBE SDK at `1c7b938cc89b9ac505b376161244a4d4249eefec`. Build an example locally with Zig 0.13.0 and `sh tools/build.sh examples/example-synth` from the SDK checkout.
+
+Raw packages use the separately installed, MIT-licensed [fm1-live](https://github.com/joakimeriksson/fm1-emu) runner and its own window.
+
+```sh
 target/debug/fm1-desktop raw /absolute/path/to/fm1-live /absolute/path/to/Firmware.fwsc
 ```
 
-Raw packages run through the separately installed, MIT-licensed [fm1-live](https://github.com/joakimeriksson/fm1-emu) interpreter/JIT and use its own window. Converted FM-1 WASM from the Hub runs in the desktop window. The repository and app bundle contain no third-party firmware binaries. The local installation on this Mac includes the SDK synth, sequencer and stage examples, JIANT FM and Felucca in the separate application data library.
+### Set up on another Mac
+
+If you received the private `fm1-desktop.bundle`, clone it into a new folder and build locally. The Mac needs Apple Silicon, Command Line Tools, Rust 1.99.1 or newer, and Python 3.
+
+```sh
+git clone ~/Downloads/fm1-desktop.bundle ~/Code/fm1-desktop
+cd ~/Code/fm1-desktop
+python3 scripts/hub-sync.py
+./scripts/package.sh
+open 'dist/FM-1 Desktop.app'
+```
 
 ### Acceptance
 
