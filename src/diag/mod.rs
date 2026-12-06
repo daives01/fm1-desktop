@@ -48,6 +48,7 @@ pub enum Event<'a> {
     Status(&'a Status),
     Log(&'a str),
     Error(&'a Fault),
+    Halt(&'a str),
     Stats(&'a Window),
     Frame {
         hash: u64,
@@ -273,6 +274,7 @@ impl Event<'_> {
             Event::Status(_) => "status",
             Event::Log(_) => "log",
             Event::Error(_) => "error",
+            Event::Halt(_) => "halt",
             Event::Stats(_) => "stats",
             Event::Frame { .. } => "frame",
             Event::Param(_) => "param",
@@ -304,6 +306,7 @@ impl Event<'_> {
                 "trap": fault.trap,
                 "backtrace": fault.backtrace,
             }),
+            Event::Halt(reason) => json!({ "reason": reason }),
             Event::Stats(window) => window.json(),
             Event::Frame { hash, draws } => json!({ "hash": hex(*hash), "draws": draws }),
             Event::Param(p) => json!({ "index": p.index, "name": p.name, "value": p.value }),

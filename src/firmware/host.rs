@@ -71,6 +71,10 @@ impl Host {
         &self.diag
     }
 
+    pub fn dir(&self) -> Option<&Path> {
+        self.files.dir.as_deref()
+    }
+
     pub fn log(&mut self, memory: &(impl GuestMemory + ?Sized), ptr: i32, len: i32) {
         if !self.diag.on() {
             return;

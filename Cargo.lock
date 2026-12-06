@@ -1259,11 +1259,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fm1-core"
+version = "0.5.1"
+source = "git+https://github.com/joakimeriksson/fm1-emu?rev=badaa012777a7d395c7af4a254abedffe622556c#badaa012777a7d395c7af4a254abedffe622556c"
+dependencies = [
+ "fm1-isa",
+]
+
+[[package]]
 name = "fm1-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "cpal",
+ "fm1-core",
+ "fm1-soc",
  "midir",
  "png",
  "rtrb",
@@ -1272,6 +1282,19 @@ dependencies = [
  "sha2",
  "wasmtime",
  "wat",
+]
+
+[[package]]
+name = "fm1-isa"
+version = "0.5.1"
+source = "git+https://github.com/joakimeriksson/fm1-emu?rev=badaa012777a7d395c7af4a254abedffe622556c#badaa012777a7d395c7af4a254abedffe622556c"
+
+[[package]]
+name = "fm1-soc"
+version = "0.5.1"
+source = "git+https://github.com/joakimeriksson/fm1-emu?rev=badaa012777a7d395c7af4a254abedffe622556c#badaa012777a7d395c7af4a254abedffe622556c"
+dependencies = [
+ "fm1-core",
 ]
 
 [[package]]
