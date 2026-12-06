@@ -12,7 +12,7 @@ const GREETING_RETRY: Duration = Duration::from_millis(250);
 const GREETINGS: u8 = 4;
 const ACK_TIMEOUT: Duration = Duration::from_millis(400);
 const KEEPALIVE: Duration = Duration::from_secs(1);
-const SHOW_AT_LEAST_EVERY: Duration = Duration::from_millis(40);
+const SHOW_PARTIAL_AFTER: Duration = Duration::from_millis(100);
 const WINDOW: usize = 8 * 1024;
 const LARGEST_MESSAGE: usize = 680;
 const SMALLEST_UPDATE: usize = 96;
@@ -49,7 +49,9 @@ pub struct Stream {
     flights: VecDeque<Flight>,
     capacity: usize,
     target: Option<Arc<[u16]>>,
+    next: Option<(Arc<[u16]>, Instant)>,
     cursor: usize,
+    begun: Option<Instant>,
     last_sent: Option<Instant>,
     last_show: Option<Instant>,
     changed_at: Option<Instant>,
@@ -71,7 +73,9 @@ impl Default for Stream {
             flights: VecDeque::new(),
             capacity: 0,
             target: None,
+            next: None,
             cursor: 0,
+            begun: None,
             last_sent: None,
             last_show: None,
             changed_at: None,
@@ -103,11 +107,13 @@ impl Stream {
 
     pub fn frame(&mut self, frame: Arc<[u16]>, now: Instant) {
         assert_eq!(frame.len(), PIXELS);
-        if self.target.as_deref() == Some(&*frame) {
-            return;
-        }
-        self.changed_at.get_or_insert(now);
-        self.target = Some(frame);
+        let since = match &self.next {
+            Some((next, _)) if **next == *frame => return,
+            Some((_, since)) => *since,
+            None if self.target.as_deref() == Some(&*frame) => return,
+            None => now,
+        };
+        self.next = Some((frame, since));
     }
 
     pub fn receive(&mut self, reply: Reply, now: Instant) {
@@ -194,12 +200,21 @@ impl Stream {
         self.token = Some(token);
         self.acked = sequence;
         self.capacity = capacity.min(WINDOW);
-        self.cursor = 0;
         self.awaiting_show = None;
         self.phase = Phase::Streaming;
+        self.adopt();
         if self.target.is_some() {
             self.changed_at = Some(now);
         }
+    }
+
+    fn adopt(&mut self) {
+        if let Some((frame, since)) = self.next.take() {
+            self.target = Some(frame);
+            self.changed_at = Some(since);
+        }
+        self.cursor = 0;
+        self.begun = None;
     }
 
     fn confirm(&mut self, flight: &Flight) {
@@ -240,6 +255,14 @@ impl Stream {
             .step_by(16)
             .find(|&data| wire::wire_len(data) <= room)
             .unwrap_or(0);
+        if self.next.is_some()
+            && self
+                .target
+                .as_ref()
+                .is_none_or(|target| codec::first_difference(&self.model, target, 0).is_none())
+        {
+            self.adopt();
+        }
         let target = self.target.clone()?;
         let start = codec::first_difference(&self.model, &target, self.cursor);
         let update = match start {
@@ -260,18 +283,22 @@ impl Stream {
         };
         let complete =
             start.is_some() && codec::first_difference(&self.model, &target, 0).is_none();
-        let show = complete
-            || (start.is_some()
-                && self
-                    .last_show
-                    .is_none_or(|shown| now.duration_since(shown) >= SHOW_AT_LEAST_EVERY));
+        if start.is_some() {
+            self.begun.get_or_insert(now);
+        }
+        let overdue = |since: Instant| now.duration_since(since) >= SHOW_PARTIAL_AFTER;
+        let show =
+            complete || (self.begun.is_some_and(overdue) && self.last_show.is_none_or(overdue));
         let sequence = (self.acked + self.flights.len() as u16 + 1) % SEQUENCES;
         let message = wire::update(sequence, show, &update);
         if show {
             self.last_show = Some(now);
         }
-        if complete && let Some(since) = self.changed_at.take() {
-            self.awaiting_show = Some((sequence, since));
+        if complete {
+            self.begun = None;
+            if let Some(since) = self.changed_at.take() {
+                self.awaiting_show = Some((sequence, since));
+            }
         }
         self.cursor = update.end % PIXELS;
         self.flights.push_back(Flight {
@@ -317,6 +344,36 @@ pub mod tests {
         run(&mut stream, &mut device, now);
         assert_eq!(device.shown, scene(2));
         assert_eq!(stream.stats().shown_frames, 2);
+    }
+
+    #[test]
+    fn frames_arriving_mid_send_reach_the_screen_only_whole() {
+        let mut now = Instant::now();
+        let (mut stream, mut device) = (Stream::default(), Device::new(5));
+        let frames: Vec<Arc<[u16]>> = (10..16).map(|seed| scene(seed).into()).collect();
+        let (mut submitted, mut shows) = (0, 0);
+        for step in 0..10_000 {
+            now += Duration::from_millis(4);
+            if step % 3 == 0 && submitted < frames.len() {
+                stream.frame(frames[submitted].clone(), now);
+                submitted += 1;
+            }
+            let Some(message) = stream.poll(now) else {
+                if submitted == frames.len() {
+                    break;
+                }
+                continue;
+            };
+            for reply in device.take(&message) {
+                if let Reply::Shown { .. } = reply {
+                    assert!(frames.iter().any(|frame| **frame == *device.shown));
+                    shows += 1;
+                }
+                stream.receive(reply, now);
+            }
+        }
+        assert_eq!(device.shown, *frames[frames.len() - 1]);
+        assert!((2..frames.len()).contains(&shows));
     }
 
     #[test]
