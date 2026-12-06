@@ -95,7 +95,7 @@ pub fn knob_d() -> f32 {
 }
 
 pub const BEZEL: [f32; 5] = [237., 40., 216., 218., 26.];
-pub const PANEL: [f32; 3] = [9., 10., 198.];
+pub const PANEL: [f32; 3] = [15., 16., 186.];
 
 pub const TRAYS: [[f32; 5]; 3] = [
     [489., 151., 362., 129., 16.],
