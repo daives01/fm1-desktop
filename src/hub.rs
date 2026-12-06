@@ -76,7 +76,9 @@ impl Item {
             id: text("id")?,
             name: text("name")?,
             author: text("author").unwrap_or_default(),
-            kind: text("kind").unwrap_or_default(),
+            kind: text("kind")
+                .or_else(|| entry["kind"][0].as_str().map(str::to_owned))
+                .unwrap_or_default(),
             version: text("version")?,
             pkg: text("pkg")?,
             sha256: text("sha256")?.to_lowercase(),

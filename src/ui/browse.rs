@@ -235,6 +235,7 @@ fn item_row(s: &State, item: &hub::Item) -> El {
         .child(
             col()
                 .grow(1.)
+                .shrink()
                 .gap(2.)
                 .child(
                     text(&item.name)
@@ -330,7 +331,7 @@ pub fn attribution(s: &State) -> El {
         .px(GUTTER)
         .py(6.)
         .border_sides([1., 0., 0., 0.], white(0.05))
-        .child(text(line).font(caption()).color(c(QUIET)).wrap())
+        .child(text(line).font(caption()).color(c(QUIET)).wrap().w_full())
 }
 
 pub fn footer(s: &State) -> El {
