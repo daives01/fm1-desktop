@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::Ordering::Relaxed,
+    sync::{Arc, atomic::Ordering::Relaxed},
     thread,
     time::{Duration, Instant},
 };
@@ -165,19 +165,20 @@ fn live(paths: &[String]) -> Result<()> {
     ensure!(paths.len() >= 2, "Provide two or more firmware files");
     for path in paths {
         let start = Instant::now();
-        let s = Session::start(path.into(), None, Box::new(|_| {}), || {});
-        while s.rendered.load(Relaxed) == 0 && start.elapsed() < Duration::from_secs(45) {
+        let mut s = Session::start(path.into(), None, Box::new(|_| {}), Arc::new(|| {}));
+        let meters = s.meters();
+        while meters.rendered.load(Relaxed) == 0 && start.elapsed() < Duration::from_secs(45) {
             thread::sleep(Duration::from_millis(5));
         }
         ensure!(
-            s.rendered.load(Relaxed) > 0,
+            meters.rendered.load(Relaxed) > 0,
             "Boot timed out: {:?}",
-            s.updates.lock().unwrap().status
+            s.take().status
         );
         ensure!(
             s.audio_active(),
             "CoreAudio output could not be opened: {:?}",
-            s.updates.lock().unwrap().status
+            s.take().status
         );
         let first = start.elapsed();
         for input in &PLAY[..5] {
@@ -187,12 +188,16 @@ fn live(paths: &[String]) -> Result<()> {
         s.event(KEY_UP);
         thread::sleep(Duration::from_millis(500));
         let stop = Instant::now();
-        let frames = s.rendered.load(Relaxed);
-        let underruns = s.underruns.load(Relaxed);
-        let played = s.played.load(Relaxed);
+        let meters = s.meters();
+        let frames = meters.rendered.load(Relaxed);
+        let blocks = meters.blocks.load(Relaxed);
+        let underruns = meters.underruns.load(Relaxed);
+        let played = meters.played.load(Relaxed);
         println!(
-            "{path}: CoreAudio first frame {:.2} ms, {frames} draws, {played} samples/channel delivered, {underruns} underrun callbacks",
-            ms(first)
+            "{path}: CoreAudio first frame {:.2} ms, {frames} draws ({:.1} ms), {blocks} blocks ({:.1} ms), {played} samples/channel delivered, {underruns} underrun callbacks",
+            ms(first),
+            ms(meters.draw_time()),
+            ms(meters.audio_time())
         );
         drop(s);
         println!("  stop/join {:.2} ms", ms(stop.elapsed()));

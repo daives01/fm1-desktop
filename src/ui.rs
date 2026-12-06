@@ -1,6 +1,6 @@
 use crate::{
     catalog,
-    firmware::{self, Firmware, Host, Input},
+    firmware::{self, Input},
     midi::Midi,
     paths,
     session::{Session, Status, Tone},
@@ -39,7 +39,6 @@ pub(crate) struct State {
     notes: Vec<(f64, controls::Control)>,
     cuts: u64,
     headless: bool,
-    fixture: Option<Firmware>,
     angles: [f32; 7],
     wheel: [f32; 7],
     held: Vec<controls::Control>,
@@ -107,7 +106,6 @@ impl State {
             notes: Vec::new(),
             cuts: 0,
             headless: false,
-            fixture: None,
             angles: [0.; 7],
             wheel: [0.; 7],
             held: Vec::new(),
@@ -160,7 +158,6 @@ impl State {
         }
         self.notes.clear();
         self.held.clear();
-        self.fixture = None;
         self.shift = false;
         self.f_layer = false;
         self.glo_down = None;
@@ -192,26 +189,19 @@ impl State {
         };
         self.status = Status::new(Tone::Busy, "Starting firmware…");
         if self.headless {
-            match catalog::bytes(&path)
-                .and_then(|bytes| Firmware::boot(&bytes, Host::detached(), 48000))
-            {
-                Ok(fw) => {
-                    self.fixture = Some(fw);
-                    self.status = Status::new(Tone::Running, "Firmware loaded");
-                    if let Err(error) = self.refresh_fixture() {
-                        self.status = Status::fault(&error);
-                    }
-                }
+            match Session::inline(&path) {
+                Ok(session) => self.session = Some(session),
                 Err(error) => self.status = Status::fault(&error),
             }
+            self.absorb();
         } else if let (Some(wake), Some(midi)) = (self.wake.clone(), &self.midi) {
             let session = Session::start(
                 path,
                 self.retiring.take(),
                 Box::new(midi.display_sink()),
-                move || wake(),
+                wake,
             );
-            midi.route(Some(session.controls()));
+            midi.route(session.controls());
             self.session = Some(session);
         }
     }
@@ -250,28 +240,38 @@ impl State {
             self.status = error;
         }
     }
-    fn refresh_fixture(&mut self) -> anyhow::Result<()> {
-        let Some(fw) = self.fixture.as_mut() else {
-            return Ok(());
+    fn absorb(&mut self) -> bool {
+        let Some(session) = &self.session else {
+            return false;
         };
-        let picture = fw.picture()?;
-        self.stage_size = fw.stage_size();
-        self.parameters = fw.parameters()?;
-        if let (Some((w, h)), Some(stage)) = (self.stage_size, picture.stage) {
-            self.stage_pixels.set(w, h, firmware::rgba(&stage));
+        let updates = session.take();
+        let cuts = session.meters().underruns.load(Relaxed);
+        let mut changed = cuts != self.cuts || self.stage_size != updates.stage_size;
+        self.cuts = cuts;
+        self.stage_size = updates.stage_size;
+        if let (Some((w, h)), Some(rgba)) = (updates.stage_size, updates.stage) {
+            self.stage_pixels.set(w, h, rgba);
         }
-        self.set_pixels(firmware::rgba(&picture.screen));
-        Ok(())
+        if let Some(params) = updates.parameters {
+            self.parameters = params;
+            changed = true;
+        }
+        if let Some(status) = updates.status {
+            self.status = status;
+            changed = true;
+        }
+        if let Some(pixels) = updates.rgba {
+            changed |= !self.has_frame;
+            self.set_pixels(pixels);
+        }
+        changed
     }
     fn event(&mut self, e: Input) {
-        if let Some(s) = &self.session {
+        if let Some(s) = &mut self.session {
             s.event(e);
         }
-        if let Some(fw) = &mut self.fixture {
-            let result = fw.input(e).and_then(|_| self.refresh_fixture());
-            if let Err(error) = result {
-                self.status = Status::fault(&error);
-            }
+        if self.headless {
+            self.absorb();
         }
     }
     fn pulse(&mut self, control: controls::Control, tx: &mut Tx) {
@@ -338,39 +338,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             tx.wake_at(now + 0.5);
         }
     }
-    let Some(session) = &s.session else {
-        return released;
-    };
-    let (pixels, status, stage_size, stage, params) = {
-        let mut u = session.updates.lock().unwrap();
-        (
-            u.rgba.take(),
-            u.status.take(),
-            u.stage_size,
-            u.stage.take(),
-            u.parameters.take(),
-        )
-    };
-    let cuts = session.underruns.load(Relaxed);
-    let mut changed = released || cuts != s.cuts || s.stage_size != stage_size;
-    s.stage_size = stage_size;
-    if let (Some((w, h)), Some(rgba)) = (stage_size, stage) {
-        s.stage_pixels.set(w, h, rgba);
-    }
-    if let Some(params) = params {
-        s.parameters = params;
-        changed = true;
-    }
-    s.cuts = cuts;
-    if let Some(status) = status {
-        s.status = status;
-        changed = true;
-    }
-    if let Some(pixels) = pixels {
-        changed |= !s.has_frame;
-        s.set_pixels(pixels);
-    }
-    changed
+    s.absorb() || released
 }
 fn over_slot(desk: &scene::Desk, at: [f32; 2]) -> bool {
     let [x, y] = desk.unproject(at, 0.);

@@ -1,0 +1,422 @@
+use super::{Shared, Status, Tone};
+use crate::{
+    firmware::{self, BLOCK, Firmware, Input, Parameter},
+    link::{self, Frame},
+};
+use anyhow::Result;
+use std::{
+    sync::{Arc, atomic::Ordering::Relaxed},
+    time::{Duration, Instant},
+};
+
+const DRAW_EVERY: Duration = Duration::from_micros(16_667);
+const SAVE_EVERY: Duration = Duration::from_secs(2);
+const BLOCKS_PER_TURN: usize = 4;
+const LONGEST_CATCH_UP: Duration = Duration::from_millis(24);
+
+pub type Display = Box<dyn Fn(Frame) + Send>;
+
+pub trait Sink {
+    fn rate(&self) -> u32;
+    fn queued(&self) -> Option<usize>;
+    fn push(&mut self, frames: &[[f32; 2]]);
+    fn failed(&mut self) -> bool;
+}
+
+pub struct Silent(pub u32);
+
+impl Sink for Silent {
+    fn rate(&self) -> u32 {
+        self.0
+    }
+
+    fn queued(&self) -> Option<usize> {
+        None
+    }
+
+    fn push(&mut self, _: &[[f32; 2]]) {}
+
+    fn failed(&mut self) -> bool {
+        false
+    }
+}
+
+pub struct Engine {
+    fw: Firmware,
+    sink: Box<dyn Sink>,
+    shared: Arc<Shared>,
+    display: Display,
+    ready: Option<(Status, Option<Instant>)>,
+    clock: Option<Instant>,
+    tick: Duration,
+    ahead: usize,
+    draw_at: Instant,
+    save_at: Instant,
+    linked: bool,
+    screen: Vec<u16>,
+    stage: Vec<u16>,
+    params: Vec<Parameter>,
+}
+
+impl Engine {
+    pub fn new(fw: Firmware, sink: Box<dyn Sink>, shared: Arc<Shared>, now: Instant) -> Self {
+        let rate = sink.rate();
+        shared.updates().stage_size = fw.stage_size();
+        Self {
+            fw,
+            clock: sink.queued().is_none().then_some(now),
+            sink,
+            shared,
+            display: Box::new(|_| {}),
+            ready: Some((Status::new(Tone::Running, "Firmware loaded"), None)),
+            tick: Duration::from_secs_f64(BLOCK as f64 / f64::from(rate)),
+            ahead: (rate as usize / 50).min(2048),
+            draw_at: now,
+            save_at: now + SAVE_EVERY,
+            linked: false,
+            screen: Vec::new(),
+            stage: Vec::new(),
+            params: Vec::new(),
+        }
+    }
+
+    pub fn display(mut self, display: Display) -> Self {
+        self.display = display;
+        self
+    }
+
+    pub fn ready(mut self, status: Status, since: Instant) -> Self {
+        self.ready = Some((status, Some(since)));
+        self
+    }
+
+    pub fn input(&mut self, input: Input) -> Result<()> {
+        self.fw.input(input)
+    }
+
+    pub fn panic(&mut self) -> Result<()> {
+        for note in 0..128 {
+            self.fw.input(Input::midi(&[0x80, note, 0]))?;
+        }
+        for id in 0..25 {
+            self.fw.input(Input::Key {
+                id,
+                down: false,
+                velocity: 0.,
+            })?;
+        }
+        for id in 0..16 {
+            self.fw.input(Input::Pad {
+                id,
+                down: false,
+                velocity: 0.,
+            })?;
+        }
+        for id in 0..25 {
+            self.fw.input(Input::Button { id, down: false })?;
+        }
+        for channel in 0..16 {
+            self.fw.input(Input::midi(&[0xb0 | channel, 123, 0]))?;
+        }
+        Ok(())
+    }
+
+    pub fn step(&mut self, now: Instant) -> Result<Instant> {
+        if self.clock.is_none() && self.sink.failed() {
+            self.clock = Some(now);
+            self.shared.status(Status::new(
+                Tone::Fault,
+                "Silent · audio device disconnected. Restart firmware to reopen it.",
+            ));
+        }
+        let audio = self.audio(now)?;
+        if now >= self.draw_at {
+            self.draw(now)?;
+        }
+        if now >= self.save_at {
+            self.save_at = now + SAVE_EVERY;
+            self.fw.flush()?;
+        }
+        Ok(audio.min(self.draw_at).min(self.save_at))
+    }
+
+    fn audio(&mut self, now: Instant) -> Result<Instant> {
+        let mut blocks = [[[0.; 2]; BLOCK]; BLOCKS_PER_TURN];
+        let mut rendered = 0;
+        let began = Instant::now();
+        let next = if let Some(clock) = &mut self.clock {
+            while now >= *clock && rendered < BLOCKS_PER_TURN {
+                self.fw.audio(&mut blocks[rendered])?;
+                rendered += 1;
+                *clock += self.tick;
+                if now.saturating_duration_since(*clock) > LONGEST_CATCH_UP {
+                    *clock = now;
+                }
+            }
+            *clock
+        } else {
+            let mut queued = self.sink.queued().unwrap_or(0);
+            while queued + BLOCK <= self.ahead && rendered < BLOCKS_PER_TURN {
+                self.fw.audio(&mut blocks[rendered])?;
+                rendered += 1;
+                queued += BLOCK;
+            }
+            let spare = (queued + BLOCK).saturating_sub(self.ahead);
+            now + self.tick * spare as u32 / BLOCK as u32
+        };
+        if rendered > 0 {
+            if self.clock.is_none() {
+                self.sink.push(blocks[..rendered].as_flattened());
+            }
+            let meters = &self.shared.meters;
+            meters.blocks.fetch_add(rendered as u64, Relaxed);
+            meters.add_audio_time(began.elapsed());
+        }
+        Ok(next)
+    }
+
+    pub fn draw(&mut self, now: Instant) -> Result<()> {
+        self.draw_at = now + DRAW_EVERY;
+        let began = Instant::now();
+        let pic = self.fw.picture()?;
+        let params = self.fw.parameters()?;
+        self.linked |= pic.link.is_some();
+        let changed = self.screen != pic.screen;
+        let link = pic
+            .link
+            .map(Frame::from)
+            .or_else(|| (!self.linked && changed).then(|| letterbox(&pic.screen)));
+        if let Some(link) = link {
+            (self.display)(link);
+        }
+        let stage = pic.stage.filter(|stage| *stage != self.stage);
+        let params_changed = params != self.params;
+        {
+            let mut updates = self.shared.updates();
+            if let Some(stage) = stage.as_ref() {
+                updates.stage = Some(firmware::rgba(stage));
+            }
+            if params_changed {
+                updates.parameters = Some(params.clone());
+            }
+            if changed {
+                updates.rgba = Some(firmware::rgba(&pic.screen));
+            }
+        }
+        let stage_changed = stage.is_some();
+        if let Some(stage) = stage {
+            self.stage = stage;
+        }
+        if params_changed {
+            self.params = params;
+        }
+        if changed {
+            self.screen = pic.screen;
+        }
+        self.shared.meters.rendered.fetch_add(1, Relaxed);
+        self.shared.meters.add_draw_time(began.elapsed());
+        if let Some((status, since)) = self.ready.take() {
+            let text = match since {
+                Some(since) => format!(
+                    "{} · first frame {:.0} ms",
+                    status.text,
+                    since.elapsed().as_secs_f64() * 1000.
+                ),
+                None => status.text,
+            };
+            self.shared.status(Status::new(status.tone, text));
+        } else if changed || stage_changed || params_changed {
+            (self.shared.wake)();
+        }
+        Ok(())
+    }
+
+    pub fn save(&mut self) -> Result<()> {
+        self.fw.save()
+    }
+}
+
+pub fn letterbox(screen: &[u16]) -> Frame {
+    let top = (link::SIDE - firmware::HEIGHT / 2) / 2;
+    (0..link::PIXELS)
+        .map(|i| {
+            let (x, y) = (i % link::SIDE, i / link::SIDE);
+            y.checked_sub(top)
+                .filter(|row| *row < firmware::HEIGHT / 2)
+                .map_or(0, |row| screen[row * 2 * firmware::WIDTH + x * 2])
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        firmware::{Files, Host, fixtures},
+        media::Media,
+    };
+    use std::{cell::RefCell, fs, rc::Rc, sync::atomic::AtomicUsize};
+
+    #[derive(Default)]
+    struct Device {
+        queued: Option<usize>,
+        failed: bool,
+    }
+
+    struct Fake(Rc<RefCell<Device>>);
+
+    impl Sink for Fake {
+        fn rate(&self) -> u32 {
+            48000
+        }
+
+        fn queued(&self) -> Option<usize> {
+            self.0.borrow().queued
+        }
+
+        fn push(&mut self, frames: &[[f32; 2]]) {
+            if let Some(queued) = &mut self.0.borrow_mut().queued {
+                *queued += frames.len();
+            }
+        }
+
+        fn failed(&mut self) -> bool {
+            std::mem::take(&mut self.0.borrow_mut().failed)
+        }
+    }
+
+    struct Rig {
+        engine: Engine,
+        device: Rc<RefCell<Device>>,
+        shared: Arc<Shared>,
+        wakes: Arc<AtomicUsize>,
+        t0: Instant,
+    }
+
+    impl Rig {
+        fn new(queued: Option<usize>, host: Host) -> Self {
+            let device = Rc::new(RefCell::new(Device {
+                queued,
+                failed: false,
+            }));
+            let wakes = Arc::new(AtomicUsize::new(0));
+            let counter = wakes.clone();
+            let shared = Shared::new(Arc::new(move || {
+                counter.fetch_add(1, Relaxed);
+            }));
+            let fw = Firmware::boot(fixtures::SYNTH, host, 48000).unwrap();
+            let t0 = Instant::now();
+            let engine = Engine::new(fw, Box::new(Fake(device.clone())), shared.clone(), t0);
+            Self {
+                engine,
+                device,
+                shared,
+                wakes,
+                t0,
+            }
+        }
+
+        fn blocks(&self) -> u64 {
+            self.shared.meters.blocks.load(Relaxed)
+        }
+
+        fn status(&self) -> Option<Status> {
+            self.shared.updates().status.take()
+        }
+    }
+
+    #[test]
+    fn audio_follows_the_device_queue_or_a_silent_clock_that_never_bursts() -> Result<()> {
+        let mut silent = Rig::new(None, Host::detached());
+        let (t0, tick) = (silent.t0, silent.engine.tick);
+        let mut now = t0;
+        while now < t0 + Duration::from_secs(1) {
+            now = silent.engine.step(now)?;
+        }
+        assert!(
+            (375..=376).contains(&silent.blocks()),
+            "{}",
+            silent.blocks()
+        );
+        let stalled = now + Duration::from_millis(100);
+        let before = silent.blocks();
+        assert_eq!(silent.engine.step(stalled)?, stalled + tick);
+        assert_eq!(silent.blocks() - before, 2);
+
+        let mut live = Rig::new(Some(0), Host::detached());
+        let t0 = live.t0;
+        assert_eq!(live.engine.step(t0)?, t0);
+        assert_eq!(live.device.borrow().queued, Some(512));
+        assert_eq!(live.engine.step(t0)?, t0 + tick / 2);
+        assert_eq!(live.device.borrow().queued, Some(896));
+        assert_eq!(live.status().map(|s| s.tone), Some(Tone::Running));
+
+        live.device.borrow_mut().failed = true;
+        let failed = t0 + Duration::from_millis(5);
+        let before = live.blocks();
+        assert_eq!(live.engine.step(failed)?, failed + tick);
+        assert_eq!(live.blocks() - before, 1);
+        assert_eq!(live.device.borrow().queued, Some(896));
+        let status = live.status().unwrap();
+        assert_eq!(status.tone, Tone::Fault);
+        assert!(status.text.contains("disconnected"), "{}", status.text);
+        Ok(())
+    }
+
+    #[test]
+    fn panic_releases_everything_and_only_changes_reach_the_ui_and_link() -> Result<()> {
+        let mut rig = Rig::new(None, Host::detached());
+        let frames = Arc::new(AtomicUsize::new(0));
+        let sent = frames.clone();
+        rig.engine = rig.engine.display(Box::new(move |_| {
+            sent.fetch_add(1, Relaxed);
+        }));
+        let held = |rig: &Rig| rig.shared.updates().rgba.take().map(|rgba| rgba[2] >> 3);
+        let counts = |rig: &Rig| (frames.load(Relaxed), rig.wakes.load(Relaxed));
+
+        rig.engine.draw(rig.t0)?;
+        assert_eq!(held(&rig), Some(0));
+        assert_eq!(
+            rig.status().map(|s| s.text).as_deref(),
+            Some("Firmware loaded")
+        );
+        assert_eq!(counts(&rig), (1, 1));
+        rig.engine.draw(rig.t0)?;
+        assert_eq!((held(&rig), counts(&rig)), (None, (1, 1)));
+
+        rig.engine.input(Input::midi(&[0x90, 60, 100]))?;
+        rig.engine.input(Input::Key {
+            id: 3,
+            down: true,
+            velocity: 1.,
+        })?;
+        rig.engine.input(Input::Pad {
+            id: 2,
+            down: true,
+            velocity: 1.,
+        })?;
+        rig.engine.draw(rig.t0)?;
+        assert_eq!((held(&rig), counts(&rig)), (Some(3), (2, 2)));
+
+        rig.engine.panic()?;
+        rig.engine.draw(rig.t0)?;
+        assert_eq!((held(&rig), counts(&rig)), (Some(0), (3, 3)));
+        Ok(())
+    }
+
+    #[test]
+    fn dirty_state_reaches_disk_on_the_two_second_cadence() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("fm1-engine-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let host = Host::new(Files::open(&dir)?, Media::default());
+        let mut rig = Rig::new(None, host);
+        rig.engine.input(Input::Button { id: 21, down: true })?;
+        rig.engine.step(rig.t0 + Duration::from_secs(1))?;
+        assert!(!dir.join("preset").exists());
+        rig.engine.step(rig.t0 + Duration::from_secs(2))?;
+        assert_eq!(fs::read(dir.join("preset"))?, b"sound");
+        drop(rig);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+}

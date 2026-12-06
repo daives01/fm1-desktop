@@ -4,7 +4,7 @@
 
 The Rune UI consumes the newest rendered frame from one slot. A firmware worker owns compiled Wasm, its isolated store, parameter and stage state, and a bounded input queue. Wasmtime executes the SDK's original shared-memory ABI on Apple Silicon. The interpreter/JIT for WL82 raw firmware remains the responsibility of `fm1-live`. A bounded four-module cache accelerates returning to a firmware while retaining clean instances on every switch.
 
-CoreAudio's callback reads a stereo SPSC ring. It performs no guest calls, allocations, I/O or locking. The firmware worker runs 128-frame blocks, aims for about 20 ms audio ahead and schedules display draws at up to 30 Hz. It bounds guest execution with a Wasmtime epoch deadline and accepts trusted firmware with supported imports. MIDI discovery, controls and the display link run on one hub thread. Unplug or control queue overflow clears held control state. A switch stops the previous stream, retires its worker off the UI thread and waits for the save before starting the next session.
+CoreAudio's callback reads a stereo SPSC ring. It performs no guest calls, allocations, I/O or locking. The firmware worker runs 128-frame blocks, aims for about 20 ms audio ahead and draws the display at up to 60 Hz. Between those deadlines it sleeps on its input queue, so controls apply at once without polling. It bounds guest execution with a Wasmtime epoch deadline and accepts trusted firmware with supported imports. MIDI discovery, controls and the display link run on one hub thread. Unplug or control queue overflow clears held control state. A switch stops the previous stream, retires its worker off the UI thread and waits for the save before starting the next session.
 
 ### Player parity
 

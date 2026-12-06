@@ -1,0 +1,340 @@
+mod audio;
+mod engine;
+
+pub use engine::{Display, letterbox};
+
+use crate::{
+    catalog,
+    firmware::{self, Files, Firmware, Host, Input},
+    media::Media,
+    midi::Controls,
+    paths, session_log,
+};
+use anyhow::Result;
+use engine::{Engine, Silent, Sink};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+const SILENT_RATE: u32 = 48000;
+const QUEUE: usize = 512;
+const INPUTS_PER_TURN: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Idle,
+    Busy,
+    Running,
+    Fault,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub text: String,
+    pub tone: Tone,
+}
+
+impl Status {
+    pub fn new(tone: Tone, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone,
+        }
+    }
+
+    pub fn fault(error: &anyhow::Error) -> Self {
+        Self::new(Tone::Fault, format!("{error:#}"))
+    }
+}
+
+#[derive(Default)]
+pub struct Updates {
+    pub rgba: Option<Vec<u8>>,
+    pub status: Option<Status>,
+    pub stage_size: Option<(u32, u32)>,
+    pub stage: Option<Vec<u8>>,
+    pub parameters: Option<Vec<firmware::Parameter>>,
+}
+
+#[derive(Default)]
+pub struct Meters {
+    pub rendered: AtomicU64,
+    pub blocks: AtomicU64,
+    pub played: AtomicU64,
+    pub underruns: AtomicU64,
+    audio_us: AtomicU64,
+    draw_us: AtomicU64,
+}
+
+impl Meters {
+    fn add_audio_time(&self, time: Duration) {
+        self.audio_us.fetch_add(time.as_micros() as u64, Relaxed);
+    }
+
+    fn add_draw_time(&self, time: Duration) {
+        self.draw_us.fetch_add(time.as_micros() as u64, Relaxed);
+    }
+
+    pub fn audio_time(&self) -> Duration {
+        Duration::from_micros(self.audio_us.load(Relaxed))
+    }
+
+    pub fn draw_time(&self) -> Duration {
+        Duration::from_micros(self.draw_us.load(Relaxed))
+    }
+}
+
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+pub struct Shared {
+    updates: Mutex<Updates>,
+    wake: Wake,
+    pub meters: Meters,
+    stop: AtomicBool,
+    panic: Arc<AtomicBool>,
+    audio_open: AtomicBool,
+    audio_ready: AtomicBool,
+    audio_failed: AtomicBool,
+}
+
+impl Shared {
+    fn new(wake: Wake) -> Arc<Self> {
+        Arc::new(Self {
+            updates: Mutex::default(),
+            wake,
+            meters: Meters::default(),
+            stop: AtomicBool::new(false),
+            panic: Arc::default(),
+            audio_open: AtomicBool::new(false),
+            audio_ready: AtomicBool::new(false),
+            audio_failed: AtomicBool::new(false),
+        })
+    }
+
+    fn updates(&self) -> MutexGuard<'_, Updates> {
+        self.updates.lock().unwrap()
+    }
+
+    fn status(&self, status: Status) {
+        session_log::write(format_args!("{}", status.text));
+        self.updates().status = Some(status);
+        (self.wake)();
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Relaxed)
+    }
+}
+
+enum Run {
+    Worker {
+        tx: SyncSender<Input>,
+        thread: Option<JoinHandle<()>>,
+    },
+    Inline(Box<Engine>),
+}
+
+pub struct Session {
+    shared: Arc<Shared>,
+    run: Run,
+}
+
+impl Session {
+    pub fn start(path: PathBuf, previous: Option<Self>, display: Display, wake: Wake) -> Self {
+        let (tx, rx) = sync_channel(QUEUE);
+        let shared = Shared::new(wake);
+        let worker = shared.clone();
+        let previous = previous.and_then(Session::detach);
+        let thread = thread::spawn(move || work(&path, previous, &worker, &rx, display));
+        Self {
+            shared,
+            run: Run::Worker {
+                tx,
+                thread: Some(thread),
+            },
+        }
+    }
+
+    pub fn inline(path: &Path) -> Result<Self> {
+        let bytes = catalog::bytes(path)?;
+        let fw = Firmware::boot(&bytes, Host::detached(), SILENT_RATE)?;
+        let shared = Shared::new(Arc::new(|| {}));
+        let now = Instant::now();
+        let mut engine = Engine::new(fw, Box::new(Silent(SILENT_RATE)), shared.clone(), now);
+        engine.draw(now)?;
+        Ok(Self {
+            shared,
+            run: Run::Inline(Box::new(engine)),
+        })
+    }
+
+    fn detach(mut self) -> Option<JoinHandle<()>> {
+        self.cancel();
+        match &mut self.run {
+            Run::Worker { thread, .. } => thread.take(),
+            Run::Inline(_) => None,
+        }
+    }
+
+    pub fn controls(&self) -> Option<Controls> {
+        match &self.run {
+            Run::Worker { tx, .. } => Some(Controls {
+                events: tx.clone(),
+                panic: self.shared.panic.clone(),
+            }),
+            Run::Inline(_) => None,
+        }
+    }
+
+    pub fn event(&mut self, input: Input) {
+        match &mut self.run {
+            Run::Worker { tx, .. } => {
+                if tx.try_send(input).is_err() {
+                    self.shared.panic.store(true, Relaxed);
+                }
+            }
+            Run::Inline(engine) => {
+                if let Err(error) = engine
+                    .input(input)
+                    .and_then(|()| engine.draw(Instant::now()))
+                {
+                    self.shared.updates().status = Some(Status::fault(&error));
+                }
+            }
+        }
+    }
+
+    pub fn take(&self) -> Updates {
+        let mut updates = self.shared.updates();
+        Updates {
+            rgba: updates.rgba.take(),
+            status: updates.status.take(),
+            stage_size: updates.stage_size,
+            stage: updates.stage.take(),
+            parameters: updates.parameters.take(),
+        }
+    }
+
+    pub fn meters(&self) -> &Meters {
+        &self.shared.meters
+    }
+
+    pub fn cancel(&self) {
+        self.shared.stop.store(true, Relaxed);
+    }
+
+    pub fn audio_active(&self) -> bool {
+        self.shared.audio_open.load(Relaxed)
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Relaxed);
+        if let Run::Worker { thread, .. } = &mut self.run
+            && let Some(thread) = thread.take()
+        {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn ms(since: Instant) -> f64 {
+    since.elapsed().as_secs_f64() * 1000.
+}
+
+fn work(
+    path: &Path,
+    previous: Option<JoinHandle<()>>,
+    shared: &Arc<Shared>,
+    rx: &Receiver<Input>,
+    display: Display,
+) {
+    let requested = Instant::now();
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    let name = name.replace(['\n', '\r'], " ");
+    session_log::write(format_args!("{name}: switch requested"));
+    if let Some(previous) = previous {
+        shared.status(Status::new(Tone::Busy, "Stopping previous firmware…"));
+        let _ = previous.join();
+    }
+    session_log::write(format_args!(
+        "{name}: previous session retired in {:.0} ms",
+        ms(requested)
+    ));
+    if shared.stopped() {
+        return;
+    }
+    let began = Instant::now();
+    shared.status(Status::new(Tone::Busy, "Opening audio…"));
+    let (sink, ready): (Box<dyn Sink>, _) = match audio::Device::open(shared.clone()) {
+        Ok(device) => {
+            let label = format!("{:.1} kHz", f64::from(device.rate()) / 1000.);
+            (Box::new(device), Status::new(Tone::Running, label))
+        }
+        Err(e) => (
+            Box::new(Silent(SILENT_RATE)),
+            Status::new(Tone::Fault, format!("Silent · {e}")),
+        ),
+    };
+    if shared.stopped() {
+        return;
+    }
+    shared
+        .audio_open
+        .store(ready.tone == Tone::Running, Relaxed);
+    session_log::write(format_args!("{name}: audio ready in {:.0} ms", ms(began)));
+    shared.status(Status::new(Tone::Busy, "Loading firmware…"));
+    let run_start = Instant::now();
+    let result = boot(path, sink, shared).and_then(|engine| {
+        let engine = engine.display(display).ready(ready, requested);
+        run(engine, shared, rx)
+    });
+    if let Err(e) = result {
+        shared.status(Status::fault(&e));
+    }
+    shared.stop.store(true, Relaxed);
+    session_log::write(format_args!(
+        "{name}: worker ended after {:.0} ms",
+        ms(run_start)
+    ));
+}
+
+fn boot(path: &Path, sink: Box<dyn Sink>, shared: &Arc<Shared>) -> Result<Engine> {
+    let began = Instant::now();
+    let bytes = catalog::bytes(path)?;
+    let files = Files::open(&catalog::state(paths::home(), &bytes))?;
+    let host = Host::new(files, Media::index(paths::media()));
+    let fw = Firmware::boot(&bytes, host, sink.rate())?;
+    session_log::write(format_args!("Firmware booted in {:.0} ms", ms(began)));
+    Ok(Engine::new(fw, sink, shared.clone(), Instant::now()))
+}
+
+fn run(mut engine: Engine, shared: &Shared, rx: &Receiver<Input>) -> Result<()> {
+    while !shared.stopped() {
+        if shared.panic.swap(false, Relaxed) {
+            while rx.try_recv().is_ok() {}
+            engine.panic()?;
+        }
+        for input in rx.try_iter().take(INPUTS_PER_TURN) {
+            engine.input(input)?;
+        }
+        let next = engine.step(Instant::now())?;
+        match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            Ok(input) => engine.input(input)?,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let began = Instant::now();
+    let result = engine.save();
+    session_log::write(format_args!("Firmware saved in {:.0} ms", ms(began)));
+    result
+}
