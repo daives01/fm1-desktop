@@ -1,7 +1,7 @@
 use crate::{
     catalog,
     firmware::{self, Input},
-    midi::Midi,
+    midi::{Echo, Midi},
     paths,
     session::{Session, Status, Tone},
 };
@@ -53,6 +53,7 @@ struct Player {
 }
 
 struct Panel {
+    typing: controls::Typing,
     shift: bool,
     f_layer: bool,
     glo_down: Option<f64>,
@@ -129,6 +130,7 @@ impl Panel {
     fn release(&mut self) {
         self.notes.clear();
         self.held.clear();
+        self.typing.clear();
         self.shift = false;
         self.f_layer = false;
         self.glo_down = None;
@@ -183,6 +185,7 @@ impl State {
                 cuts: 0,
             },
             panel: Panel {
+                typing: controls::Typing::default(),
                 shift: false,
                 f_layer: false,
                 glo_down: None,
@@ -333,11 +336,30 @@ impl State {
         if steps == 0 {
             return;
         }
-        self.panel.angles[id] += steps as f32 * std::f32::consts::TAU / 24.;
+        self.spin(id, steps);
         self.event(Input::Encoder {
             id: id as i32,
             steps: steps as f32,
         });
+    }
+    fn spin(&mut self, id: usize, steps: i32) {
+        if let Some(angle) = self.panel.angles.get_mut(id) {
+            *angle += steps as f32 * std::f32::consts::TAU / 24.;
+        }
+    }
+    fn show(&mut self, echo: Echo) {
+        let mut press = |control, down| {
+            self.panel.held.retain(|&h| h != control);
+            if down {
+                self.panel.held.push(control);
+            }
+        };
+        match echo {
+            Echo::Turn(id, steps) => self.spin(id, steps),
+            Echo::Button(id, down) => press(controls::Control::Button(id), down),
+            Echo::Note(note, down) => press(controls::Control::Note(note), down),
+            Echo::Reset => self.panel.release(),
+        }
     }
     fn toggle_mirror(&mut self) {
         self.link.mirror = !self.link.mirror;
@@ -367,6 +389,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.panel.notes = next;
     if let Some(due) = s.panel.notes.iter().map(|e| e.0).min_by(f64::total_cmp) {
         tx.wake_at(due);
+    }
+    let echoes = s.link.midi.as_ref().map(Midi::echoes).unwrap_or_default();
+    released |= !echoes.is_empty();
+    for echo in echoes {
+        s.show(echo);
     }
     if let Some(midi) = &s.link.midi {
         let link = midi.status();
@@ -442,7 +469,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.overlay.screen {
         root = root.child(screen::screen(s, window));
     }
-    root.on_drop_files(|s: &mut State, files, _| s.import(files.to_vec()))
+    root.on_key_up(key_up)
+        .on_drop_files(|s: &mut State, files, _| s.import(files.to_vec()))
         .on_payload_hover(move |s: &mut State, hover, _| {
             let over = hover.over()
                 && hover
@@ -473,14 +501,38 @@ fn keys(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    let Key::Text(ch) = &key.key else {
+    let Some(source) = key_source(&key.key) else {
         return false;
     };
-    let Some(i) = parts::LETTERS.iter().position(|k| *k == ch) else {
-        return false;
-    };
-    s.tap_key(parts::FIRST_LETTER_KEY + i as i32, tx);
+    if tx.key_repeat() {
+        return parts::LETTERS.contains(&source) || matches!(source, "z" | "x");
+    }
+    match source {
+        "z" | "x" => s.shift_octave(source == "x"),
+        _ => {
+            let Some(i) = parts::LETTERS.iter().position(|k| *k == source) else {
+                return false;
+            };
+            s.press_key(source, parts::FIRST_LETTER_KEY + i as i32);
+        }
+    }
     true
+}
+fn key_source(key: &Key) -> Option<&'static str> {
+    match key {
+        Key::Enter => Some("enter"),
+        Key::Text(t) => {
+            let t = t.to_lowercase();
+            [" ", "z", "x"]
+                .into_iter()
+                .chain(parts::LETTERS)
+                .find(|k| **k == t)
+        }
+        _ => None,
+    }
+}
+fn key_up(s: &mut State, key: &KeyEvent, _: &mut Tx) -> bool {
+    key_source(&key.key).is_some_and(|source| s.release_key(source))
 }
 const CHECKERBOARD: usize = 0;
 const SYNTH: usize = 1;
@@ -514,8 +566,11 @@ pub fn run() {
     let spec = AppSpec {
         min_size: Some((900., 600.)),
         setup: Some(|s: &mut State, w| {
+            let midi = Midi::start();
+            let wake = w.clone();
+            midi.on_echo(move || wake());
             s.player.wake = Some(w);
-            s.link.midi = Some(Midi::start());
+            s.link.midi = Some(midi);
         }),
         poll: Some(poll),
         on_key: Some(keys),

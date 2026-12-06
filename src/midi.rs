@@ -77,6 +77,45 @@ pub fn translate(bytes: &[u8], from_link: bool) -> Option<firmware::Input> {
     Some(firmware::Input::midi(bytes))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Echo {
+    Turn(usize, i32),
+    Button(i32, bool),
+    Note(i32, bool),
+    Reset,
+}
+
+pub fn echo(input: firmware::Input) -> Option<Echo> {
+    use firmware::Input;
+    match input {
+        Input::Encoder { id, steps } => Some(Echo::Turn(usize::try_from(id).ok()?, steps as i32)),
+        Input::Button { id, down } => Some(Echo::Button(id, down)),
+        Input::Midi([status, note, velocity]) => match status & 0xf0 {
+            0x90 => Some(Echo::Note(i32::from(note), velocity > 0)),
+            0x80 => Some(Echo::Note(i32::from(note), false)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+type Wake = Box<dyn Fn() + Send>;
+
+#[derive(Clone, Default)]
+struct Echoes {
+    queue: Arc<Mutex<Vec<Echo>>>,
+    wake: Arc<Mutex<Option<Wake>>>,
+}
+
+impl Echoes {
+    fn send(&self, echo: Echo) {
+        self.queue.lock().unwrap().push(echo);
+        if let Some(wake) = &*self.wake.lock().unwrap() {
+            wake();
+        }
+    }
+}
+
 pub struct Controls {
     pub events: SyncSender<firmware::Input>,
     pub panic: Arc<AtomicBool>,
@@ -109,6 +148,7 @@ pub struct Status {
 pub struct Midi {
     commands: Sender<Command>,
     route: Route,
+    echoes: Echoes,
     status: Arc<Mutex<Status>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -118,9 +158,11 @@ impl Midi {
         let (commands, received) = channel();
         let route = Route::default();
         let status = Arc::new(Mutex::new(Status::default()));
+        let echoes = Echoes::default();
         let mut hub = Hub {
             commands: commands.clone(),
             route: route.clone(),
+            echoes: echoes.clone(),
             status: status.clone(),
             inputs: Vec::new(),
             output: None,
@@ -135,6 +177,7 @@ impl Midi {
         Self {
             commands,
             route,
+            echoes,
             status,
             worker: Some(worker),
         }
@@ -142,6 +185,14 @@ impl Midi {
 
     pub fn route(&self, controls: Option<Controls>) {
         *self.route.lock().unwrap() = controls;
+    }
+
+    pub fn on_echo(&self, wake: impl Fn() + Send + 'static) {
+        *self.echoes.wake.lock().unwrap() = Some(Box::new(wake));
+    }
+
+    pub fn echoes(&self) -> Vec<Echo> {
+        std::mem::take(&mut *self.echoes.queue.lock().unwrap())
     }
 
     pub fn mirror(&self, on: bool) {
@@ -184,6 +235,7 @@ struct Output {
 struct Hub {
     commands: Sender<Command>,
     route: Route,
+    echoes: Echoes,
     status: Arc<Mutex<Status>>,
     inputs: Vec<Input>,
     output: Option<Output>,
@@ -286,10 +338,11 @@ impl Hub {
         let before = self.inputs.len();
         self.inputs
             .retain(|input| ports.iter().any(|port| port.id() == input.id));
-        if self.inputs.len() != before
-            && let Some(controls) = self.route.lock().unwrap().as_ref()
-        {
-            controls.panic.store(true, Ordering::Relaxed);
+        if self.inputs.len() != before {
+            if let Some(controls) = self.route.lock().unwrap().as_ref() {
+                controls.panic.store(true, Ordering::Relaxed);
+            }
+            self.echoes.send(Echo::Reset);
         }
         for port in ports.into_iter().take(MOST_INPUTS) {
             let id = port.id();
@@ -305,13 +358,17 @@ impl Hub {
             let source = name.clone();
             let commands = self.commands.clone();
             let route = self.route.clone();
+            let echoes = self.echoes.clone();
             let received = move |_: u64, bytes: &[u8], _: &mut ()| {
                 if link && let Some(reply) = wire::parse(bytes) {
                     let _ = commands.send(Command::Reply(source.clone(), reply));
-                } else if let Some(event) = translate(bytes, link)
-                    && let Some(controls) = route.lock().unwrap().as_ref()
-                {
-                    controls.deliver(event);
+                } else if let Some(event) = translate(bytes, link) {
+                    if let Some(controls) = route.lock().unwrap().as_ref() {
+                        controls.deliver(event);
+                    }
+                    if let Some(echo) = echo(event) {
+                        echoes.send(echo);
+                    }
                 }
             };
             if let Ok(connection) = client.connect(&port, "Firmware input", received, ()) {
@@ -381,5 +438,18 @@ mod tests {
         );
         assert!(translate(&[0xf0, 0x7d, 0xf7], true).is_none());
         assert!(translate(&[], false).is_none());
+    }
+
+    #[test]
+    fn device_input_echoes_onto_the_panel() {
+        let seen = |bytes: &[u8], link| translate(bytes, link).and_then(echo);
+        assert_eq!(seen(&[0xb0, 24, 126], true), Some(Echo::Turn(6, -2)));
+        assert_eq!(seen(&[0xb0, 49, 127], true), Some(Echo::Button(6, true)));
+        assert_eq!(seen(&[0xb0, 60, 0], true), Some(Echo::Button(0, false)));
+        assert_eq!(seen(&[0x93, 60, 90], false), Some(Echo::Note(60, true)));
+        assert_eq!(seen(&[0x90, 60, 0], false), Some(Echo::Note(60, false)));
+        assert_eq!(seen(&[0x80, 61, 64], true), Some(Echo::Note(61, false)));
+        assert_eq!(seen(&[0xb0, 7, 100], false), None);
+        assert_eq!(seen(&[0xe0, 0, 64], true), None);
     }
 }

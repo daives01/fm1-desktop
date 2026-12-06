@@ -115,6 +115,30 @@ pub const KEY0: i32 = 53;
 const GLO_HOLD: f64 = 0.45;
 const VELOCITY: u8 = 100;
 
+#[derive(Default)]
+pub struct Typing(Vec<(&'static str, i32)>);
+
+impl Typing {
+    pub fn press(&mut self, source: &'static str, note: i32) -> bool {
+        if self.0.iter().any(|&(s, _)| s == source) {
+            return false;
+        }
+        let fresh = !self.sounding(note);
+        self.0.push((source, note));
+        fresh
+    }
+    pub fn release(&mut self, source: &str) -> Option<i32> {
+        let at = self.0.iter().position(|&(s, _)| s == source)?;
+        Some(self.0.remove(at).1)
+    }
+    pub fn sounding(&self, note: i32) -> bool {
+        self.0.iter().any(|&(_, n)| n == note)
+    }
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Control {
     Button(i32),
@@ -147,9 +171,23 @@ impl State {
     pub fn key(&mut self, note: i32, down: bool) {
         self.hold(Control::Note(note), down);
     }
-    pub fn tap_key(&mut self, k: i32, tx: &mut Tx) {
+    pub fn press_key(&mut self, source: &'static str, k: i32) {
         let note = self.key_note(k);
-        self.pulse(Control::Note(note), tx);
+        if self.panel.typing.press(source, note) {
+            self.key(note, true);
+        }
+    }
+    pub fn release_key(&mut self, source: &str) -> bool {
+        let Some(note) = self.panel.typing.release(source) else {
+            return false;
+        };
+        if !self.panel.typing.sounding(note) {
+            self.key(note, false);
+        }
+        true
+    }
+    pub fn shift_octave(&mut self, up: bool) {
+        self.panel.octave = (self.panel.octave + if up { 1 } else { -1 }).clamp(-2, 2);
     }
     pub fn button_down(&mut self, b: Button, now: f64) -> Option<i32> {
         match b {
@@ -168,7 +206,7 @@ impl State {
                     self.hold(Control::Button(id), true);
                     Some(id)
                 } else {
-                    self.panel.octave = (self.panel.octave + if up { 1 } else { -1 }).clamp(-2, 2);
+                    self.shift_octave(up);
                     None
                 }
             }
@@ -223,6 +261,27 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_notes_hold_until_their_own_key_is_released() {
+        let mut t = Typing::default();
+        assert!(t.press("a", 53));
+        assert!(!t.press("a", 53), "auto-repeat must not retrigger");
+        assert!(t.press("w", 66), "a new octave keeps the old note held");
+        assert!(
+            !t.press(" ", 53),
+            "a second source on a sounding note adds no note-on"
+        );
+        assert_eq!(t.release("a"), Some(53));
+        assert!(
+            t.sounding(53),
+            "the note stays on while another source holds it"
+        );
+        assert_eq!(t.release(" "), Some(53));
+        assert!(!t.sounding(53));
+        assert_eq!(t.release("a"), None);
+        assert_eq!(t.release("w"), Some(66));
+    }
 
     #[test]
     fn link_profile() {

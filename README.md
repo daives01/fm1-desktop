@@ -6,7 +6,7 @@ A local Apple Silicon macOS player for VIBE WASM firmware, including compatible 
 
 Open `dist/FM-1 Desktop.app` after packaging. Import a `.wasm` using **Import firmware…**, or drop it in the window. Click any item in the library to boot it. **Stop firmware** stops sound and saves the session. Click the same item to restart it.
 
-- Play the on-screen keys, use **A W S E D F T G Y H U J K** for short notes, or connect a CoreMIDI controller. The on-screen transport controls send events to the firmware. **Stop firmware** controls the desktop session.
+- Play the on-screen keys, hold **A W S E D F T G Y H U J K** to play notes and **Z**/**X** to change octave, or connect a CoreMIDI controller. The on-screen transport controls send events to the firmware. **Stop firmware** controls the desktop session.
 - Use the **Stage** tab on firmware that declares a stage. **Parameters** shows and edits values exposed through the VIBE parameter ABI.
 - With Link running on the FM-1, connect it via USB and enable **Link mirror**. The app uses the converted firmware's 240 × 240 image when it has one and letterboxes a VIBE display otherwise. Mirroring starts disabled each launch. Link 0.8 receives whole frames over the [Link frames protocol](docs/COMPATIBILITY.md#link-frames-receiver-08). Older Link versions fall back to the stock 128-byte packets.
 - Put songs or samples in `~/Library/Application Support/FM-1 Desktop/Media` and restart the firmware. Firmware with the SDK media API sees a read-only “Local media” source. The app indexes up to 2,048 entries at boot and reads files when the firmware asks for them. `FM1_MEDIA` can point to a different read-only folder when launching from a shell.

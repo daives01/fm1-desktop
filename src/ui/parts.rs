@@ -180,6 +180,7 @@ pub fn master(d: f32, s: &State) -> El {
 pub fn key(k: i32, s: &State, w: f32, h: f32) -> El {
     target(format!("note-{k}"), "button", w, h, w / 2.)
         .label(note_name(s.key_note(k)))
+        .checked(s.key_lit(k))
         .on_drag(move |s: &mut State, d, _| match d.phase {
             Phase::Down => {
                 let note = s.key_note(k);
@@ -189,14 +190,17 @@ pub fn key(k: i32, s: &State, w: f32, h: f32) -> El {
             Phase::Up => s.key(d.data as i32, false),
             _ => (),
         })
-        .on_key(move |s: &mut State, e, tx| {
-            if matches!(e.key, Key::Enter) || matches!(&e.key, Key::Text(t) if t == " ") {
-                s.tap_key(k, tx);
-                true
-            } else {
-                false
-            }
-        })
+        .on_key(
+            move |s: &mut State, e, tx| match super::key_source(&e.key) {
+                Some(source @ ("enter" | " ")) => {
+                    if !tx.key_repeat() {
+                        s.press_key(source, k);
+                    }
+                    true
+                }
+                _ => false,
+            },
+        )
 }
 
 pub fn note_name(note: i32) -> String {
