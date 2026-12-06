@@ -4,7 +4,7 @@ use super::{
     parts::lamp_color,
     scene::{self, mm},
 };
-use crate::ui::controls::{BLOCK, Button};
+use crate::ui::controls::{BLOCK, Button, Control};
 use rune::{
     compose::{Compositor, DeviceKey, Frame},
     render::{EffectPhase, Instance},
@@ -1046,7 +1046,7 @@ fn button(
     let held = [b.vibe(), b.f_key(), (b == Button::Play).then_some(22)]
         .into_iter()
         .flatten()
-        .any(|id| s.held.contains(&(3, id)));
+        .any(|id| s.held.contains(&Control::Button(id)));
     let latched = s.button_lit(b) && !held;
     let target = if held {
         scene::TRAVEL

@@ -117,7 +117,7 @@ pub fn encoder(id: usize, label: &str, d: f32) -> El {
             }
             Phase::Up => {
                 if id == 6 && g.data == 0. && g.dx.abs() < 3. && g.dy.abs() < 3. {
-                    s.pulse(3, 24, tx);
+                    s.pulse(super::controls::Control::Button(24), tx);
                 }
             }
         })
@@ -139,7 +139,7 @@ pub fn encoder(id: usize, label: &str, d: f32) -> El {
                 true
             }
             Key::Enter if id == 6 => {
-                s.pulse(3, 24, tx);
+                s.pulse(super::controls::Control::Button(24), tx);
                 true
             }
             _ => false,

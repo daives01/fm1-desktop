@@ -1,6 +1,6 @@
 use crate::{
     catalog,
-    firmware::{BLOCK, Event, Firmware},
+    firmware::{BLOCK, Firmware, Input},
     session::Session,
 };
 use anyhow::{Result, ensure};
@@ -68,14 +68,38 @@ fn raw(args: &[String]) -> Result<()> {
     ensure!(status.success(), "fm1-live exited with {status}");
     Ok(())
 }
+pub const KEY_UP: Input = Input::Key {
+    id: 12,
+    down: false,
+    velocity: 0.,
+};
+
+pub const PLAY: [Input; 6] = [
+    Input::Pad {
+        id: 0,
+        down: true,
+        velocity: 0.8,
+    },
+    Input::Pad {
+        id: 0,
+        down: false,
+        velocity: 0.,
+    },
+    Input::Button { id: 23, down: true },
+    Input::Button {
+        id: 23,
+        down: false,
+    },
+    Input::Key {
+        id: 12,
+        down: true,
+        velocity: 0.85,
+    },
+    Input::Encoder { id: 0, steps: 3. },
+];
+
 pub fn play(fw: &mut Firmware) -> Result<()> {
-    fw.event(Event(1, 0, 1, 0.8, 0))?;
-    fw.event(Event(1, 0, 0, 0., 0))?;
-    fw.event(Event(3, 23, 1, 0., 0))?;
-    fw.event(Event(3, 23, 0, 0., 0))?;
-    fw.event(Event(2, 12, 1, 0.85, 0))?;
-    fw.event(Event(4, 0, 0, 3., 0))?;
-    Ok(())
+    PLAY.into_iter().try_for_each(|input| fw.input(input))
 }
 fn replay(paths: Vec<PathBuf>) -> Result<()> {
     ensure!(paths.len() >= 2, "Provide two or more firmware files");
@@ -108,7 +132,7 @@ fn replay(paths: Vec<PathBuf>) -> Result<()> {
                 }
             }
             if i == 187 {
-                fw.event(Event(2, 12, 0, 0., 0))?;
+                fw.input(KEY_UP)?;
             }
         }
         fw.save()?;
@@ -151,13 +175,11 @@ fn live(paths: &[String]) -> Result<()> {
             s.updates.lock().unwrap().status
         );
         let first = start.elapsed();
-        s.event(Event(1, 0, 1, 0.8, 0));
-        s.event(Event(1, 0, 0, 0., 0));
-        s.event(Event(3, 23, 1, 0., 0));
-        s.event(Event(3, 23, 0, 0., 0));
-        s.event(Event(2, 12, 1, 0.85, 0));
+        for input in &PLAY[..5] {
+            s.event(*input);
+        }
         thread::sleep(Duration::from_millis(500));
-        s.event(Event(2, 12, 0, 0., 0));
+        s.event(KEY_UP);
         thread::sleep(Duration::from_millis(500));
         let stop = Instant::now();
         let frames = s.rendered.load(Relaxed);

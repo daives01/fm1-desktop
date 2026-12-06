@@ -23,21 +23,59 @@ const MEMORY_LIMIT: usize = 512 * 1024 * 1024;
 const FILE_LIMIT: usize = 16 * 1024 * 1024;
 const STORE_LIMIT: usize = 64 * 1024 * 1024;
 
-#[derive(Clone, Copy)]
-pub struct Event(pub i32, pub i32, pub i32, pub f32, pub i32);
-impl Event {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Touch {
+    Down,
+    Move,
+    Up,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Input {
+    Pad { id: i32, down: bool, velocity: f32 },
+    Key { id: i32, down: bool, velocity: f32 },
+    Button { id: i32, down: bool },
+    Encoder { id: i32, steps: f32 },
+    Midi([u8; 3]),
+    Touch { phase: Touch, x: i32, y: i32 },
+    StageTouch { phase: Touch, x: i32, y: i32 },
+    ShowStage(bool),
+    SetParameter { index: i32, value: f32 },
+    Save,
+}
+
+impl Input {
     pub fn midi(bytes: &[u8]) -> Self {
-        Self(
-            5,
-            0,
-            0,
-            0.0,
-            bytes
-                .iter()
-                .take(3)
-                .enumerate()
-                .fold(0, |n, (i, b)| n | (i32::from(*b) << (i * 8))),
-        )
+        let mut packed = [0; 3];
+        for (to, from) in packed.iter_mut().zip(bytes) {
+            *to = *from;
+        }
+        Self::Midi(packed)
+    }
+
+    fn event(self) -> Option<(i32, i32, i32, f32, i32)> {
+        let touch = |kind, phase: Touch, position: i32| {
+            let id = phase as i32;
+            (kind, id, i32::from(phase != Touch::Up), position as f32, 0)
+        };
+        Some(match self {
+            Self::Pad { id, down, velocity } => (1, id, i32::from(down), velocity, 0),
+            Self::Key { id, down, velocity } => (2, id, i32::from(down), velocity, 0),
+            Self::Button { id, down } => (3, id, i32::from(down), 0., 0),
+            Self::Encoder { id, steps } => (4, id, 0, steps, 0),
+            Self::Midi(bytes) => (
+                5,
+                0,
+                0,
+                0.,
+                i32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0]),
+            ),
+            Self::Touch { phase, x, y } => touch(16, phase, y * 512 + x),
+            Self::StageTouch { phase, x, y } => touch(19, phase, y * 4096 + x),
+            Self::ShowStage(on) => (19, if on { 8 } else { 9 }, 0, 0., 0),
+            Self::Save => (18, 0, 0, 0., 0),
+            Self::SetParameter { .. } => return None,
+        })
     }
 }
 
@@ -574,24 +612,24 @@ impl Firmware {
             link_serial: None,
         })
     }
-    pub fn event(&mut self, Event(kind, id, down, value, midi): Event) -> Result<()> {
+    pub fn input(&mut self, input: Input) -> Result<()> {
         self.store.set_epoch_deadline(CALL_TICKS);
-        if kind == 10 {
+        if let Input::SetParameter { index, value } = input {
             if let Some(editor) = &self.editor
                 && value.is_finite()
             {
-                editor.set.call(&mut self.store, (id, value))?;
+                editor.set.call(&mut self.store, (index, value))?;
             }
             return Ok(());
         }
-        if kind == 19
-            && matches!(id, 8 | 9)
+        if let Input::ShowStage(visible) = input
             && let Some(stage) = &mut self.stage
         {
-            stage.visible = id == 8;
+            stage.visible = visible;
         }
-        self.event
-            .call(&mut self.store, (kind, id, down, value, midi))?;
+        if let Some(event) = input.event() {
+            self.event.call(&mut self.store, event)?;
+        }
         Ok(())
     }
     pub fn audio(&mut self, out: &mut [[f32; 2]; BLOCK]) -> Result<()> {
@@ -692,7 +730,7 @@ impl Firmware {
         Ok(editor.params.clone())
     }
     pub fn save(&mut self) -> Result<()> {
-        self.event(Event(18, 0, 0, 0., 0))?;
+        self.input(Input::Save)?;
         self.flush()
     }
     pub fn flush(&mut self) -> Result<()> {
@@ -766,6 +804,62 @@ mod tests {
             i32.const 8194 i32.const 128 i32.load8_u i32.store16
             i32.const 8192))
     "#;
+
+    #[test]
+    fn inputs_lower_to_the_vibe_event_abi() {
+        let cases = [
+            (
+                Input::Pad {
+                    id: 3,
+                    down: true,
+                    velocity: 0.8,
+                },
+                (1, 3, 1, 0.8, 0),
+            ),
+            (
+                Input::Key {
+                    id: 12,
+                    down: false,
+                    velocity: 0.,
+                },
+                (2, 12, 0, 0., 0),
+            ),
+            (Input::Button { id: 23, down: true }, (3, 23, 1, 0., 0)),
+            (Input::Encoder { id: 6, steps: -2. }, (4, 6, 0, -2., 0)),
+            (Input::midi(&[0x90, 60, 100]), (5, 0, 0, 0., 0x64_3c_90)),
+            (Input::midi(&[0xf8]), (5, 0, 0, 0., 0xf8)),
+            (
+                Input::Touch {
+                    phase: Touch::Up,
+                    x: 5,
+                    y: 2,
+                },
+                (16, 2, 0, 1029., 0),
+            ),
+            (
+                Input::StageTouch {
+                    phase: Touch::Move,
+                    x: 7,
+                    y: 1,
+                },
+                (19, 1, 1, 4103., 0),
+            ),
+            (Input::ShowStage(true), (19, 8, 0, 0., 0)),
+            (Input::ShowStage(false), (19, 9, 0, 0., 0)),
+            (Input::Save, (18, 0, 0, 0., 0)),
+        ];
+        for (input, event) in cases {
+            assert_eq!(input.event(), Some(event), "{input:?}");
+        }
+        assert_eq!(
+            Input::SetParameter {
+                index: 0,
+                value: 1.
+            }
+            .event(),
+            None
+        );
+    }
 
     #[test]
     fn shared_memory_audio_frame_and_persistence() -> Result<()> {

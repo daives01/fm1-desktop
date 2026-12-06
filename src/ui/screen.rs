@@ -3,7 +3,7 @@ use super::{
     finish::c,
     parts::{self, BUTTON_H, LOUD, QUIET, black, body, strong, title, white},
 };
-use crate::firmware::{self, Event};
+use crate::firmware::{self, Input, Touch};
 use rune::{Align, El, ImageFilter, Key, Phase, col, el, row, text};
 
 const W: f32 = firmware::WIDTH as f32;
@@ -12,11 +12,11 @@ const FRAME: f32 = 10.;
 const HEADER_SIDE: f32 = 180.;
 const METER: &str = "#7fc8ff";
 
-fn drag_phase(phase: Phase) -> i32 {
+fn touch(phase: Phase) -> Touch {
     match phase {
-        Phase::Down => 0,
-        Phase::Move => 1,
-        Phase::Up => 2,
+        Phase::Down => Touch::Down,
+        Phase::Move => Touch::Move,
+        Phase::Up => Touch::Up,
     }
 }
 
@@ -54,7 +54,12 @@ fn parameters(s: &State) -> El {
                 .focus_ring(1.5, 1., ink)
                 .center()
                 .child(text(glyph).font(strong()).color(ink))
-                .on_press(move |s: &mut State| s.event(Event(10, i, 0, to, 0)))
+                .on_press(move |s: &mut State| {
+                    s.event(Input::SetParameter {
+                        index: i,
+                        value: to,
+                    })
+                })
         };
         list = list.child(
             row()
@@ -107,14 +112,11 @@ fn surface(s: &State, w: f32, h: f32) -> El {
             .on_drag(|s: &mut State, d, _| {
                 let x = (d.x / d.w * W).clamp(0., W - 1.) as i32;
                 let y = (d.y / d.h * H).clamp(0., H - 1.) as i32;
-                let phase = drag_phase(d.phase);
-                s.event(Event(
-                    16,
-                    phase,
-                    i32::from(phase != 2),
-                    (y * 512 + x) as f32,
-                    0,
-                ));
+                s.event(Input::Touch {
+                    phase: touch(d.phase),
+                    x,
+                    y,
+                });
             }),
         Mode::Stage => {
             let (sw, sh) = s.stage_size.unwrap_or((480, 320));
@@ -125,14 +127,11 @@ fn surface(s: &State, w: f32, h: f32) -> El {
                     .on_drag(move |s: &mut State, d, _| {
                         let x = (d.x / scale).clamp(0., (sw - 1) as f32) as i32;
                         let y = (d.y / scale).clamp(0., (sh - 1) as f32) as i32;
-                        let phase = drag_phase(d.phase);
-                        s.event(Event(
-                            19,
-                            phase,
-                            i32::from(phase != 2),
-                            (y * 4096 + x) as f32,
-                            0,
-                        ));
+                        s.event(Input::StageTouch {
+                            phase: touch(d.phase),
+                            x,
+                            y,
+                        });
                     }),
             )
         }

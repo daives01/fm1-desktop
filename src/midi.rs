@@ -1,5 +1,5 @@
 use crate::{
-    firmware::Event,
+    firmware,
     link::{Display, Frame, Protocol, Stats, wire},
     session_log,
 };
@@ -52,7 +52,7 @@ fn link_button(cc: u8) -> Option<i32> {
     })
 }
 
-pub fn translate(bytes: &[u8], from_link: bool) -> Option<Event> {
+pub fn translate(bytes: &[u8], from_link: bool) -> Option<firmware::Input> {
     if bytes.first().is_none_or(|b| *b == 0xf0) {
         return None;
     }
@@ -62,22 +62,28 @@ pub fn translate(bytes: &[u8], from_link: bool) -> Option<Event> {
     {
         if let 20..=26 = cc {
             let encoder = [0, 1, 2, 3, 6, 4, 5][usize::from(cc - 20)];
-            return Some(Event(4, encoder, 0, relative(value), 0));
+            return Some(firmware::Input::Encoder {
+                id: encoder,
+                steps: relative(value),
+            });
         }
         if let Some(button) = link_button(cc) {
-            return Some(Event(3, button, i32::from(value >= 64), 0., 0));
+            return Some(firmware::Input::Button {
+                id: button,
+                down: value >= 64,
+            });
         }
     }
-    Some(Event::midi(bytes))
+    Some(firmware::Input::midi(bytes))
 }
 
 pub struct Controls {
-    pub events: SyncSender<Event>,
+    pub events: SyncSender<firmware::Input>,
     pub panic: Arc<AtomicBool>,
 }
 
 impl Controls {
-    fn deliver(&self, event: Event) {
+    fn deliver(&self, event: firmware::Input) {
         if self.events.try_send(event).is_err() {
             self.panic.store(true, Ordering::Relaxed);
         }
@@ -359,29 +365,20 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use firmware::Input;
 
     #[test]
     fn link_controls_become_firmware_controls() {
-        assert!(matches!(
-            translate(&[0xb0, 20, 127], true),
-            Some(Event(4, 0, 0, -1.0, 0))
-        ));
-        assert!(matches!(
-            translate(&[0xb0, 24, 3], true),
-            Some(Event(4, 6, 0, 3.0, 0))
-        ));
-        assert!(matches!(
-            translate(&[0xb0, 52, 127], true),
-            Some(Event(3, 23, 1, _, 0))
-        ));
-        assert!(matches!(
-            translate(&[0xb0, 61, 0], true),
-            Some(Event(3, 1, 0, _, 0))
-        ));
-        assert!(matches!(
+        let encoder = |id, steps| Some(Input::Encoder { id, steps });
+        let button = |id, down| Some(Input::Button { id, down });
+        assert_eq!(translate(&[0xb0, 20, 127], true), encoder(0, -1.));
+        assert_eq!(translate(&[0xb0, 24, 3], true), encoder(6, 3.));
+        assert_eq!(translate(&[0xb0, 52, 127], true), button(23, true));
+        assert_eq!(translate(&[0xb0, 61, 0], true), button(1, false));
+        assert_eq!(
             translate(&[0xb0, 20, 1], false),
-            Some(Event(5, 0, 0, _, _))
-        ));
+            Some(Input::Midi([0xb0, 20, 1]))
+        );
         assert!(translate(&[0xf0, 0x7d, 0xf7], true).is_none());
         assert!(translate(&[], false).is_none());
     }

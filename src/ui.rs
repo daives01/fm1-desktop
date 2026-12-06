@@ -1,6 +1,6 @@
 use crate::{
     catalog,
-    firmware::{self, Event, Firmware},
+    firmware::{self, Firmware, Input},
     midi::Midi,
     session::{Session, Status, Tone},
 };
@@ -35,13 +35,13 @@ pub(crate) struct State {
     link: crate::midi::Status,
     mirror: bool,
     shift: bool,
-    notes: Vec<(f64, i32, i32)>,
+    notes: Vec<(f64, controls::Control)>,
     cuts: u64,
     headless: bool,
     fixture: Option<Firmware>,
     angles: [f32; 7],
     wheel: [f32; 7],
-    held: Vec<(i32, i32)>,
+    held: Vec<controls::Control>,
     finish: usize,
     calm: bool,
     octave: i32,
@@ -223,7 +223,7 @@ impl State {
             return;
         }
         if self.mode == Mode::Stage || mode == Mode::Stage {
-            self.event(Event(19, if mode == Mode::Stage { 8 } else { 9 }, 0, 0., 0));
+            self.event(Input::ShowStage(mode == Mode::Stage));
         }
         self.mode = mode;
     }
@@ -266,41 +266,43 @@ impl State {
         self.set_pixels(firmware::rgba(&picture.screen));
         Ok(())
     }
-    fn event(&mut self, e: Event) {
+    fn event(&mut self, e: Input) {
         if let Some(s) = &self.session {
             s.event(e);
         }
         if let Some(fw) = &mut self.fixture {
-            let result = fw.event(e).and_then(|_| self.refresh_fixture());
+            let result = fw.input(e).and_then(|_| self.refresh_fixture());
             if let Err(error) = result {
                 self.status = Status::fault(&error);
             }
         }
     }
-    fn pulse(&mut self, kind: i32, id: i32, tx: &mut Tx) {
-        self.event(Event(kind, id, 1, if kind == 3 { 0. } else { 0.8 }, 0));
+    fn pulse(&mut self, control: controls::Control, tx: &mut Tx) {
+        self.event(control.input(true));
         let due = tx.clock() + 0.15;
-        self.notes.retain(|&(_, k, i)| k != kind || i != id);
-        self.notes.push((due, kind, id));
+        self.notes.retain(|&(_, c)| c != control);
+        self.notes.push((due, control));
         tx.wake_at(due);
     }
-    fn hold(&mut self, kind: i32, id: i32, down: bool) {
-        let velocity = if down && kind != 3 { 0.8 } else { 0. };
-        self.event(Event(kind, id, i32::from(down), velocity, 0));
-        self.held.retain(|&h| h != (kind, id));
+    fn hold(&mut self, control: controls::Control, down: bool) {
+        self.event(control.input(down));
+        self.held.retain(|&h| h != control);
         if down {
-            self.held.push((kind, id));
+            self.held.push(control);
         }
     }
-    fn lit(&self, kind: i32, id: i32) -> bool {
-        self.held.contains(&(kind, id)) || self.notes.iter().any(|&(_, k, i)| (k, i) == (kind, id))
+    fn lit(&self, control: controls::Control) -> bool {
+        self.held.contains(&control) || self.notes.iter().any(|&(_, c)| c == control)
     }
     fn turn(&mut self, id: usize, steps: i32) {
         if steps == 0 {
             return;
         }
         self.angles[id] += steps as f32 * std::f32::consts::TAU / 24.;
-        self.event(Event(4, id as i32, 0, steps as f32, 0));
+        self.event(Input::Encoder {
+            id: id as i32,
+            steps: steps as f32,
+        });
     }
     fn toggle_mirror(&mut self) {
         self.mirror = !self.mirror;
@@ -310,22 +312,21 @@ impl State {
     }
     fn toggle_shift(&mut self) {
         self.shift = !self.shift;
-        self.event(Event(3, 6, i32::from(self.shift), 0., 0));
+        self.event(Input::Button {
+            id: 6,
+            down: self.shift,
+        });
     }
 }
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut next = Vec::new();
     let mut released = false;
-    for (at, kind, id) in std::mem::take(&mut s.notes) {
+    for (at, control) in std::mem::take(&mut s.notes) {
         if at <= now {
-            s.event(if kind == controls::MIDI_NOTE {
-                controls::note_off(id)
-            } else {
-                Event(kind, id, 0, 0., 0)
-            });
+            s.event(control.input(false));
             released = true;
         } else {
-            next.push((at, kind, id));
+            next.push((at, control));
         }
     }
     s.notes = next;

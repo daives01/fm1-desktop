@@ -1,5 +1,5 @@
 use super::State;
-use crate::firmware::Event;
+use crate::firmware::Input;
 use rune::Tx;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -114,13 +114,27 @@ pub const BLOCK: [[Button; 6]; 2] = [
 pub const KEY0: i32 = 53;
 const GLO_HOLD: f64 = 0.45;
 const VELOCITY: u8 = 100;
-pub const MIDI_NOTE: i32 = 100;
 
-pub fn note_on(note: i32) -> Event {
-    Event::midi(&[0x90, note.clamp(0, 127) as u8, VELOCITY])
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Control {
+    Button(i32),
+    Note(i32),
 }
-pub fn note_off(note: i32) -> Event {
-    Event::midi(&[0x80, note.clamp(0, 127) as u8, 0])
+
+impl Control {
+    pub fn input(self, down: bool) -> Input {
+        match self {
+            Control::Button(id) => Input::Button { id, down },
+            Control::Note(note) => {
+                let note = note.clamp(0, 127) as u8;
+                if down {
+                    Input::midi(&[0x90, note, VELOCITY])
+                } else {
+                    Input::midi(&[0x80, note, 0])
+                }
+            }
+        }
+    }
 }
 
 impl State {
@@ -128,23 +142,14 @@ impl State {
         KEY0 + 12 * self.octave + k
     }
     pub fn key_lit(&self, k: i32) -> bool {
-        self.lit(MIDI_NOTE, self.key_note(k))
+        self.lit(Control::Note(self.key_note(k)))
     }
     pub fn key(&mut self, note: i32, down: bool) {
-        self.event(if down { note_on(note) } else { note_off(note) });
-        self.held.retain(|&h| h != (MIDI_NOTE, note));
-        if down {
-            self.held.push((MIDI_NOTE, note));
-        }
+        self.hold(Control::Note(note), down);
     }
     pub fn tap_key(&mut self, k: i32, tx: &mut Tx) {
         let note = self.key_note(k);
-        self.event(note_on(note));
-        let due = tx.clock() + 0.15;
-        self.notes
-            .retain(|&(_, kind, id)| (kind, id) != (MIDI_NOTE, note));
-        self.notes.push((due, MIDI_NOTE, note));
-        tx.wake_at(due);
+        self.pulse(Control::Note(note), tx);
     }
     pub fn button_down(&mut self, b: Button, now: f64) -> Option<i32> {
         match b {
@@ -160,7 +165,7 @@ impl State {
                 let up = b == Button::OctUp;
                 if self.shift {
                     let id = if up { 20 } else { 18 };
-                    self.hold(3, id, true);
+                    self.hold(Control::Button(id), true);
                     Some(id)
                 } else {
                     self.octave = (self.octave + if up { 1 } else { -1 }).clamp(-2, 2);
@@ -173,14 +178,14 @@ impl State {
                     _ if b == Button::Play && self.shift => 22,
                     _ => b.vibe()?,
                 };
-                self.hold(3, id, true);
+                self.hold(Control::Button(id), true);
                 Some(id)
             }
         }
     }
     pub fn button_up(&mut self, b: Button, held: Option<i32>, now: f64, tx: &mut Tx) {
         if let Some(id) = held {
-            self.hold(3, id, false);
+            self.hold(Control::Button(id), false);
         }
         if b == Button::Glo
             && let Some(at) = self.glo_down.take()
@@ -190,7 +195,7 @@ impl State {
             } else if now - at >= GLO_HOLD {
                 self.f_layer = true;
             } else {
-                self.pulse(3, 19, tx);
+                self.pulse(Control::Button(19), tx);
             }
         }
     }
@@ -203,14 +208,14 @@ impl State {
             _ => [b.vibe(), b.f_key(), (b == Button::Play).then_some(22)]
                 .into_iter()
                 .flatten()
-                .any(|id| self.held.contains(&(3, id))),
+                .any(|id| self.held.contains(&Control::Button(id))),
         }
     }
     pub fn set_master(&mut self, value: i32) {
         let value = value.clamp(0, 127) as u8;
         if value != self.master {
             self.master = value;
-            self.event(Event::midi(&[0xb0, 7, value]));
+            self.event(Input::midi(&[0xb0, 7, value]));
         }
     }
 }

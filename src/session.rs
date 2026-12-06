@@ -1,6 +1,6 @@
 use crate::{
     catalog,
-    firmware::{self, BLOCK, Event, Firmware},
+    firmware::{self, BLOCK, Firmware, Input},
     link::{self, Frame},
     midi::Controls,
     session_log,
@@ -63,7 +63,7 @@ pub struct Session {
     pub played: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     overflow: Arc<AtomicBool>,
-    tx: SyncSender<Event>,
+    tx: SyncSender<Input>,
     worker: Option<JoinHandle<()>>,
     active: Arc<AtomicBool>,
 }
@@ -248,7 +248,7 @@ impl Session {
             panic: self.overflow.clone(),
         }
     }
-    pub fn event(&self, event: Event) {
+    pub fn event(&self, event: Input) {
         if self.tx.try_send(event).is_err() {
             self.overflow.store(true, Relaxed);
         }
@@ -284,7 +284,7 @@ impl Worker {
     fn run(
         &self,
         path: PathBuf,
-        rx: Receiver<Event>,
+        rx: Receiver<Input>,
         output: Output,
         started: Instant,
     ) -> Result<()> {
@@ -329,23 +329,31 @@ impl Worker {
             if self.overflow.swap(false, Relaxed) {
                 while rx.try_recv().is_ok() {}
                 for note in 0..128 {
-                    fw.event(Event::midi(&[0x80, note, 0]))?;
+                    fw.input(Input::midi(&[0x80, note, 0]))?;
                 }
-                for note in 0..25 {
-                    fw.event(Event(2, note, 0, 0., 0))?;
+                for id in 0..25 {
+                    fw.input(Input::Key {
+                        id,
+                        down: false,
+                        velocity: 0.,
+                    })?;
                 }
-                for pad in 0..16 {
-                    fw.event(Event(1, pad, 0, 0., 0))?;
+                for id in 0..16 {
+                    fw.input(Input::Pad {
+                        id,
+                        down: false,
+                        velocity: 0.,
+                    })?;
                 }
-                for button in 0..25 {
-                    fw.event(Event(3, button, 0, 0., 0))?;
+                for id in 0..25 {
+                    fw.input(Input::Button { id, down: false })?;
                 }
                 for ch in 0..16 {
-                    fw.event(Event::midi(&[0xb0 | ch, 123, 0]))?;
+                    fw.input(Input::midi(&[0xb0 | ch, 123, 0]))?;
                 }
             }
             for event in rx.try_iter().take(64) {
-                fw.event(event)?;
+                fw.input(event)?;
             }
             if fallback {
                 if now >= clock {
