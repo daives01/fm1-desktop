@@ -19,14 +19,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn firmware_frames(path: &Path, count: usize) -> Result<Vec<Frame>> {
+const DRAW: Duration = Duration::from_micros(16_667);
+
+type Timeline = Vec<(u32, Frame)>;
+
+fn firmware_frames(path: &Path, count: usize) -> Result<Timeline> {
     let bytes = catalog::bytes(path)?;
     let mut fw = Firmware::boot(&bytes, Path::new(""), 48_000)?;
     play(&mut fw)?;
     let mut audio = [[0.; 2]; BLOCK];
-    let mut frames: Vec<Frame> = Vec::new();
+    let mut frames: Timeline = Vec::new();
     let mut has_link_screen = false;
-    for _ in 0..count * 8 {
+    for draw in 0..count as u32 * 8 {
         for _ in 0..6 {
             fw.audio(&mut audio)?;
         }
@@ -39,8 +43,8 @@ fn firmware_frames(path: &Path, count: usize) -> Result<Vec<Frame>> {
         else {
             continue;
         };
-        if frames.last() != Some(&frame) {
-            frames.push(frame);
+        if frames.last().is_none_or(|(_, last)| *last != frame) {
+            frames.push((draw, frame));
         }
         if frames.len() == count {
             break;
@@ -76,12 +80,21 @@ fn test_card() -> Frame {
         .collect()
 }
 
-fn workload(args: &[String]) -> Result<Vec<Frame>> {
+fn timeline(args: &[String]) -> Result<Timeline> {
     match args {
-        [] => Ok((0..120).map(|i| waveform(f64::from(i) * 0.12)).collect()),
+        [] => Ok((0..120)
+            .map(|i| (i, waveform(f64::from(i) * 0.12)))
+            .collect()),
         [path] => firmware_frames(Path::new(path), 120),
         _ => bail!("Expected at most one firmware file"),
     }
+}
+
+fn workload(args: &[String]) -> Result<Vec<Frame>> {
+    Ok(timeline(args)?
+        .into_iter()
+        .map(|(_, frame)| frame)
+        .collect())
 }
 
 fn legacy_cost(before: &[u16], after: &[u16]) -> (usize, usize) {
@@ -209,11 +222,13 @@ struct Probe {
     replies: Receiver<Reply>,
     sent: usize,
     last: Option<Frame>,
+    latencies: Vec<Duration>,
 }
 
 impl Probe {
-    fn connect() -> Result<(Self, midir::MidiInputConnection<()>)> {
-        let is_link = crate::midi::is_link;
+    fn connect(port: Option<&str>) -> Result<(Self, midir::MidiInputConnection<()>)> {
+        let is_link =
+            |name: &str| crate::midi::is_link(name) && port.is_none_or(|port| name.contains(port));
         let mut input = MidiInput::new("FM-1 link-check")?;
         input.ignore(Ignore::None);
         let in_port = input
@@ -250,6 +265,7 @@ impl Probe {
                 replies,
                 sent: 0,
                 last: None,
+                latencies: Vec::new(),
             },
             listening,
         ))
@@ -276,12 +292,55 @@ impl Probe {
                 .replies
                 .recv_timeout(wake.saturating_duration_since(now))
             {
-                self.stream.receive(reply, Instant::now());
+                self.receive(reply);
                 while let Ok(reply) = self.replies.try_recv() {
-                    self.stream.receive(reply, Instant::now());
+                    self.receive(reply);
                 }
             }
         }
+    }
+
+    fn receive(&mut self, reply: Reply) {
+        let shown = self.stream.stats().shown_frames;
+        self.stream.receive(reply, Instant::now());
+        let stats = self.stream.stats();
+        if stats.shown_frames != shown
+            && let Some(latency) = stats.last_latency
+        {
+            self.latencies.push(latency);
+        }
+    }
+
+    fn live(&mut self, timeline: &[(u32, Frame)]) -> Result<()> {
+        let draws = timeline.last().map_or(1, |(draw, _)| draw + 1);
+        let laps = (360 / draws).max(1);
+        let (bytes, shown, resyncs) = {
+            let stats = self.stream.stats();
+            (self.sent, stats.shown_frames, stats.resyncs)
+        };
+        self.latencies.clear();
+        let start = Instant::now();
+        for lap in 0..laps {
+            for (draw, frame) in timeline {
+                self.pump(start + DRAW * (lap * draws + draw))?;
+                self.stream.frame(frame.clone(), Instant::now());
+            }
+        }
+        self.pump(start + DRAW * laps * draws)?;
+        let elapsed = start.elapsed().as_secs_f64();
+        let stats = self.stream.stats();
+        println!(
+            "Live: firmware {:.1} frames/s, panel {:.1} frames/s, {:.0} KB/s over USB, {} resyncs",
+            (timeline.len() as u32 * laps) as f64 / elapsed,
+            (stats.shown_frames - shown) as f64 / elapsed,
+            (self.sent - bytes) as f64 / elapsed / 1000.,
+            stats.resyncs - resyncs
+        );
+        let latencies = std::mem::take(&mut self.latencies);
+        ensure!(!latencies.is_empty(), "No live frame was shown");
+        summary("Live frame to panel", latencies);
+        self.last = None;
+        Ok(())
     }
 
     fn show(&mut self, frame: Frame, timeout: Duration) -> Result<Duration> {
@@ -316,12 +375,23 @@ fn summary(name: &str, mut samples: Vec<Duration>) {
 }
 
 pub fn check(args: &[String]) -> Result<()> {
-    let (lcd_clock, rest) = match args {
-        [flag, divider, rest @ ..] if flag == "--lcd-clock" => (Some(divider.parse::<u8>()?), rest),
-        rest => (None, rest),
-    };
-    let frames = workload(rest)?;
-    let (mut probe, _listening) = Probe::connect()?;
+    let (mut lcd_clock, mut port, mut rest) = (None, None, args);
+    loop {
+        match rest {
+            [flag, divider, more @ ..] if flag == "--lcd-clock" => {
+                lcd_clock = Some(divider.parse::<u8>()?);
+                rest = more;
+            }
+            [flag, name, more @ ..] if flag == "--port" => {
+                port = Some(name.as_str());
+                rest = more;
+            }
+            _ => break,
+        }
+    }
+    let timeline = timeline(rest)?;
+    let frames: Vec<Frame> = timeline.iter().map(|(_, frame)| frame.clone()).collect();
+    let (mut probe, _listening) = Probe::connect(port)?;
     let began = Instant::now();
     probe.pump(began + Duration::from_millis(5))?;
     while probe.stream.phase() != crate::link::stream::Phase::Streaming {
@@ -357,13 +427,14 @@ pub fn check(args: &[String]) -> Result<()> {
         moving.push(probe.show(frame.clone(), Duration::from_secs(2))?);
     }
     let elapsed = start.elapsed();
-    summary("Animation", moving.clone());
+    summary("Animation, one frame at a time", moving.clone());
     println!(
         "Animation: {:.1} frames/s, {:.0} KB/s over USB, {} resyncs",
         moving.len() as f64 / elapsed.as_secs_f64(),
         (probe.sent - start_bytes) as f64 / elapsed.as_secs_f64() / 1000.,
         probe.stream.stats().resyncs
     );
+    probe.live(&timeline)?;
     probe.show(black, Duration::from_secs(5))?;
     Ok(())
 }
