@@ -18,6 +18,14 @@ fn roots() -> &'static Roots {
     })
 }
 
+pub fn isolate(home: PathBuf) {
+    let media = home.join("Media");
+    assert!(
+        ROOTS.set(Roots { home, media }).is_ok(),
+        "app data paths are chosen before first use"
+    );
+}
+
 pub fn home() -> &'static Path {
     &roots().home
 }

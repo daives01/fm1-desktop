@@ -444,7 +444,35 @@ fn keys(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     s.tap_key(parts::FIRST_LETTER_KEY + i as i32, tx);
     true
 }
+const CHECKERBOARD: usize = 0;
+const SYNTH: usize = 1;
+
+fn scene_home() -> std::io::Result<()> {
+    let home = std::env::temp_dir().join(format!("fm1-desktop-scenes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let library = home.join("Firmware");
+    std::fs::create_dir_all(&library)?;
+    for (name, bytes) in firmware::fixtures::LIBRARY {
+        std::fs::write(library.join(format!("{name}.wasm")), bytes)?;
+    }
+    paths::isolate(home);
+    Ok(())
+}
+
+fn scene(s: &mut State, firmware: Option<usize>) {
+    s.headless = true;
+    if let Some(i) = firmware {
+        s.start(i);
+    }
+}
+
 pub fn run() {
+    if std::env::args().any(|arg| arg == "--scene" || arg.starts_with("--scene="))
+        && let Err(error) = scene_home()
+    {
+        eprintln!("Could not prepare the scene library: {error}");
+        std::process::exit(1);
+    }
     let spec = AppSpec {
         min_size: Some((900., 600.)),
         setup: Some(|s: &mut State, w| {
@@ -454,68 +482,42 @@ pub fn run() {
         poll: Some(poll),
         on_key: Some(keys),
         scenes: &[
-            ("fixture", |s| {
-                s.headless = true;
-                if !s.paths.is_empty() {
-                    s.start(0);
-                }
-            }),
+            ("fixture", |s| scene(s, Some(SYNTH))),
             ("calm", |s| {
-                s.headless = true;
                 s.calm = true;
-                if !s.paths.is_empty() {
-                    s.start(0);
-                }
+                scene(s, Some(SYNTH));
             }),
-            ("empty", |s| {
-                s.headless = true;
-            }),
+            ("empty", |s| scene(s, None)),
             ("white-blue", |s| {
-                s.headless = true;
                 s.finish = 1;
-                if s.paths.len() > 2 {
-                    s.start(2);
-                }
+                scene(s, Some(CHECKERBOARD));
             }),
             ("parameters", |s| {
-                s.headless = true;
-                if let Some(i) = (0..s.paths.len().min(40)).find(|&i| {
-                    s.start(i);
-                    !s.parameters.is_empty()
-                }) {
-                    s.start(i);
-                    s.mode(Mode::Parameters);
-                    s.screen_open = true;
-                }
+                scene(s, Some(SYNTH));
+                s.mode(Mode::Parameters);
+                s.screen_open = true;
+            }),
+            ("stage", |s| {
+                scene(s, Some(SYNTH));
+                s.mode(Mode::Stage);
+                s.screen_open = true;
             }),
             ("screen", |s| {
-                s.headless = true;
-                if !s.paths.is_empty() {
-                    s.start(0);
-                }
+                scene(s, Some(SYNTH));
                 s.screen_open = true;
             }),
             ("menu", |s| {
-                s.headless = true;
-                if !s.paths.is_empty() {
-                    s.start(0);
-                }
+                scene(s, Some(SYNTH));
                 s.menu_open = true;
             }),
             ("finishes", |s| {
-                s.headless = true;
-                if !s.paths.is_empty() {
-                    s.start(0);
-                }
+                scene(s, Some(SYNTH));
                 s.menu_open = true;
                 s.finish_menu = true;
             }),
             ("folded", |s| {
-                s.headless = true;
                 s.library = false;
-                if !s.paths.is_empty() {
-                    s.start(0);
-                }
+                scene(s, Some(SYNTH));
             }),
         ],
         ..AppSpec::new("FM-1 Desktop", (1280., 800.), State::new, view)

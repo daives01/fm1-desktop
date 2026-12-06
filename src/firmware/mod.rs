@@ -278,10 +278,10 @@ pub fn rgba(pixels: &[u16]) -> Vec<u8> {
         .collect()
 }
 
-#[cfg(test)]
 pub mod fixtures {
     pub const SYNTH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/synth.wasm"));
     pub const PLAIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/plain.wasm"));
+    pub const LIBRARY: [(&str, &[u8]); 2] = [("Checkerboard", PLAIN), ("Test Synth", SYNTH)];
 }
 
 #[cfg(test)]

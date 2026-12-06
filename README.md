@@ -68,7 +68,7 @@ FM1_CHECK_AUDIO=1 VIBE_SDK=/absolute/path/to/vibe-fm-sdk \
   FM1_ACCEPT_DIR=/tmp/fm1-accept ./scripts/accept.sh
 ```
 
-The first command runs tests, two real firmware replays, the Link byte comparison, a Rune UI script and a Metal snapshot. The second also plays one second per firmware over the default CoreAudio output. Use a macOS desktop session that can see Metal and CoreAudio. [Timed virtual Link acceptance](docs/COMPATIBILITY.md#verification) uses the published Link package and the native emulator.
+The first command runs tests, two real firmware replays, the Link byte comparison, a Rune UI script and a Metal snapshot. Headless scenes (`--list-scenes`, `--scene NAME`) run two test firmwares built from `fixtures/` in a fresh temporary data folder, so their snapshots do not depend on the local library or preferences. The second also plays one second per firmware over the default CoreAudio output. Use a macOS desktop session that can see Metal and CoreAudio. [Timed virtual Link acceptance](docs/COMPATIBILITY.md#verification) uses the published Link package and the native emulator.
 
 ## Physical validation
 
