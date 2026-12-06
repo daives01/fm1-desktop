@@ -1,5 +1,6 @@
 use crate::{
     catalog,
+    diag::Diag,
     firmware::{self, Input},
     midi::{Echo, Midi},
     paths,
@@ -260,7 +261,7 @@ impl State {
         };
         self.player.status = Status::new(Tone::Busy, "Starting firmware…");
         if self.player.headless {
-            match Session::inline(&path) {
+            match Session::inline(&path, Diag::default()) {
                 Ok(session) => self.player.session = Some(session),
                 Err(error) => self.player.status = Status::fault(&error),
             }
@@ -271,6 +272,7 @@ impl State {
                 self.player.retiring.take(),
                 Box::new(midi.display_sink()),
                 wake,
+                Diag::default(),
             );
             midi.route(session.controls());
             self.player.session = Some(session);
@@ -566,7 +568,7 @@ pub fn run() {
     let spec = AppSpec {
         min_size: Some((900., 600.)),
         setup: Some(|s: &mut State, w| {
-            let midi = Midi::start();
+            let midi = Midi::start(Diag::default());
             let wake = w.clone();
             midi.on_echo(move || wake());
             s.player.wake = Some(w);

@@ -1,17 +1,18 @@
 mod audio;
 mod engine;
 
-pub use engine::{Display, letterbox};
+pub use engine::{Display, Silent, Sink, letterbox};
 
 use crate::{
     catalog,
-    firmware::{self, Files, Firmware, Host, Input},
+    diag::{Diag, Event},
+    firmware::{self, Fault, Files, Firmware, Host, Input},
     media::Media,
     midi::Controls,
     paths, session_log,
 };
 use anyhow::Result;
-use engine::{Engine, Silent, Sink};
+use engine::Engine;
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -50,7 +51,7 @@ impl Status {
     }
 
     pub fn fault(error: &anyhow::Error) -> Self {
-        Self::new(Tone::Fault, format!("{error:#}"))
+        Self::new(Tone::Fault, Fault::of(error).message)
     }
 }
 
@@ -96,6 +97,7 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 pub struct Shared {
     updates: Mutex<Updates>,
     wake: Wake,
+    diag: Diag,
     pub meters: Meters,
     stop: AtomicBool,
     panic: Arc<AtomicBool>,
@@ -105,10 +107,11 @@ pub struct Shared {
 }
 
 impl Shared {
-    fn new(wake: Wake) -> Arc<Self> {
+    fn new(wake: Wake, diag: Diag) -> Arc<Self> {
         Arc::new(Self {
             updates: Mutex::default(),
             wake,
+            diag,
             meters: Meters::default(),
             stop: AtomicBool::new(false),
             panic: Arc::default(),
@@ -124,6 +127,7 @@ impl Shared {
 
     fn status(&self, status: Status) {
         session_log::write(format_args!("{}", status.text));
+        self.diag.emit(Event::Status(&status));
         self.updates().status = Some(status);
         (self.wake)();
     }
@@ -147,9 +151,15 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(path: PathBuf, previous: Option<Self>, display: Display, wake: Wake) -> Self {
+    pub fn start(
+        path: PathBuf,
+        previous: Option<Self>,
+        display: Display,
+        wake: Wake,
+        diag: Diag,
+    ) -> Self {
         let (tx, rx) = sync_channel(QUEUE);
-        let shared = Shared::new(wake);
+        let shared = Shared::new(wake, diag);
         let worker = shared.clone();
         let previous = previous.and_then(Session::detach);
         let thread = thread::spawn(move || work(&path, previous, &worker, &rx, display));
@@ -162,10 +172,11 @@ impl Session {
         }
     }
 
-    pub fn inline(path: &Path) -> Result<Self> {
+    pub fn inline(path: &Path, diag: Diag) -> Result<Self> {
         let bytes = catalog::bytes(path)?;
-        let fw = Firmware::boot(&bytes, Host::detached(), SILENT_RATE)?;
-        let shared = Shared::new(Arc::new(|| {}));
+        let host = Host::detached().with_diag(diag.clone());
+        let fw = Firmware::boot(&bytes, host, SILENT_RATE)?;
+        let shared = Shared::new(Arc::new(|| {}), diag);
         let now = Instant::now();
         let mut engine = Engine::new(fw, Box::new(Silent(SILENT_RATE)), shared.clone(), now);
         engine.draw(now)?;
@@ -272,6 +283,12 @@ fn work(
     if shared.stopped() {
         return;
     }
+    shared.diag.clock(Duration::ZERO);
+    shared.diag.emit(Event::Session { firmware: path });
+    shared.diag.emit(Event::Boot {
+        phase: "retire",
+        ms: ms(requested),
+    });
     let began = Instant::now();
     shared.status(Status::new(Tone::Busy, "Opening audio…"));
     let (sink, ready): (Box<dyn Sink>, _) = match audio::Device::open(shared.clone()) {
@@ -291,6 +308,10 @@ fn work(
         .audio_open
         .store(ready.tone == Tone::Running, Relaxed);
     session_log::write(format_args!("{name}: audio ready in {:.0} ms", ms(began)));
+    shared.diag.emit(Event::Boot {
+        phase: "audio",
+        ms: ms(began),
+    });
     shared.status(Status::new(Tone::Busy, "Loading firmware…"));
     let run_start = Instant::now();
     let result = boot(path, sink, shared).and_then(|engine| {
@@ -298,6 +319,7 @@ fn work(
         run(engine, shared, rx)
     });
     if let Err(e) = result {
+        shared.diag.emit(Event::Error(&Fault::of(&e)));
         shared.status(Status::fault(&e));
     }
     shared.stop.store(true, Relaxed);
@@ -311,10 +333,64 @@ fn boot(path: &Path, sink: Box<dyn Sink>, shared: &Arc<Shared>) -> Result<Engine
     let began = Instant::now();
     let bytes = catalog::bytes(path)?;
     let files = Files::open(&catalog::state(paths::home(), &bytes))?;
-    let host = Host::new(files, Media::index(paths::media()));
+    let host = Host::new(files, Media::index(paths::media())).with_diag(shared.diag.clone());
     let fw = Firmware::boot(&bytes, host, sink.rate())?;
     session_log::write(format_args!("Firmware booted in {:.0} ms", ms(began)));
     Ok(Engine::new(fw, sink, shared.clone(), Instant::now()))
+}
+
+pub struct Offline {
+    engine: Engine,
+    t0: Instant,
+    now: Instant,
+    due: Instant,
+}
+
+impl Offline {
+    pub fn boot(bytes: &[u8], host: Host, sink: Box<dyn Sink>) -> Result<Self> {
+        let began = Instant::now();
+        let diag = host.diag().clone();
+        let fw = Firmware::boot(bytes, host, sink.rate())?;
+        let shared = Shared::new(Arc::new(|| {}), diag);
+        let t0 = Instant::now();
+        let engine = Engine::new(fw, sink, shared, t0)
+            .ready(Status::new(Tone::Running, "Firmware loaded"), began);
+        Ok(Self {
+            engine,
+            t0,
+            now: t0,
+            due: t0,
+        })
+    }
+
+    pub fn advance(&mut self, to: Duration) -> Result<()> {
+        let end = self.t0 + to;
+        while self.due <= end {
+            self.now = self.now.max(self.due);
+            self.due = self.engine.step(self.now)?;
+        }
+        self.now = self.now.max(end);
+        self.engine.at(self.now);
+        Ok(())
+    }
+
+    pub fn input(&mut self, input: Input) -> Result<()> {
+        self.engine.at(self.now);
+        self.engine.input(input)
+    }
+
+    pub fn screen(&self) -> &[u16] {
+        self.engine.screen()
+    }
+
+    pub fn report(&mut self) {
+        self.engine.at(self.now);
+        self.engine.report(self.now);
+    }
+
+    pub fn save(&mut self) -> Result<()> {
+        self.engine.save()
+    }
 }
 
 fn run(mut engine: Engine, shared: &Shared, rx: &Receiver<Input>) -> Result<()> {

@@ -1265,6 +1265,7 @@ dependencies = [
  "anyhow",
  "cpal",
  "midir",
+ "png",
  "rtrb",
  "rune",
  "serde_json",

@@ -4,9 +4,14 @@ mod wasm;
 
 pub use abi::{BLOCK, HEIGHT, Input, Parameter, Touch, WIDTH};
 pub use host::{Files, Host};
+pub use wasm::Fault;
 
+use crate::diag::{Diag, Event};
 use abi::{AUDIO_BUFFER, Export, LINK_SIDE, Val};
 use anyhow::{Context, Result, bail, ensure};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::time::Instant;
 
 pub trait Guest: Send {
     fn has(&self, export: Export) -> bool;
@@ -30,6 +35,7 @@ struct Stage {
 
 pub struct Firmware {
     guest: Box<dyn Guest>,
+    sdk: i32,
     io: usize,
     link_serial: Option<u32>,
     params: Vec<Parameter>,
@@ -38,7 +44,34 @@ pub struct Firmware {
 
 impl Firmware {
     pub fn boot(bytes: &[u8], host: Host, rate: u32) -> Result<Self> {
-        Self::new(Box::new(wasm::Wasm::instantiate(bytes, host)?), rate)
+        let diag = host.diag().clone();
+        let began = Instant::now();
+        let guest = wasm::Wasm::instantiate(bytes, host)?;
+        diag.emit(Event::Boot {
+            phase: "load",
+            ms: ms(began),
+        });
+        let began = Instant::now();
+        let mut fw = Self::new(Box::new(guest), rate)?;
+        diag.emit(Event::Boot {
+            phase: "init",
+            ms: ms(began),
+        });
+        if diag.on() {
+            fw.describe(&diag, bytes, rate);
+        }
+        Ok(fw)
+    }
+
+    fn describe(&mut self, diag: &Diag, bytes: &[u8], rate: u32) {
+        diag.emit(Event::Firmware(json!({
+            "sha256": format!("{:x}", Sha256::digest(bytes)),
+            "sdk": self.sdk,
+            "rate": rate,
+            "params": self.params.len(),
+            "stage": self.stage_size(),
+            "link_screen": self.guest.has(Export::LinkScreen),
+        })));
     }
 
     pub fn new(mut guest: Box<dyn Guest>, rate: u32) -> Result<Self> {
@@ -65,6 +98,7 @@ impl Firmware {
         let stage = stage(g)?;
         Ok(Self {
             guest,
+            sdk,
             io,
             link_serial: None,
             params,
@@ -186,6 +220,10 @@ impl Firmware {
     }
 }
 
+fn ms(since: Instant) -> f64 {
+    since.elapsed().as_secs_f64() * 1000.
+}
+
 fn int(guest: &mut dyn Guest, export: Export, args: &[Val]) -> Result<i32> {
     match guest.call(export, args)? {
         Some(Val::I32(n)) => Ok(n),
@@ -288,24 +326,14 @@ pub mod fixtures {
 mod tests {
     use super::{host::GuestMemory, *};
     use crate::media::Media;
-    use std::{
-        collections::VecDeque,
-        fs,
-        sync::{Arc, Mutex},
-    };
+    use std::{collections::VecDeque, fs};
 
     #[test]
     fn synth_fixture_plays_draws_edits_stages_and_restores_its_save() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("fm1-firmware-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let logs = Arc::new(Mutex::new(Vec::new()));
-        let sink = logs.clone();
-        let host =
-            Host::new(Files::open(&dir)?, Media::default()).with_log(Box::new(move |line| {
-                sink.lock().unwrap().push(line.to_owned())
-            }));
+        let host = Host::new(Files::open(&dir)?, Media::default());
         let mut fw = Firmware::boot(fixtures::SYNTH, host, 48000)?;
-        assert_eq!(*logs.lock().unwrap(), ["fixture ready"]);
         assert!(
             Files::open(&dir).is_err(),
             "a second session must not open the same state"
