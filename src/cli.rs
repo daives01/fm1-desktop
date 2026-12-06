@@ -1,6 +1,7 @@
 use crate::{
     catalog,
     firmware::{BLOCK, Firmware, Input},
+    paths,
     session::Session,
 };
 use anyhow::{Result, ensure};
@@ -20,7 +21,10 @@ pub fn dispatch(args: &[String]) -> Option<Result<()>> {
         "replay" => Some(replay(args[1..].iter().map(PathBuf::from).collect())),
         "audio-check" => Some(live(&args[1..])),
         "import" => Some(args[1..].iter().try_for_each(|path| {
-            println!("{}", catalog::import(Path::new(path))?.display());
+            println!(
+                "{}",
+                catalog::import(paths::home(), Path::new(path))?.display()
+            );
             Ok(())
         })),
         "raw" => Some(raw(&args[1..])),
@@ -57,7 +61,7 @@ fn raw(args: &[String]) -> Result<()> {
         "Expected a local .fwsc package"
     );
     let bytes = std::fs::read(&package)?;
-    let save = catalog::state(&bytes);
+    let save = catalog::state(paths::home(), &bytes);
     std::fs::create_dir_all(&save)?;
     let status = std::process::Command::new(Path::new(&args[0]).canonicalize()?)
         .arg("--fwsc")

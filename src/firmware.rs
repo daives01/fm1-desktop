@@ -1,4 +1,4 @@
-use crate::media::{Entry, Media};
+use crate::media::{Media, Stat};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -267,9 +267,9 @@ fn media_call(
             if cap < 16 {
                 return None;
             }
-            let (kind, len) = match media.get(path)? {
-                Entry::Folder => (2, 0),
-                Entry::File(b) => (1, b.len() as u64),
+            let (kind, len) = match media.stat(path)? {
+                Stat::Folder => (2, 0),
+                Stat::File(len) => (1, len),
             };
             let mut stat = [0; 16];
             stat[..8].copy_from_slice(&len.to_le_bytes());
@@ -279,13 +279,9 @@ fn media_call(
         9 => {
             let mut offset = [0; 8];
             mem.read(&caller, dst, &mut offset)?;
-            let Entry::File(bytes) = media.get(path)? else {
-                return None;
-            };
-            let from = u64::from_le_bytes(offset).min(bytes.len() as u64) as usize;
-            let count = cap.min(bytes.len() - from);
-            let chunk = bytes[from..from + count].to_vec();
-            mem.write(&mut caller, dst, &chunk)?;
+            let mut chunk = vec![0; cap];
+            let count = media.read(path, u64::from_le_bytes(offset), &mut chunk)?;
+            mem.write(&mut caller, dst, &chunk[..count])?;
             Some(count as i32)
         }
         _ => None,
@@ -371,9 +367,7 @@ fn compiled_path(engine: &Engine, key: &[u8; 32]) -> PathBuf {
         .precompile_compatibility_hash()
         .hash(&mut engine_hash);
     let name: String = key.iter().map(|b| format!("{b:02x}")).collect();
-    crate::catalog::root()
-        .join("Compiled")
-        .join(format!("{name}-{:016x}.cwasm", engine_hash.finish()))
+    crate::paths::compiled().join(format!("{name}-{:016x}.cwasm", engine_hash.finish()))
 }
 
 fn load_or_compile(engine: &Engine, key: &[u8; 32], bytes: &[u8]) -> Result<Module> {
@@ -548,7 +542,7 @@ impl Firmware {
                 media: if dir.as_os_str().is_empty() {
                     Media::default()
                 } else {
-                    Media::load()
+                    Media::index(crate::paths::media())
                 },
                 files,
                 dir: dir.into(),

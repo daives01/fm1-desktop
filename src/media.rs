@@ -1,38 +1,38 @@
-use std::{collections::BTreeMap, fs, io::Read, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
 
-const CAP: usize = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 2048;
+const MAX_DEPTH: usize = 8;
 
-pub enum Entry {
+enum Entry {
     Folder,
-    File(Vec<u8>),
+    File { path: PathBuf, len: u64 },
 }
 
 #[derive(Default)]
 pub struct Media {
     entries: BTreeMap<String, Entry>,
-    remaining: usize,
 }
+
 impl Media {
-    pub fn load() -> Self {
-        let root = std::env::var_os("FM1_MEDIA")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| crate::catalog::root().join("Media"));
-        let mut media = Self {
-            entries: BTreeMap::new(),
-            remaining: CAP,
-        };
+    pub fn index(root: &Path) -> Self {
+        let mut media = Self::default();
         if root.is_dir() {
             media.entries.insert("local".into(), Entry::Folder);
-            media.scan(&root, "local", 0);
+            media.scan(root, "local", 0);
         }
         media
     }
-    fn scan(&mut self, root: &Path, key: &str, depth: usize) {
-        if depth >= 8 {
+
+    fn scan(&mut self, dir: &Path, key: &str, depth: usize) {
+        if depth >= MAX_DEPTH {
             return;
         }
-        let Ok(list) = fs::read_dir(root) else {
+        let Ok(list) = fs::read_dir(dir) else {
             return;
         };
         for entry in list.flatten() {
@@ -48,35 +48,31 @@ impl Media {
             {
                 continue;
             }
-            let path = format!("{key}/{name}");
-            if path.len() > 1023 {
+            let key = format!("{key}/{name}");
+            if key.len() > 1023 {
                 continue;
             }
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
             if kind.is_dir() {
-                self.entries.insert(path.clone(), Entry::Folder);
-                self.scan(&entry.path(), &path, depth + 1);
+                self.entries.insert(key.clone(), Entry::Folder);
+                self.scan(&entry.path(), &key, depth + 1);
             } else if kind.is_file()
-                && entry
-                    .metadata()
-                    .is_ok_and(|m| m.len() <= self.remaining as u64)
-                && let Ok(file) = fs::File::open(entry.path())
+                && let Ok(meta) = entry.metadata()
             {
-                let mut bytes = Vec::new();
-                if file
-                    .take(self.remaining as u64 + 1)
-                    .read_to_end(&mut bytes)
-                    .is_ok()
-                    && bytes.len() <= self.remaining
-                {
-                    self.remaining -= bytes.len();
-                    self.entries.insert(path, Entry::File(bytes));
-                }
+                let path = entry.path();
+                self.entries.insert(
+                    key,
+                    Entry::File {
+                        path,
+                        len: meta.len(),
+                    },
+                );
             }
         }
     }
+
     pub fn sources(&self) -> &'static [u8] {
         if self.entries.is_empty() {
             b""
@@ -84,11 +80,34 @@ impl Media {
             b"local\t\tLocal media\n"
         }
     }
-    pub fn get(&self, key: &str) -> Option<&Entry> {
-        self.entries.get(key)
+
+    pub fn stat(&self, key: &str) -> Option<Stat> {
+        Some(match self.entries.get(key)? {
+            Entry::Folder => Stat::Folder,
+            Entry::File { len, .. } => Stat::File(*len),
+        })
     }
+
+    pub fn read(&self, key: &str, offset: u64, out: &mut [u8]) -> Option<usize> {
+        let Entry::File { path, .. } = self.entries.get(key)? else {
+            return None;
+        };
+        let mut file = fs::File::open(path).ok()?;
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        let mut filled = 0;
+        while filled < out.len() {
+            match file.read(&mut out[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return None,
+            }
+        }
+        Some(filled)
+    }
+
     pub fn list(&self, key: &str, skip: usize, cap: usize) -> Option<Vec<u8>> {
-        if !matches!(self.get(key)?, Entry::Folder) {
+        if !matches!(self.entries.get(key)?, Entry::Folder) {
             return None;
         }
         let prefix = format!("{key}/");
@@ -103,7 +122,7 @@ impl Media {
             }
             match item {
                 Entry::Folder => folders.push(format!("d\t\t{name}\n")),
-                Entry::File(bytes) => files.push(format!("f\t{}\t{name}\n", bytes.len())),
+                Entry::File { len, .. } => files.push(format!("f\t{len}\t{name}\n")),
             }
         }
         let mut output = Vec::new();
@@ -115,4 +134,10 @@ impl Media {
         }
         Some(output)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stat {
+    Folder,
+    File(u64),
 }

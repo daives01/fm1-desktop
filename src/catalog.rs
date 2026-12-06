@@ -6,15 +6,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub fn root() -> PathBuf {
-    if let Some(path) = std::env::var_os("FM1_HOME") {
-        return path.into();
-    }
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("Library/Application Support/FM-1 Desktop")
-}
 pub struct Entry {
     pub path: PathBuf,
     pub name: String,
@@ -33,8 +24,7 @@ fn title(path: &Path) -> String {
     }
 }
 
-pub fn list() -> Vec<Entry> {
-    let home = root();
+pub fn list(home: &Path) -> Vec<Entry> {
     let hub = home.join("HubFirmware").canonicalize().ok();
     let names: BTreeMap<String, String> = hub
         .as_ref()
@@ -102,14 +92,13 @@ pub fn bytes(path: &Path) -> Result<Vec<u8>> {
     );
     Ok(bytes)
 }
-pub fn state(bytes: &[u8]) -> PathBuf {
-    root()
-        .join("State")
+pub fn state(home: &Path, bytes: &[u8]) -> PathBuf {
+    home.join("State")
         .join(format!("{:x}", Sha256::digest(bytes)))
 }
-pub fn import(path: &Path) -> Result<PathBuf> {
+pub fn import(home: &Path, path: &Path) -> Result<PathBuf> {
     let bytes = bytes(path)?;
-    let dir = root().join("Firmware");
+    let dir = home.join("Firmware");
     fs::create_dir_all(&dir)?;
     let stem = path
         .file_stem()
@@ -125,4 +114,40 @@ pub fn import(path: &Path) -> Result<PathBuf> {
     fs::write(&temp, bytes)?;
     fs::rename(&temp, &dst)?;
     Ok(dst)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_names_hub_firmware_and_imports_each_build_once() -> Result<()> {
+        let home = std::env::temp_dir().join(format!("fm1-catalog-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let hub = home.join("HubFirmware");
+        fs::create_dir_all(&hub)?;
+        let wasm = b"\0asm\x01\0\0\0";
+        let digest = format!("{:x}", Sha256::digest(wasm));
+        fs::write(hub.join(format!("jiant-{}.wasm", &digest[..12])), wasm)?;
+        fs::write(
+            hub.join("catalog.json"),
+            serde_json::json!({"firmware": [{"id": "jiant", "sha256": digest, "name": "JIANT FM"}]})
+                .to_string(),
+        )?;
+        let source = home.join("My Synth.wasm");
+        fs::write(&source, wasm)?;
+        let imported = import(&home, &source)?;
+        assert_eq!(import(&home, &source)?, imported);
+        fs::write(home.join("raw.fwsc"), wasm)?;
+        assert!(import(&home, &home.join("raw.fwsc")).is_err());
+        fs::write(home.join("text.wasm"), b"not wasm")?;
+        assert!(import(&home, &home.join("text.wasm")).is_err());
+
+        let library = list(&home);
+        let names: Vec<_> = library.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["My Synth", "JIANT FM"]);
+        assert_eq!(library[1].search, "jiant fm jiant");
+        fs::remove_dir_all(home)?;
+        Ok(())
+    }
 }

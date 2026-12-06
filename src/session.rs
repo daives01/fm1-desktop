@@ -3,7 +3,7 @@ use crate::{
     firmware::{self, BLOCK, Firmware, Input},
     link::{self, Frame},
     midi::Controls,
-    session_log,
+    paths, session_log,
 };
 use anyhow::{Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -296,7 +296,7 @@ impl Worker {
         } = output;
         let boot = Instant::now();
         let bytes = catalog::bytes(&path)?;
-        let mut fw = Firmware::boot(&bytes, &catalog::state(&bytes), rate)?;
+        let mut fw = Firmware::boot(&bytes, &catalog::state(paths::home(), &bytes), rate)?;
         session_log::write(format_args!(
             "Firmware booted in {:.0} ms",
             boot.elapsed().as_secs_f64() * 1000.

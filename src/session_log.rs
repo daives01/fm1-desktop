@@ -12,9 +12,9 @@ pub fn write(message: fmt::Arguments<'_>) {
         eprintln!("FM-1 session: {message}");
     }
     let Ok(_lock) = LOCK.lock() else { return };
-    let root = crate::catalog::root();
+    let root = crate::paths::home();
     let path = root.join("session.log");
-    if fs::create_dir_all(&root).is_err() {
+    if fs::create_dir_all(root).is_err() {
         return;
     }
     if fs::metadata(&path).is_ok_and(|m| m.len() >= 256 * 1024) {

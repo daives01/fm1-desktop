@@ -5,6 +5,7 @@ mod link;
 mod link_tools;
 mod media;
 mod midi;
+mod paths;
 mod session;
 mod session_log;
 mod ui;

@@ -2,6 +2,7 @@ use crate::{
     catalog,
     firmware::{self, Firmware, Input},
     midi::Midi,
+    paths,
     session::{Session, Status, Tone},
 };
 use rune::{App, AppSpec, Cx, El, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, el, prefs::Prefs};
@@ -82,15 +83,11 @@ const PREF_FINISH: &str = "finish";
 const PREF_CALM: &str = "reduceMotion";
 const PREF_LIBRARY: &str = "library";
 
-fn prefs_path() -> PathBuf {
-    catalog::root().join("Interface.json")
-}
-
 impl State {
     fn new() -> Self {
-        let prefs = Prefs::at(prefs_path());
+        let prefs = Prefs::at(paths::interface());
         Self {
-            paths: catalog::list(),
+            paths: catalog::list(paths::home()),
             query: TextEdit::default(),
             selected: None,
             pixels: Pixels::new(),
@@ -139,7 +136,7 @@ impl State {
         let calm = self.calm;
         let library = self.library;
         std::thread::spawn(move || {
-            let mut prefs = Prefs::at(prefs_path());
+            let mut prefs = Prefs::at(paths::interface());
             let _ = prefs.set(PREF_FINISH, name);
             let _ = prefs.set(PREF_CALM, &calm);
             let _ = prefs.set(PREF_LIBRARY, &library);
@@ -236,12 +233,12 @@ impl State {
         let mut last = None;
         let mut error = None;
         for file in files {
-            match catalog::import(&file) {
+            match catalog::import(paths::home(), &file) {
                 Ok(path) => last = Some(path),
                 Err(e) => error = Some(Status::fault(&e)),
             }
         }
-        self.paths = catalog::list();
+        self.paths = catalog::list(paths::home());
         if let Some(i) = last.and_then(|path| {
             self.paths
                 .iter()
