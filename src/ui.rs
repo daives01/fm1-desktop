@@ -42,6 +42,7 @@ pub(crate) struct State {
     angles: [f32; 7],
     wheel: [f32; 7],
     held: Vec<(i32, i32)>,
+    typing: controls::Typing,
     finish: usize,
     calm: bool,
     octave: i32,
@@ -114,6 +115,7 @@ impl State {
             angles: [0.; 7],
             wheel: [0.; 7],
             held: Vec::new(),
+            typing: controls::Typing::default(),
             finish: prefs
                 .get::<String>(PREF_FINISH)
                 .map_or(0, |n| finish::by_name(&n)),
@@ -163,6 +165,7 @@ impl State {
         }
         self.notes.clear();
         self.held.clear();
+        self.typing.clear();
         self.fixture = None;
         self.shift = false;
         self.f_layer = false;
@@ -438,7 +441,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.screen_open {
         root = root.child(screen::screen(s, window));
     }
-    root.on_drop_files(|s: &mut State, files, _| s.import(files.to_vec()))
+    root.on_key_up(key_up)
+        .on_drop_files(|s: &mut State, files, _| s.import(files.to_vec()))
         .on_payload_hover(move |s: &mut State, hover, _| {
             let over = hover.over()
                 && hover
@@ -469,14 +473,38 @@ fn keys(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    let Key::Text(ch) = &key.key else {
+    let Some(source) = key_source(&key.key) else {
         return false;
     };
-    let Some(i) = parts::LETTERS.iter().position(|k| *k == ch) else {
-        return false;
-    };
-    s.tap_key(parts::FIRST_LETTER_KEY + i as i32, tx);
+    if tx.key_repeat() {
+        return parts::LETTERS.contains(&source) || matches!(source, "z" | "x");
+    }
+    match source {
+        "z" | "x" => s.shift_octave(source == "x"),
+        _ => {
+            let Some(i) = parts::LETTERS.iter().position(|k| *k == source) else {
+                return false;
+            };
+            s.press_key(source, parts::FIRST_LETTER_KEY + i as i32);
+        }
+    }
     true
+}
+fn key_source(key: &Key) -> Option<&'static str> {
+    match key {
+        Key::Enter => Some("enter"),
+        Key::Text(t) => {
+            let t = t.to_lowercase();
+            [" ", "z", "x"]
+                .into_iter()
+                .chain(parts::LETTERS)
+                .find(|k| **k == t)
+        }
+        _ => None,
+    }
+}
+fn key_up(s: &mut State, key: &KeyEvent, _: &mut Tx) -> bool {
+    key_source(&key.key).is_some_and(|source| s.release_key(source))
 }
 pub fn run() {
     let spec = AppSpec {

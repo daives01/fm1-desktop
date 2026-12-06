@@ -116,6 +116,30 @@ const GLO_HOLD: f64 = 0.45;
 const VELOCITY: u8 = 100;
 pub const MIDI_NOTE: i32 = 100;
 
+#[derive(Default)]
+pub struct Typing(Vec<(&'static str, i32)>);
+
+impl Typing {
+    pub fn press(&mut self, source: &'static str, note: i32) -> bool {
+        if self.0.iter().any(|&(s, _)| s == source) {
+            return false;
+        }
+        let fresh = !self.sounding(note);
+        self.0.push((source, note));
+        fresh
+    }
+    pub fn release(&mut self, source: &str) -> Option<i32> {
+        let at = self.0.iter().position(|&(s, _)| s == source)?;
+        Some(self.0.remove(at).1)
+    }
+    pub fn sounding(&self, note: i32) -> bool {
+        self.0.iter().any(|&(_, n)| n == note)
+    }
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 pub fn note_on(note: i32) -> Event {
     Event::midi(&[0x90, note.clamp(0, 127) as u8, VELOCITY])
 }
@@ -137,14 +161,23 @@ impl State {
             self.held.push((MIDI_NOTE, note));
         }
     }
-    pub fn tap_key(&mut self, k: i32, tx: &mut Tx) {
+    pub fn press_key(&mut self, source: &'static str, k: i32) {
         let note = self.key_note(k);
-        self.event(note_on(note));
-        let due = tx.clock() + 0.15;
-        self.notes
-            .retain(|&(_, kind, id)| (kind, id) != (MIDI_NOTE, note));
-        self.notes.push((due, MIDI_NOTE, note));
-        tx.wake_at(due);
+        if self.typing.press(source, note) {
+            self.key(note, true);
+        }
+    }
+    pub fn release_key(&mut self, source: &str) -> bool {
+        let Some(note) = self.typing.release(source) else {
+            return false;
+        };
+        if !self.typing.sounding(note) {
+            self.key(note, false);
+        }
+        true
+    }
+    pub fn shift_octave(&mut self, up: bool) {
+        self.octave = (self.octave + if up { 1 } else { -1 }).clamp(-2, 2);
     }
     pub fn button_down(&mut self, b: Button, now: f64) -> Option<i32> {
         match b {
@@ -163,7 +196,7 @@ impl State {
                     self.hold(3, id, true);
                     Some(id)
                 } else {
-                    self.octave = (self.octave + if up { 1 } else { -1 }).clamp(-2, 2);
+                    self.shift_octave(up);
                     None
                 }
             }
@@ -218,6 +251,27 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_notes_hold_until_their_own_key_is_released() {
+        let mut t = Typing::default();
+        assert!(t.press("a", 53));
+        assert!(!t.press("a", 53), "auto-repeat must not retrigger");
+        assert!(t.press("w", 66), "a new octave keeps the old note held");
+        assert!(
+            !t.press(" ", 53),
+            "a second source on a sounding note adds no note-on"
+        );
+        assert_eq!(t.release("a"), Some(53));
+        assert!(
+            t.sounding(53),
+            "the note stays on while another source holds it"
+        );
+        assert_eq!(t.release(" "), Some(53));
+        assert!(!t.sounding(53));
+        assert_eq!(t.release("a"), None);
+        assert_eq!(t.release("w"), Some(66));
+    }
 
     #[test]
     fn link_profile() {
