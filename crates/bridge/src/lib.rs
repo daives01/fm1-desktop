@@ -101,21 +101,20 @@ impl Bridge {
     }
 
     fn attach(fd: libc::c_int, size: usize, create: bool) -> io::Result<*const Layout> {
-        if create {
-            // SAFETY: fd is an open shared memory object.
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: fd is open and stat is writable.
+        if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: fstat succeeded.
+        let existing = unsafe { stat.assume_init() }.st_size as usize;
+        if create && existing == 0 {
+            // SAFETY: fd is an open, empty shared memory object.
             if unsafe { libc::ftruncate(fd, size as libc::off_t) } != 0 {
                 return Err(io::Error::last_os_error());
             }
-        } else {
-            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-            // SAFETY: fd is open and stat is writable.
-            if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: fstat succeeded.
-            if (unsafe { stat.assume_init() }.st_size as usize) < size {
-                return Err(io::Error::other("bridge is not initialised"));
-            }
+        } else if existing < size {
+            return Err(io::Error::other("bridge is not initialised"));
         }
         // SAFETY: maps size bytes of fd, which ftruncate or fstat confirmed.
         let ptr = unsafe {
