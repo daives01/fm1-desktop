@@ -32,18 +32,19 @@ The SDK emulator and the served Player were inspected separately on 2026-12-05. 
 
 The display link has two protocols on the same USB-MIDI endpoint. On connect the app sends a Link frames HELLO four times, 250 ms apart. A receiver that answers streams frames. Any other receiver gets the stock protocol.
 
-### Link frames (receiver 0.8)
+### Link frames (receivers 0.8 and 0.9)
 
 Messages are SysEx `F0 7D 56 4C cmd … F7`. Numbers are big-endian groups of 7-bit digits.
 
 | Command | Direction | Body |
 | --- | --- | --- |
 | `08` HELLO | host → FM-1 | — |
-| `09` WELCOME | FM-1 → host | version 1, receive capacity (3), session token (3), next sequence (2) |
+| `09` WELCOME | FM-1 → host | version (1 for 0.8, 2 for 0.9), receive capacity (3), session token (3), next sequence (2) |
 | `0A` UPDATE | host → FM-1 | sequence (2), flags (bit 0 = show), first pixel (3), 8→7 packed payload, CRC-16/CCITT (3) |
 | `0B` ACK | FM-1 → host | sequence (2), status (0 taken, 1 refused) |
 | `0C` LCD CLOCK | host → FM-1 | SPI divider 1–8 (60 MHz ÷ (n + 1)) |
 | `0D` SHOWN | FM-1 → host | sequence (2) of the newest update on the panel |
+| `0E` STATS | host → FM-1, FM-1 → host | request: —; version 2 replies with ten counters of 5 digits: presents, LCD windows, LCD pixel transfers, pixels sent, updates taken, their bytes, USB polls held for a full ring, µs presenting, µs decoding, clock in ms |
 
 The payload is a stream of pixel operations from the first pixel in raster order. Colors are RGB565 little-endian. Each update starts with an empty 64-slot color cache and a zero last color, so any update decodes on its own.
 
@@ -56,9 +57,9 @@ The payload is a stream of pixel operations from the first pixel in raster order
 | `E0–EF` | n + 1 literal colors, each stored in slot `(r·3 + g·5 + b·7) & 63` |
 | `F0 / F1 / F2 hi lo` | long skip / repeat / copy-above of (hi·256 + lo) + 1 pixels |
 
-The receiver's USB interrupt moves frames messages into a 16 KiB ring and holds the endpoint (USB NAK) when the ring is nearly full, so the host can never overrun it. The main loop decodes into a 240 × 240 framebuffer and tracks dirty 8-pixel columns per row. When an update carries the show flag, or after 100 ms of unshown changes, it sends each band of rows with the same dirty columns to the LCD as one window per column run and answers SHOWN. A complete frame therefore appears in one sweep instead of wiping down as packets arrive. USB is polled at 10 kHz instead of 2 kHz, and the receiver drops USB audio, so the device keeps the identity of the stock MIDI build.
+The receiver's USB interrupt moves frames messages into a 16 KiB ring and holds the endpoint (USB NAK) when the ring is nearly full, so the host can never overrun it. The main loop decodes into a 240 × 240 framebuffer and tracks dirty 8-pixel columns per row. When an update carries the show flag, or after 100 ms of unshown changes, it sends each band of rows with the same dirty columns to the LCD as one window per column run and answers SHOWN. A complete frame therefore appears in one sweep instead of wiping down as packets arrive. USB is polled at 10 kHz instead of 2 kHz, and the receiver drops USB audio, so the device keeps the identity of the stock MIDI build. Receiver 0.8 keeps decoding while a frame goes to the LCD, so a pipelined next frame can reach rows the present has not sent yet. Receiver 0.9 decodes nothing between an update with the show flag and the end of its present; the next frame waits in the ring, so the panel never mixes two frames. Its counters (`0E`) show where the receiver's time goes.
 
-The host keeps a model of the receiver's framebuffer, confirmed by ACKs, and up to 8 KiB of unacknowledged updates in flight. Each new firmware frame replaces the target. The encoder resumes from a round-robin cursor, so stale pixels are never sent. Each message stays at or under 680 bytes: the FM-1 refuses longer SysEx (at about 750 bytes over CoreMIDI and USB, regardless of content or rate), which the emulator does not reproduce and the simulated receiver in the tests does. It sets the show flag when the target is fully sent, and at least every 40 ms during long repaints. A refusal (bad CRC, sequence gap) or a 400 ms silence restarts with HELLO and a full repaint. The session token lets a reconnect to the same receiver reuse the confirmed model. Stock `02` packets still work on 0.8 and draw through the same framebuffer.
+The host keeps a model of the receiver's framebuffer, confirmed by ACKs, and up to 8 KiB of unacknowledged updates in flight. It finishes sending the frame it started before it takes the newest firmware frame, encoding it from the top; frames drawn in between are skipped, not mixed. Each message stays at or under 680 bytes: the FM-1 refuses longer SysEx (at about 750 bytes over CoreMIDI and USB, regardless of content or rate), which the emulator does not reproduce and the simulated receiver in the tests does. It sets the show flag when a frame is fully sent, and early only once a single frame has been sending for 100 ms, so very large repaints still move. A refusal (bad CRC, sequence gap) or a 400 ms silence restarts with HELLO and a full repaint. The session token lets a reconnect to the same receiver reuse the confirmed model. Stock `02` packets still work on 0.8 and 0.9 and draw through the same framebuffer.
 
 The [receiver patch](../firmware/link-frames.patch) applies to Link `4adc7e9`. Build it with `scripts/build-receiver.sh`.
 
@@ -68,32 +69,39 @@ Stock Link accepts absolute RLE/literal RGB565 spans of at most 128 bytes and re
 
 ## Verification
 
-`cargo test` covers the codec against random and structured scenes, the wire format and CRC, and the stream against a simulated receiver with lost messages, refusals, reconnects and frame replacement.
+`cargo test` covers the codec against random and structured scenes, the wire format and CRC, and the stream against a simulated receiver with lost messages, refusals, reconnects, frames arriving mid-send and late SHOWN replies. The simulated receiver presents dirty columns as the receiver does and keeps the same counters; `link-trace` prints them, and they match the 0.8 receiver's windows, transfers and pixels for a JIANT FM trace exactly.
 
 `fm1-desktop link-bench [FILE.wasm ...]` compares wire bytes and messages for stock and frames on a synthetic waveform and on rendered firmware frames.
 
-`scripts/emulate-link.sh` runs the real encoder against the 0.8 receiver in the timed `fm1-live` emulator (with [the USB slot patch](../firmware/emulator-usb-slots.patch)) and checks every ACK and the final LCD contents pixel for pixel.
+`scripts/emulate-link.sh` runs the real encoder against the receiver in the timed `fm1-live` emulator (with [the USB slot patch](../firmware/emulator-usb-slots.patch)) and checks every ACK and the final LCD contents pixel for pixel. It reports the receiver's counters on 0.9.
 
-`fm1-desktop link-check [--lcd-clock N] [FILE.wasm]` drives a connected receiver over CoreMIDI and reports handshake time, full-screen test card time, small-change latency and animation rate from SHOWN replies.
+`fm1-desktop link-check [--lcd-clock N] [--port NAME] [FILE.wasm]` drives a receiver over CoreMIDI. It reports handshake time, full-screen test card time, small-change latency, animation one frame at a time, and a live replay of the firmware's frames at the session's 60 Hz draw times (firmware and panel frame rates, USB rate, frame-to-panel latency). On 0.9 it adds the receiver's counters for both animation phases. The emulator can stand in for an FM-1 live:
 
-| Emulated 0.8 receiver, 15 MHz LCD | Result |
-| --- | --- |
-| Full-screen test card, first paint | 69–111 ms |
-| 16 × 16 change, update to SHOWN | 1.9 ms median |
-| Felucca animation | 59 ms median, 21 fps |
-| JIANT FM animation | 23 ms median, 41 fps |
-| LCD contents after every run | exact |
+```sh
+FM1_LCD_TIMED=1 FM1_USB_OUT_SLOTS=12 FM1_NO_PLAY=1 fm1-live --fwsc vibe-fm-link-0.9.fwsc --usb --remote 0 --headless &
+fm1-desktop link-check --port '(emu)' FIRMWARE.wasm
+```
 
-| FM-1 (Felucca) with 0.8 receiver, 15 MHz LCD | Result |
+Workloads take frames as the session does: after a firmware's first Link screen, only Link screens. Before this, firmware that publishes a Link screen only on some draws (Ghoulbox, Felucca) alternated between that screen and the letterboxed small screen, and measured a full repaint per frame.
+
+| Emulated 0.8 receiver, 15 MHz LCD, `link-check` live | One frame at a time (median) | Live: firmware → panel fps | Live frame to panel (median, p95) | USB |
+| --- | --- | --- | --- | --- |
+| JIANT FM | 19.0 ms | 60.0 → 59.8 | 19.8 ms, 22.1 ms | 402 KB/s |
+| Felucca | 6.5 ms | 36.3 → 36.3 | 6.2 ms, 8.4 ms | 38 KB/s |
+| Ghoulbox | 8.7 ms | 34.3 → 34.3 | 9.0 ms, 10.4 ms | 62 KB/s |
+
+On the emulator, the full-screen test card is shown 45 ms after it is submitted (61 ms when the 40 ms rule presented its first message alone), a 16 × 16 change takes 2.4 ms median, there are no resyncs, and `emulate-link.sh` finds the LCD exact. A JIANT FM frame is about 6.6 KB: 15 ms on the emulated bus at 12 OUT packets per ms, then about 4 ms of LCD work (165 windows, 234 transfers, 10,700 pixels per present).
+
+| FM-1 (Felucca) with 0.8 receiver, 15 MHz LCD, before these changes | Result |
 | --- | --- |
 | Handshake | 6 ms |
 | Full-screen test card, first paint | 71 ms |
 | 16 × 16 change, update to SHOWN | 1.8 ms median, 2.1 ms worst |
-| JIANT FM animation | 29 ms median, 32 fps, 217 KB/s |
-| Ghoulbox animation | 115 ms median, 9.7 fps, 188 KB/s |
+| JIANT FM animation, one frame at a time | 29 ms median, 32 fps, 217 KB/s |
+| Ghoulbox animation, one frame at a time | 115 ms median, 9.7 fps, 188 KB/s (alternating workload, see above) |
 | Resyncs | 0 |
 
-A 15 KiB window measured the same as 8 KiB. LCD divider 2 raised JIANT FM to 35 fps; the default stays at 3.
+A 15 KiB window measured the same as 8 KiB. LCD divider 2 raised JIANT FM to 35 fps; the default stays at 3. One frame at a time, latency is the frame's USB transfer plus its present, back to back; the live replay overlaps the next frame's transfer with the present and is what the app sees. The live replay and the 0.9 counters have not run on an FM-1 yet.
 
 Frames uses 1.7–3.2× fewer bytes than stock and about two messages per frame instead of about 275 packets. A full-screen repaint is bound by the LCD bus: 61 ms of pixel data at 15 MHz, 31 ms at 30 MHz.
 
