@@ -288,10 +288,11 @@ impl Files {
         let mut total = 0;
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(name) = from_disk(&entry.file_name().to_string_lossy()) else {
+                continue;
+            };
             let len = entry.metadata()?.len() as usize;
             if entry.file_type()?.is_file()
-                && valid_name(&name)
                 && len <= FILE_LIMIT
                 && total + len <= STORE_LIMIT
                 && files.len() < MOST_FILES
@@ -314,7 +315,7 @@ impl Files {
         };
         fs::create_dir_all(dir)?;
         for (name, bytes) in &self.files {
-            let path = dir.join(name);
+            let path = dir.join(on_disk(name));
             if fs::read(&path).is_ok_and(|old| old == *bytes) {
                 continue;
             }
@@ -324,8 +325,9 @@ impl Files {
         }
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if valid_name(&name) && !self.files.contains_key(&name) && entry.file_type()?.is_file()
+            let name = from_disk(&entry.file_name().to_string_lossy());
+            if name.is_some_and(|name| !self.files.contains_key(&name))
+                && entry.file_type()?.is_file()
             {
                 fs::remove_file(entry.path())?;
             }
@@ -341,12 +343,23 @@ fn range(ptr: i32, size: usize) -> Option<Range<usize>> {
 }
 
 fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 120
-        && !name.starts_with('.')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._- ".contains(&b))
+    name.len() <= 120
+        && name.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._- ".contains(&b))
+        })
+}
+
+fn on_disk(name: &str) -> String {
+    name.replace('/', "%2F")
+}
+
+fn from_disk(file: &str) -> Option<String> {
+    let name = file.replace("%2F", "/");
+    (valid_name(&name) && on_disk(&name) == file).then_some(name)
 }
 
 #[cfg(test)]
@@ -392,7 +405,7 @@ mod tests {
         assert_eq!(g.get(400, 9), b"song.txt\n");
         assert_eq!(op(&mut g, 4, (0, 0), (400, 3)), 0);
 
-        for name in [&b".lock"[..], b"../up", b"a/b", b""] {
+        for name in [&b".lock"[..], b"../up", b"a//b", b"/a", b"a/.b", b""] {
             let name = g.put(500, name);
             assert_eq!(op(&mut g, 1, name, body), -1, "{name:?}");
         }
@@ -408,10 +421,16 @@ mod tests {
         assert_eq!(host.store(&mut g.0[..], 3, gone, (0, 0)), -1);
         host.flush()?;
         assert!(!dir.join("gone").exists());
+
+        let sector = g.put(700, b"nor/9f");
+        assert_eq!(host.store(&mut g.0[..], 1, sector, body), 0);
+        host.flush()?;
+        assert_eq!(fs::read(dir.join("nor%2F9f"))?, b"hello world");
         drop(host);
 
         let mut reopened = Host::new(Files::open(&dir)?, Media::default());
         assert_eq!(reopened.store(&mut g.0[..], 2, song, (0, 0)), 11);
+        assert_eq!(reopened.store(&mut g.0[..], 2, sector, (0, 0)), 11);
         drop(reopened);
         fs::remove_dir_all(dir)?;
         Ok(())
