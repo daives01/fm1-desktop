@@ -25,15 +25,20 @@ fn firmware_frames(path: &Path, count: usize) -> Result<Vec<Frame>> {
     play(&mut fw)?;
     let mut audio = [[0.; 2]; BLOCK];
     let mut frames: Vec<Frame> = Vec::new();
+    let mut has_link_screen = false;
     for _ in 0..count * 8 {
         for _ in 0..6 {
             fw.audio(&mut audio)?;
         }
         let picture = fw.picture()?;
-        let frame = picture
+        has_link_screen |= picture.link.is_some();
+        let Some(frame) = picture
             .link
             .map(Frame::from)
-            .unwrap_or_else(|| letterbox(&picture.screen));
+            .or_else(|| (!has_link_screen).then(|| letterbox(&picture.screen)))
+        else {
+            continue;
+        };
         if frames.last() != Some(&frame) {
             frames.push(frame);
         }
