@@ -55,7 +55,7 @@ pub struct Stream {
     last_sent: Option<Instant>,
     last_show: Option<Instant>,
     changed_at: Option<Instant>,
-    awaiting_show: Option<(u16, Instant)>,
+    awaiting_show: VecDeque<(u16, Instant)>,
     stats: Stats,
 }
 
@@ -79,7 +79,7 @@ impl Default for Stream {
             last_sent: None,
             last_show: None,
             changed_at: None,
-            awaiting_show: None,
+            awaiting_show: VecDeque::new(),
             stats: Stats::default(),
         }
     }
@@ -139,10 +139,14 @@ impl Stream {
                 self.acked = flight.sequence;
             }
             Reply::Shown { sequence } => {
-                if let Some((awaited, since)) = self.awaiting_show
+                let mut newest = None;
+                while let Some(&(awaited, since)) = self.awaiting_show.front()
                     && after(awaited, sequence) < SEQUENCES / 2
                 {
-                    self.awaiting_show = None;
+                    self.awaiting_show.pop_front();
+                    newest = Some(since);
+                }
+                if let Some(since) = newest {
                     self.stats.shown_frames += 1;
                     self.stats.last_latency = Some(now.duration_since(since));
                 }
@@ -200,7 +204,7 @@ impl Stream {
         self.token = Some(token);
         self.acked = sequence;
         self.capacity = capacity.min(WINDOW);
-        self.awaiting_show = None;
+        self.awaiting_show.clear();
         self.phase = Phase::Streaming;
         self.adopt();
         if self.target.is_some() {
@@ -297,7 +301,7 @@ impl Stream {
         if complete {
             self.begun = None;
             if let Some(since) = self.changed_at.take() {
-                self.awaiting_show = Some((sequence, since));
+                self.awaiting_show.push_back((sequence, since));
             }
         }
         self.cursor = update.end % PIXELS;
@@ -374,6 +378,30 @@ pub mod tests {
         }
         assert_eq!(device.shown, *frames[frames.len() - 1]);
         assert!((2..frames.len()).contains(&shows));
+    }
+
+    #[test]
+    fn shown_replies_behind_the_stream_still_count_their_frames() {
+        let now = Instant::now();
+        let (mut stream, mut device) = (Stream::default(), Device::new(3));
+        stream.frame(scene(1).into(), now);
+        run(&mut stream, &mut device, now);
+        let mut late = Vec::new();
+        for seed in [2, 3] {
+            stream.frame(scene(seed).into(), now);
+            while let Some(message) = stream.poll(now) {
+                for reply in device.take(&message) {
+                    match reply {
+                        Reply::Shown { .. } => late.push(reply),
+                        reply => stream.receive(reply, now),
+                    }
+                }
+            }
+        }
+        for reply in late {
+            stream.receive(reply, now);
+        }
+        assert_eq!(stream.stats().shown_frames, 3);
     }
 
     #[test]
