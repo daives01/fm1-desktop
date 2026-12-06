@@ -42,6 +42,13 @@ impl Firmware {
         }
     }
 
+    pub fn set_rate(&mut self, rate: u32) -> bool {
+        match self {
+            Self::Vibe(fw) => fw.set_rate(rate),
+            Self::Native(fw) => fw.set_rate(rate),
+        }
+    }
+
     pub fn input(&mut self, input: Input) -> Result<()> {
         match self {
             Self::Vibe(fw) => fw.input(input),

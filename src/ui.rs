@@ -302,6 +302,7 @@ impl State {
             controls::Profile::Vibe
         };
         self.player.status = Status::new(Tone::Busy, "Starting firmware…");
+        let output = self.output();
         if self.player.headless {
             match Session::inline(&path, self.dev.diag.clone()) {
                 Ok(session) => self.player.session = Some(session),
@@ -309,13 +310,9 @@ impl State {
             }
             self.player.absorb();
         } else if let (Some(wake), Some(midi)) = (self.player.wake.clone(), &self.link.midi) {
-            let bridge = self.link.bridge.as_ref();
-            let sink = bridge.and_then(bridge::Service::sink);
-            self.link.bridged = sink.as_ref().map(|sink| sink.rate());
-            if let Some(bridge) = bridge {
+            if let Some(bridge) = &self.link.bridge {
                 bridge.firmware(&path.file_stem().unwrap_or_default().to_string_lossy());
             }
-            let output = sink.map_or(Output::Device, Output::Bridge);
             let session = Session::start(
                 path,
                 self.player.retiring.take(),
@@ -330,6 +327,11 @@ impl State {
             }
             self.player.session = Some(session);
         }
+    }
+    fn output(&mut self) -> Output {
+        let sink = self.link.bridge.as_ref().and_then(bridge::Service::sink);
+        self.link.bridged = sink.as_ref().map(|sink| sink.rate());
+        sink.map_or(Output::Device, Output::Bridge)
     }
     fn favorite(&mut self, key: &str) {
         if !self.library.favorites.remove(key) {
@@ -512,11 +514,22 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         tx.wake_at(now + 0.5);
     }
     if let (Some(bridge), Some(i)) = (&s.link.bridge, s.library.selected)
-        && bridge.attached() != s.link.bridged
         && s.player.session.is_some()
     {
-        s.start(i);
-        released = true;
+        if bridge.attached() != s.link.bridged {
+            let output = s.output();
+            if let Some(session) = &s.player.session {
+                session.switch_output(output);
+            }
+        }
+        if s.player
+            .session
+            .as_ref()
+            .is_some_and(Session::needs_restart)
+        {
+            s.start(i);
+            released = true;
+        }
     }
     released |= s.settle_hub();
     let absorbed = s.player.absorb();

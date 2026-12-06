@@ -282,9 +282,19 @@ fn serve(args: &[String]) -> Result<()> {
     let mut running = None;
     let mut session = None;
     while until.is_none_or(|until| Instant::now() < until) {
-        if running != Some(service.attached()) {
+        let output = |service: &crate::bridge::Service| {
+            service.sink().map_or(Output::Silent, Output::Bridge)
+        };
+        let refused = session.as_ref().is_some_and(Session::needs_restart);
+        if running != Some(service.attached()) && !refused {
             running = Some(service.attached());
-            let output = service.sink().map_or(Output::Silent, Output::Bridge);
+            if let Some(session) = &session {
+                session.switch_output(output(&service));
+            }
+        }
+        if session.is_none() || refused {
+            let output = output(&service);
+            running = Some(service.attached());
             session = Some(Session::start(
                 path.into(),
                 session.take(),

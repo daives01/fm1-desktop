@@ -97,6 +97,31 @@ impl Engine {
         }
     }
 
+    pub fn switch(&mut self, sink: Box<dyn Sink>, name: &str, ready: Status, now: Instant) -> bool {
+        let rate = sink.rate();
+        let changed = rate != self.sink.rate();
+        let live = !changed || self.fw.set_rate(rate);
+        self.shared.diag.emit(Event::Output {
+            output: name,
+            rate,
+            switch: if live { "live" } else { "restart" },
+        });
+        if !live {
+            return false;
+        }
+        if changed {
+            self.stop_recording();
+            self.recorder = Recorder::new(rate);
+        }
+        self.clock = sink.queued().is_none().then_some(now);
+        self.muted = false;
+        self.tick = Duration::from_secs_f64(BLOCK as f64 / f64::from(rate));
+        self.ahead = sink.ahead();
+        self.sink = sink;
+        self.shared.status(ready);
+        true
+    }
+
     pub fn display(mut self, display: Display) -> Self {
         self.display = display;
         self
@@ -382,8 +407,8 @@ mod tests {
     };
     use std::{cell::RefCell, fs, rc::Rc, sync::atomic::AtomicUsize};
 
-    #[derive(Default)]
     struct Device {
+        rate: u32,
         queued: Option<usize>,
         failed: bool,
     }
@@ -392,7 +417,7 @@ mod tests {
 
     impl Sink for Fake {
         fn rate(&self) -> u32 {
-            48000
+            self.0.borrow().rate
         }
 
         fn queued(&self) -> Option<usize> {
@@ -410,6 +435,14 @@ mod tests {
         }
     }
 
+    fn device(rate: u32, queued: Option<usize>) -> Rc<RefCell<Device>> {
+        Rc::new(RefCell::new(Device {
+            rate,
+            queued,
+            failed: false,
+        }))
+    }
+
     struct Rig {
         engine: Engine,
         device: Rc<RefCell<Device>>,
@@ -420,10 +453,7 @@ mod tests {
 
     impl Rig {
         fn new(queued: Option<usize>, host: Host) -> Self {
-            let device = Rc::new(RefCell::new(Device {
-                queued,
-                failed: false,
-            }));
+            let device = device(48000, queued);
             let wakes = Arc::new(AtomicUsize::new(0));
             let counter = wakes.clone();
             let shared = Shared::new(
@@ -529,6 +559,54 @@ mod tests {
         rig.engine.panic()?;
         rig.engine.draw(rig.t0)?;
         assert_eq!((held(&rig), counts(&rig)), (Some(0), (3, 3)));
+        Ok(())
+    }
+
+    #[test]
+    fn switching_the_sink_keeps_the_firmware_and_refuses_a_new_rate_it_cannot_follow() -> Result<()>
+    {
+        let mut rig = Rig::new(Some(0), Host::detached());
+        let held = |rig: &Rig| rig.shared.updates().rgba.take().map(|rgba| rgba[2] >> 3);
+        let ready = || Status::new(Tone::Running, "Switched");
+        rig.engine.input(Input::Key {
+            id: 3,
+            down: true,
+            velocity: 1.,
+        })?;
+        rig.engine.step(rig.t0)?;
+        assert_eq!(held(&rig), Some(1));
+        let first = rig.device.borrow().queued;
+        assert!(first > Some(0));
+
+        let next = device(48000, Some(0));
+        let now = rig.t0 + Duration::from_millis(10);
+        assert!(
+            rig.engine
+                .switch(Box::new(Fake(next.clone())), "bridge", ready(), now)
+        );
+        rig.engine.step(now)?;
+        rig.engine.draw(now)?;
+        assert_eq!(held(&rig), None);
+        assert!(next.borrow().queued > Some(0));
+        assert_eq!(rig.device.borrow().queued, first);
+        assert_eq!(rig.status().map(|s| s.text).as_deref(), Some("Switched"));
+        rig.engine.input(Input::Key {
+            id: 3,
+            down: false,
+            velocity: 0.,
+        })?;
+        rig.engine.draw(now)?;
+        assert_eq!(held(&rig), Some(0));
+
+        let other = device(44100, Some(0));
+        assert!(
+            !rig.engine
+                .switch(Box::new(Fake(other.clone())), "device", ready(), now)
+        );
+        let before = next.borrow().queued;
+        rig.engine.step(now)?;
+        assert!(next.borrow().queued >= before);
+        assert_eq!(other.borrow().queued, Some(0));
         Ok(())
     }
 

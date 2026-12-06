@@ -113,6 +113,8 @@ pub struct Shared {
     diag: Diag,
     pub meters: Meters,
     record: Mutex<Option<Command>>,
+    output: Mutex<Option<Output>>,
+    restart: AtomicBool,
     stop: AtomicBool,
     panic: Arc<AtomicBool>,
     audio_open: AtomicBool,
@@ -128,6 +130,8 @@ impl Shared {
             diag,
             meters: Meters::default(),
             record: Mutex::default(),
+            output: Mutex::default(),
+            restart: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             panic: Arc::default(),
             audio_open: AtomicBool::new(false),
@@ -242,6 +246,16 @@ impl Session {
         *self.shared.record.lock().unwrap() = Some(command);
     }
 
+    pub fn switch_output(&self, output: Output) {
+        if matches!(self.run, Run::Worker { .. }) {
+            *self.shared.output.lock().unwrap() = Some(output);
+        }
+    }
+
+    pub fn needs_restart(&self) -> bool {
+        self.shared.restart.load(Relaxed)
+    }
+
     pub fn take(&self) -> Updates {
         let mut updates = self.shared.updates();
         Updates {
@@ -313,23 +327,7 @@ fn work(
     });
     let began = Instant::now();
     shared.status(Status::new(Tone::Busy, "Opening audio…"));
-    let (sink, ready): (Box<dyn Sink>, _) = match output {
-        Output::Bridge(sink) => (Box::new(sink), Status::new(Tone::Running, BRIDGED)),
-        Output::Silent => (
-            Box::new(Silent(SILENT_RATE)),
-            Status::new(Tone::Idle, "Waiting for the FM-1 Desktop AU"),
-        ),
-        Output::Device => match audio::Device::open(shared.clone()) {
-            Ok(device) => {
-                let label = format!("{:.1} kHz", f64::from(device.rate()) / 1000.);
-                (Box::new(device), Status::new(Tone::Running, label))
-            }
-            Err(e) => (
-                Box::new(Silent(SILENT_RATE)),
-                Status::new(Tone::Fault, format!("Silent · {e}")),
-            ),
-        },
-    };
+    let (sink, ready, _) = open(output, shared);
     if shared.stopped() {
         return;
     }
@@ -356,6 +354,36 @@ fn work(
         "{name}: worker ended after {:.0} ms",
         ms(run_start)
     ));
+}
+
+fn open(output: Output, shared: &Arc<Shared>) -> (Box<dyn Sink>, Status, &'static str) {
+    match output {
+        Output::Bridge(sink) => (
+            Box::new(sink),
+            Status::new(Tone::Running, BRIDGED),
+            "bridge",
+        ),
+        Output::Silent => (
+            Box::new(Silent(SILENT_RATE)),
+            Status::new(Tone::Idle, "Waiting for the FM-1 Desktop AU"),
+            "silent",
+        ),
+        Output::Device => match audio::Device::open(shared.clone()) {
+            Ok(device) => {
+                let label = format!("{:.1} kHz", f64::from(device.rate()) / 1000.);
+                (
+                    Box::new(device),
+                    Status::new(Tone::Running, label),
+                    "device",
+                )
+            }
+            Err(e) => (
+                Box::new(Silent(SILENT_RATE)),
+                Status::new(Tone::Fault, format!("Silent · {e}")),
+                "silent",
+            ),
+        },
+    }
 }
 
 fn boot(path: &Path, sink: Box<dyn Sink>, shared: &Arc<Shared>) -> Result<Engine> {
@@ -422,7 +450,7 @@ impl Offline {
     }
 }
 
-fn run(mut engine: Engine, shared: &Shared, rx: &Receiver<Input>) -> Result<()> {
+fn run(mut engine: Engine, shared: &Arc<Shared>, rx: &Receiver<Input>) -> Result<()> {
     while !shared.stopped() {
         if shared.panic.swap(false, Relaxed) {
             while rx.try_recv().is_ok() {}
@@ -430,6 +458,17 @@ fn run(mut engine: Engine, shared: &Shared, rx: &Receiver<Input>) -> Result<()> 
         }
         for input in rx.try_iter().take(INPUTS_PER_TURN) {
             engine.input(input)?;
+        }
+        let pending = shared.output.lock().unwrap().take();
+        if let Some(output) = pending {
+            let (sink, ready, name) = open(output, shared);
+            let running = ready.tone == Tone::Running;
+            if engine.switch(sink, name, ready, Instant::now()) {
+                shared.audio_open.store(running, Relaxed);
+            } else {
+                shared.restart.store(true, Relaxed);
+                shared.status(Status::new(Tone::Busy, "Restarting for a new sample rate…"));
+            }
         }
         let next = engine.step(Instant::now())?;
         match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {

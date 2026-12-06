@@ -78,6 +78,11 @@ pub enum Event<'a> {
         rate: u32,
         underruns: u64,
     },
+    Output {
+        output: &'a str,
+        rate: u32,
+        switch: &'a str,
+    },
     Screen {
         path: &'a Path,
         hash: u64,
@@ -303,6 +308,7 @@ impl Event<'_> {
             Event::Record { .. } => "record",
             Event::Link { .. } => "link",
             Event::Bridge { .. } => "bridge",
+            Event::Output { .. } => "output",
             Event::Screen { .. } => "screen",
             Event::Hub { .. } => "hub",
             Event::Exit { .. } => "exit",
@@ -376,6 +382,11 @@ impl Event<'_> {
                 "rate": rate,
                 "underruns": underruns,
             }),
+            Event::Output {
+                output,
+                rate,
+                switch,
+            } => json!({ "output": output, "rate": rate, "switch": switch }),
             Event::Screen { path, hash } => json!({ "path": path, "hash": hex(*hash) }),
             Event::Hub {
                 id,

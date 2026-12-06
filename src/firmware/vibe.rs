@@ -22,6 +22,7 @@ pub struct Vibe {
     link_serial: Option<u32>,
     params: Vec<Parameter>,
     stage: Option<Stage>,
+    rate: u32,
 }
 
 impl Vibe {
@@ -85,7 +86,12 @@ impl Vibe {
             link_serial: None,
             params,
             stage,
+            rate,
         })
+    }
+
+    pub fn set_rate(&self, rate: u32) -> bool {
+        rate == self.rate
     }
 
     pub fn input(&mut self, input: Input) -> Result<()> {

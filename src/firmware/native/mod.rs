@@ -91,6 +91,11 @@ impl Native {
         })
     }
 
+    pub fn set_rate(&mut self, rate: u32) -> bool {
+        self.step = f64::from(SOURCE_RATE) / f64::from(rate);
+        true
+    }
+
     pub fn input(&mut self, input: Input) -> Result<()> {
         self.panel.apply(&mut self.machine, input);
         Ok(())
