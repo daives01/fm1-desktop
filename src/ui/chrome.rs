@@ -164,6 +164,12 @@ fn options(s: &State) -> El {
     })
     .child(label("Reduce motion").grow(1.))
     .child(switch(s.look.calm));
+    let dev_on = s.dev.diag.on();
+    let dev = item("developer".into(), "switch", "Developer mode", dev_on)
+        .help("Record an event stream for debugging and show a diagnostics panel")
+        .on_press(|s: &mut State| s.toggle_dev())
+        .child(label("Developer mode").grow(1.))
+        .child(switch(dev_on));
     col()
         .w_full()
         .gap(1.)
@@ -171,6 +177,7 @@ fn options(s: &State) -> El {
         .child(el().w_full().h(1.).my(4.).fill(white(0.06)))
         .child(mirror)
         .child(calm)
+        .child(dev)
 }
 
 fn link_state(status: &crate::midi::Status) -> String {

@@ -22,6 +22,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+const ROTATE_AT: u64 = 8 * 1024 * 1024;
 const RECENT_LOGS: usize = 6;
 
 #[derive(Clone, Debug)]
@@ -29,6 +30,7 @@ pub enum Target {
     Stdout,
     Stderr,
     File(PathBuf),
+    Rotating(PathBuf),
 }
 
 pub enum Event<'a> {
@@ -148,6 +150,13 @@ impl Diag {
         Ok(())
     }
 
+    pub fn path(&self) -> Option<&Path> {
+        match &self.0.as_ref()?.target {
+            Target::File(path) | Target::Rotating(path) => Some(path),
+            Target::Stdout | Target::Stderr => None,
+        }
+    }
+
     pub fn clock(&self, t: Duration) {
         if let Some(hub) = &self.0 {
             hub.clock.store(t.as_micros() as u64, Relaxed);
@@ -191,11 +200,30 @@ impl Out {
                 }
                 (Box::new(fs::File::create(path)?), 0)
             }
+            Target::Rotating(path) => {
+                if let Some(dir) = path.parent() {
+                    fs::create_dir_all(dir)?;
+                }
+                let file = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)?;
+                let len = file.metadata()?.len();
+                (Box::new(file), len)
+            }
         };
         Ok(Self { sink, written })
     }
 
-    fn write(&mut self, line: &str, _: &Target) {
+    fn write(&mut self, line: &str, target: &Target) {
+        if let Target::Rotating(path) = target
+            && self.written >= ROTATE_AT
+        {
+            let _ = fs::rename(path, path.with_extension("previous.ndjson"));
+            if let Ok(fresh) = Self::open(target) {
+                *self = fresh;
+            }
+        }
         if self.sink.write_all(line.as_bytes()).is_ok() {
             self.written += line.len() as u64;
         }
