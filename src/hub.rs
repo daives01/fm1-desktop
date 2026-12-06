@@ -110,7 +110,12 @@ fn safe_path(path: &str, prefix: &str, extension: &str) -> bool {
         && path.split('/').all(|part| !part.is_empty() && part != "..")
         && path
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/+".contains(&b))
+}
+
+fn safe_url(url: &str) -> bool {
+    url.strip_prefix("https://")
+        .is_some_and(|rest| safe_path(rest, "", ".fwsc") && !rest.starts_with('/'))
 }
 
 fn normal(name: &str) -> String {
@@ -157,7 +162,7 @@ impl Listed {
         };
         (devices.iter().any(|d| d == FM1)
             && safe_id(&item.id)
-            && safe_path(&native.pkg, "", ".fwsc")
+            && (safe_path(&native.pkg, "fw/", ".fwsc") || safe_url(&native.pkg))
             && native.size <= PACKAGE_LIMIT
             && native.sha256.len() == 64
             && native.sha256.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -185,7 +190,7 @@ fn read_web(entry: &Value) -> Option<Item> {
     };
     (safe_id(&item.id)
         && safe_path(path, "firmware/", ".wasm")
-        && stamp.bytes().all(|b| b.is_ascii_digit()))
+        && stamp.bytes().all(|b| b.is_ascii_alphanumeric()))
     .then_some(item)
 }
 
@@ -232,6 +237,7 @@ impl Item {
         match (&self.wasm, &self.native) {
             (Some(wasm), _) if wasm.stamp.is_empty() => format!("{PLAYER}/{}", wasm.path),
             (Some(wasm), _) => format!("{PLAYER}/{}?v={}", wasm.path, wasm.stamp),
+            (None, Some(native)) if safe_url(&native.pkg) => native.pkg.clone(),
             (None, Some(native)) => format!("{SITE}/{}", native.pkg),
             (None, None) => String::new(),
         }
@@ -360,7 +366,7 @@ pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
 
 fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
     let output = Command::new("/usr/bin/curl")
-        .args(["-q", "--fail", "--silent", "--show-error"])
+        .args(["-q", "--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https", "--proto-redir", "=https"])
         .args([
             "--connect-timeout",
