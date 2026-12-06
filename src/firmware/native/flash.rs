@@ -25,12 +25,14 @@ impl Flash {
     }
 
     pub fn restore(&self, machine: &mut Machine) {
-        if self.saved.len() % RECORD != 0 {
+        if !self.saved.len().is_multiple_of(RECORD) {
             return;
         }
         let sectors: Vec<(u32, &[u8])> = self
             .saved
-            .chunks_exact(RECORD)
+            .as_chunks::<RECORD>()
+            .0
+            .iter()
             .map(|record| {
                 let (at, data) = record.split_at(4);
                 (u32::from_le_bytes(at.try_into().unwrap_or_default()), data)

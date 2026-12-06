@@ -30,8 +30,8 @@ pub fn stripe(name: &str) -> &'static str {
 pub fn import(tx: &mut rune::Tx) {
     tx.open_files(
         FileDialogOptions {
-            title: "Import VIBE firmware".into(),
-            filters: vec![("VIBE firmware".into(), vec!["wasm".into()])],
+            title: "Import firmware".into(),
+            filters: vec![("FM-1 firmware".into(), vec!["wasm".into(), "fwsc".into()])],
             ..Default::default()
         },
         |s: &mut State, result, _| match result {
@@ -147,7 +147,7 @@ pub fn library(s: &State, height: f32) -> El {
     }
     if matches == 0 {
         let hint = if s.library.entries.is_empty() {
-            "No firmware yet. Import a .wasm file, or drop one anywhere.".to_string()
+            "No firmware yet. Import a .wasm or .fwsc file, or drop one anywhere.".to_string()
         } else {
             format!("Nothing matches “{}”.", s.library.query.text.trim())
         };
@@ -199,7 +199,7 @@ pub fn library(s: &State, height: f32) -> El {
         .hover_fill(white(0.05))
         .press_fill(white(0.09))
         .focus_ring(2., 2., c(LOUD))
-        .help("Or drop .wasm files anywhere on the window")
+        .help("Or drop .wasm or .fwsc files anywhere on the window")
         .on_press_tx(|_: &mut State, tx| import(tx))
         .child(text("Import firmware…").font(strong()).color(c(LOUD)));
     let list_h = (height - BAND - SEARCH - FOOTER).max(60.);

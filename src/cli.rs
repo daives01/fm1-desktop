@@ -29,13 +29,12 @@ pub fn dispatch(args: &[String]) -> Option<Result<()>> {
             );
             Ok(())
         })),
-        "raw" => Some(raw(&args[1..])),
         _ => None,
     }
 }
 
 fn probe(args: &[String]) -> Result<()> {
-    ensure!(args.len() == 1, "Usage: fm1-desktop probe FILE.wasm");
+    ensure!(args.len() == 1, "Usage: fm1-desktop probe FIRMWARE");
     let bytes = catalog::bytes(Path::new(&args[0]))?;
     let host = Host::detached().with_diag(Diag::new(Target::Stderr, true)?);
     let mut fw = Firmware::boot(&bytes, host, 48000)?;
@@ -50,31 +49,6 @@ fn probe(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn raw(args: &[String]) -> Result<()> {
-    ensure!(
-        args.len() == 2,
-        "Usage: fm1-desktop raw /path/to/fm1-live FILE.fwsc"
-    );
-    let package = Path::new(&args[1]).canonicalize()?;
-    ensure!(
-        package.is_file()
-            && package
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("fwsc")),
-        "Expected a local .fwsc package"
-    );
-    let bytes = std::fs::read(&package)?;
-    let save = catalog::state(paths::home(), &bytes);
-    std::fs::create_dir_all(&save)?;
-    let status = std::process::Command::new(Path::new(&args[0]).canonicalize()?)
-        .arg("--fwsc")
-        .arg(package)
-        .arg("--flash")
-        .arg(save.join("flash.bin"))
-        .status()?;
-    ensure!(status.success(), "fm1-live exited with {status}");
-    Ok(())
-}
 pub const KEY_UP: Input = Input::Key {
     id: 12,
     down: false,

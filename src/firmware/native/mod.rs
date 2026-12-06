@@ -6,7 +6,7 @@ use crate::diag::{Diag, Event};
 use anyhow::{Result, anyhow, bail, ensure};
 use flash::Flash;
 use fm1_soc::{
-    Board,
+    Board, Stock,
     machine::{Machine, Options},
     stock_from_package,
 };
@@ -45,13 +45,7 @@ impl Native {
     pub fn boot(bytes: &[u8], host: Host, rate: u32) -> Result<Self> {
         let diag = host.diag().clone();
         let began = Instant::now();
-        let stock = catch_unwind(|| stock_from_package(bytes, None))
-            .map_err(|_| anyhow!("Malformed firmware package"))?
-            .map_err(|e| anyhow!("Invalid firmware package: {e}"))?;
-        ensure!(
-            stock.board == Board::Fm1,
-            "Only FM-1 firmware packages are supported"
-        );
+        let stock = package(bytes)?;
         diag.emit(Event::Boot {
             phase: "load",
             ms: ms(began),
@@ -127,7 +121,13 @@ impl Native {
             self.shown = Some(lcd.revision);
             link = Some(lcd.fb.clone());
             let margin = (WIDTH - SCREEN_SIDE) / 2;
-            for (y, row) in self.screen.chunks_exact_mut(WIDTH).enumerate() {
+            for (y, row) in self
+                .screen
+                .as_chunks_mut::<WIDTH>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
                 let source = &lcd.fb[y * LINK_SIDE / SCREEN_SIDE * LINK_SIDE..][..LINK_SIDE];
                 for (x, px) in row[margin..margin + SCREEN_SIDE].iter_mut().enumerate() {
                     *px = source[x * LINK_SIDE / SCREEN_SIDE];
@@ -181,7 +181,9 @@ impl Native {
         let audio = mem::take(&mut self.machine.soc.periph.audio);
         self.fifo.extend(
             audio
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|f| [f32::from(f[0]) / 32768., f32::from(f[1]) / 32768.]),
         );
         Ok(())
@@ -205,4 +207,19 @@ impl Native {
         }
         self.console = console.len();
     }
+}
+
+pub fn check(bytes: &[u8]) -> Result<()> {
+    package(bytes).map(drop)
+}
+
+fn package(bytes: &[u8]) -> Result<Stock> {
+    let stock = catch_unwind(|| stock_from_package(bytes, None))
+        .map_err(|_| anyhow!("Malformed firmware package"))?
+        .map_err(|e| anyhow!("Invalid firmware package: {e}"))?;
+    ensure!(
+        stock.board == Board::Fm1,
+        "Only FM-1 firmware packages are supported"
+    );
+    Ok(stock)
 }

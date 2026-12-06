@@ -16,7 +16,8 @@ use std::{
 
 const RATE: u32 = 48_000;
 const SLICE: f64 = 0.01;
-const USAGE: &str = "Usage: fm1-desktop run FIRMWARE.wasm [--for SECONDS] [--script FILE.json]
+const USAGE: &str =
+    "Usage: fm1-desktop run FIRMWARE.wasm|.fwsc [--for SECONDS] [--script FILE.json]
     [--out DIR] [--events FILE.ndjson|-] [--screen-at T,T,...|end] [--wav FILE.wav]
     [--state DIR] [--media DIR] [--realtime] [--timeout SECONDS]";
 

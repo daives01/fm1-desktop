@@ -82,9 +82,10 @@ Every line has `t` (seconds on the session clock: virtual in `run`, since the en
 | `stream` | `on`, `version`, `pid` | The stream opens or closes |
 | `session` | `firmware` (path) | A session starts |
 | `boot` | `phase`, `ms` | `retire` (previous session stopped, app only), `audio` (device opened, app only), `load` (compile or cache, instantiate), `init` (`vibe_wasm_init` and metadata), `first_frame` (total since the session started) |
-| `firmware` | `sha256`, `sdk`, `rate`, `params`, `stage` (`[w, h]` or null), `link_screen` | After init |
+| `firmware` | `sha256`, `sdk`, `rate`, `params`, `stage` (`[w, h]` or null), `link_screen`; native packages: `sha256`, `kind` (`native`), `identity`, `board`, `rate`, `link_screen` | After init |
 | `status` | `text`, `tone` (`idle`, `busy`, `running`, `fault`) | The status the window shows changes |
-| `log` | `text` | `vibe_host_log` |
+| `log` | `text` | `vibe_host_log`, or a line on a native firmware's serial console |
+| `halt` | `reason` | The emulator stopped a native firmware (an instruction it can't run, or a fault); the session then ends on an error |
 | `error` | `message`, `trap` (Wasmtime trap code or null), `backtrace` (`function @ offset`, innermost first) | A session ends on an error |
 | `stats` | `seconds`, `blocks`, `p50_ms`, `p95_ms`, `max_ms` (firmware time per 128-frame block), `underruns` (CoreAudio callbacks that ran short), `peak`, `rms`, `draws`, `frames` (draws that changed the screen) | Each second of session time, and at the end of a run |
 | `frame` | `hash` (FNV-1a of the RGB565 screen), `draws` (draws since the previous change) | The screen changes |

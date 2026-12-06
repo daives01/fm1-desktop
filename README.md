@@ -1,10 +1,10 @@
 # FM-1 Desktop
 
-A local Apple Silicon macOS player for VIBE WASM firmware, including compatible converted FM-1 firmware. It runs firmware and audio on the Mac, and can use an FM-1 running Link as a MIDI controller and secondary display. The native window uses Rune and Metal. See [the compatibility and benchmark notes](docs/COMPATIBILITY.md).
+A local Apple Silicon macOS player for VIBE WASM firmware and native FM-1 `.fwsc` packages. It runs firmware and audio on the Mac, and can use an FM-1 running Link as a MIDI controller and secondary display. The native window uses Rune and Metal. See [the compatibility and benchmark notes](docs/COMPATIBILITY.md).
 
 ## Run
 
-Open `dist/FM-1 Desktop.app` after packaging. Import a `.wasm` using **Import firmware…**, or drop it in the window. Click any item in the library to boot it. **Stop firmware** stops sound and saves the session. Click the same item to restart it.
+Open `dist/FM-1 Desktop.app` after packaging. Import a `.wasm` or `.fwsc` using **Import firmware…**, or drop it in the window. Click any item in the library to boot it. **Stop firmware** stops sound and saves the session. Click the same item to restart it.
 
 - Play the on-screen keys, hold **A W S E D F T G Y H U J K** to play notes and **Z**/**X** to change octave, or connect a CoreMIDI controller. The on-screen transport controls send events to the firmware. **Stop firmware** controls the desktop session.
 - Use the **Stage** tab on firmware that declares a stage. **Parameters** shows and edits values exposed through the VIBE parameter ABI.
@@ -42,11 +42,7 @@ The snapshot records public source URLs, sizes, SHA-256 hashes and the catalog's
 
 The SDK synth, sequencer and stage examples installed separately on the Mac mini come from the Apache-2.0 VIBE SDK at `1c7b938cc89b9ac505b376161244a4d4249eefec`. Build an example locally with Zig 0.13.0 and `sh tools/build.sh examples/example-synth` from the SDK checkout.
 
-Raw packages use the separately installed, MIT-licensed [fm1-live](https://github.com/joakimeriksson/fm1-emu) runner and its own window.
-
-```sh
-target/debug/fm1-desktop raw /absolute/path/to/fm1-live /absolute/path/to/Firmware.fwsc
-```
+Native `.fwsc` packages run in-process on the embedded, MIT-licensed [fm1-emu](https://github.com/joakimeriksson/fm1-emu) emulator (its pi32v2 JIT on Apple Silicon); their screen mirrors 1:1 to an FM-1 over Link.
 
 ### Set up on another Mac
 

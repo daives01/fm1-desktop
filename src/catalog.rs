@@ -1,3 +1,4 @@
+use crate::firmware;
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -52,10 +53,9 @@ pub fn list(home: &Path) -> Vec<Entry> {
             .filter_map(Result::ok)
         {
             let path = entry.path();
-            if path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("wasm"))
-                && path.is_file()
+            if path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("wasm") || ext.eq_ignore_ascii_case("fwsc")
+            }) && path.is_file()
             {
                 paths.insert(entry.file_name(), path);
             }
@@ -76,20 +76,14 @@ pub fn list(home: &Path) -> Vec<Entry> {
 }
 
 pub fn bytes(path: &Path) -> Result<Vec<u8>> {
-    if path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("fwsc"))
-    {
-        anyhow::bail!("Raw FM-1 package. Open it with fm1-live or import a converted VIBE WASM.");
-    }
     let f = fs::File::open(path).with_context(|| format!("Open {}", path.display()))?;
     use std::io::Read;
     let mut bytes = Vec::new();
     f.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() <= 64 * 1024 * 1024 && bytes.starts_with(b"\0asm"),
-        "Expected a VIBE WASM file up to 64 MiB"
-    );
+    ensure!(bytes.len() <= 64 * 1024 * 1024, "Firmware is over 64 MiB");
+    if !bytes.starts_with(b"\0asm") {
+        firmware::check_package(&bytes).context("Expected VIBE WASM or an FM-1 .fwsc package")?;
+    }
     Ok(bytes)
 }
 pub fn state(home: &Path, bytes: &[u8]) -> PathBuf {
@@ -106,7 +100,12 @@ pub fn import(home: &Path, path: &Path) -> Result<PathBuf> {
         .to_string_lossy();
     let stem: String = stem.chars().take(70).collect();
     let digest = format!("{:x}", Sha256::digest(&bytes));
-    let dst = dir.join(format!("{stem}-{}.wasm", &digest[..12]));
+    let ext = if bytes.starts_with(b"\0asm") {
+        "wasm"
+    } else {
+        "fwsc"
+    };
+    let dst = dir.join(format!("{stem}-{}.{ext}", &digest[..12]));
     if dst.exists() {
         return Ok(dst);
     }
@@ -138,7 +137,7 @@ mod tests {
         fs::write(&source, wasm)?;
         let imported = import(&home, &source)?;
         assert_eq!(import(&home, &source)?, imported);
-        fs::write(home.join("raw.fwsc"), wasm)?;
+        fs::write(home.join("raw.fwsc"), [0x5a; 4096])?;
         assert!(import(&home, &home.join("raw.fwsc")).is_err());
         fs::write(home.join("text.wasm"), b"not wasm")?;
         assert!(import(&home, &home.join("text.wasm")).is_err());

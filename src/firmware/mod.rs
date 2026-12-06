@@ -6,7 +6,7 @@ mod wasm;
 
 pub use abi::{BLOCK, HEIGHT, Input, Parameter, Touch, WIDTH};
 pub use host::{Files, Host};
-pub use native::Native;
+pub use native::{Native, check as check_package};
 pub use vibe::Vibe;
 pub use wasm::Fault;
 
@@ -30,7 +30,7 @@ pub struct Picture {
 
 pub enum Firmware {
     Vibe(Vibe),
-    Native(Native),
+    Native(Box<Native>),
 }
 
 impl Firmware {
@@ -38,7 +38,7 @@ impl Firmware {
         if bytes.starts_with(b"\0asm") {
             Vibe::boot(bytes, host, rate).map(Self::Vibe)
         } else {
-            Native::boot(bytes, host, rate).map(Self::Native)
+            Native::boot(bytes, host, rate).map(|fw| Self::Native(Box::new(fw)))
         }
     }
 
