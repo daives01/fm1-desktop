@@ -1,7 +1,7 @@
 use crate::{
     catalog,
     firmware::{self, Event, Firmware},
-    midi::Midi,
+    midi::{Echo, Midi},
     session::{Session, Status, Tone},
 };
 use rune::{App, AppSpec, Cx, El, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, el, prefs::Prefs};
@@ -302,8 +302,30 @@ impl State {
         if steps == 0 {
             return;
         }
-        self.angles[id] += steps as f32 * std::f32::consts::TAU / 24.;
+        self.spin(id, steps);
         self.event(Event(4, id as i32, 0, steps as f32, 0));
+    }
+    fn spin(&mut self, id: usize, steps: i32) {
+        if let Some(angle) = self.angles.get_mut(id) {
+            *angle += steps as f32 * std::f32::consts::TAU / 24.;
+        }
+    }
+    fn show(&mut self, echo: Echo) {
+        let mut press = |kind, id, down| {
+            self.held.retain(|&h| h != (kind, id));
+            if down {
+                self.held.push((kind, id));
+            }
+        };
+        match echo {
+            Echo::Turn(id, steps) => self.spin(id, steps),
+            Echo::Button(id, down) => press(3, id, down),
+            Echo::Note(note, down) => press(controls::MIDI_NOTE, note, down),
+            Echo::Reset => {
+                self.held.clear();
+                self.typing.clear();
+            }
+        }
     }
     fn toggle_mirror(&mut self) {
         self.mirror = !self.mirror;
@@ -334,6 +356,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.notes = next;
     if let Some(due) = s.notes.iter().map(|e| e.0).min_by(f64::total_cmp) {
         tx.wake_at(due);
+    }
+    let echoes = s.midi.as_ref().map(Midi::echoes).unwrap_or_default();
+    released |= !echoes.is_empty();
+    for echo in echoes {
+        s.show(echo);
     }
     if let Some(midi) = &s.midi {
         let link = midi.status();
@@ -510,8 +537,11 @@ pub fn run() {
     let spec = AppSpec {
         min_size: Some((900., 600.)),
         setup: Some(|s: &mut State, w| {
+            let midi = Midi::start();
+            let wake = w.clone();
+            midi.on_echo(move || wake());
             s.wake = Some(w);
-            s.midi = Some(Midi::start());
+            s.midi = Some(midi);
         }),
         poll: Some(poll),
         on_key: Some(keys),
