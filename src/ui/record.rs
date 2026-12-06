@@ -1,0 +1,316 @@
+use super::{
+    State,
+    finish::c,
+    library::BAND,
+    parts::{BUTTON_H, FAULT, LOUD, QUIET, RADIUS, body, caption, white},
+};
+use crate::{
+    paths,
+    session::{Command, Format, Note, Request},
+};
+use rune::{El, FileDialogOptions, TextStyle, Tx, el, prefs::Prefs, row, text};
+use std::{
+    path::{Path, PathBuf},
+    process,
+    sync::atomic::Ordering::Relaxed,
+};
+
+const PREF_FOLDER: &str = "recordFolder";
+const PREF_FLOAT: &str = "recordFloat";
+const PREF_WAIT: &str = "recordWaitForSound";
+const CLUSTER_W: f32 = 440.;
+const DOT: f32 = 10.;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Take {
+    Idle,
+    Armed,
+    On(PathBuf),
+    Saved(PathBuf),
+    Failed(String),
+}
+
+#[derive(Clone)]
+pub struct Record {
+    pub folder: PathBuf,
+    pub float: bool,
+    pub wait: bool,
+    pub take: Take,
+    shown_ms: u64,
+}
+
+impl Record {
+    pub fn load(prefs: &Prefs) -> Self {
+        Self {
+            folder: prefs
+                .get::<String>(PREF_FOLDER)
+                .map_or_else(paths::downloads, PathBuf::from),
+            float: prefs.get::<bool>(PREF_FLOAT).unwrap_or(false),
+            wait: prefs.get::<bool>(PREF_WAIT).unwrap_or(true),
+            take: Take::Idle,
+            shown_ms: 0,
+        }
+    }
+
+    pub fn save(&self, prefs: &mut Prefs) {
+        let _ = prefs.set(PREF_FOLDER, &self.folder.to_string_lossy().into_owned());
+        let _ = prefs.set(PREF_FLOAT, &self.float);
+        let _ = prefs.set(PREF_WAIT, &self.wait);
+    }
+
+    fn format(&self) -> Format {
+        if self.float {
+            Format::Float32
+        } else {
+            Format::Pcm24
+        }
+    }
+
+    fn live(&self) -> bool {
+        matches!(self.take, Take::Armed | Take::On(_))
+    }
+}
+
+fn file_stem(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '/' | '\\' | ':') {
+                '-'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let clean = clean.trim_matches(|ch: char| ch == '.' || ch.is_whitespace());
+    if clean.is_empty() {
+        "FM-1".into()
+    } else {
+        clean.chars().take(80).collect()
+    }
+}
+
+fn stamp() -> String {
+    process::Command::new("date")
+        .arg("+%Y-%m-%d %H%M%S")
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| {
+            std::time::UNIX_EPOCH
+                .elapsed()
+                .map_or(0, |d| d.as_secs())
+                .to_string()
+        })
+}
+
+fn unused(folder: &Path, stem: &str) -> PathBuf {
+    let mut path = folder.join(format!("{stem}.wav"));
+    let mut n = 1;
+    while path.exists() {
+        n += 1;
+        path = folder.join(format!("{stem} ({n}).wav"));
+    }
+    path
+}
+
+pub fn tilde(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() => text
+            .strip_prefix(&home)
+            .map_or_else(|| text.to_string(), |rest| format!("~{rest}")),
+        _ => text.to_string(),
+    }
+}
+
+fn clock(ms: u64) -> String {
+    let secs = ms / 1000;
+    match secs / 3600 {
+        0 => format!("{}:{:02}", secs / 60, secs % 60),
+        h => format!("{h}:{:02}:{:02}", secs / 60 % 60, secs % 60),
+    }
+}
+
+impl State {
+    pub fn toggle_record(&mut self) {
+        let Some(session) = &self.player.session else {
+            return;
+        };
+        if self.record.live() {
+            session.record(Command::Stop);
+            self.halt_record();
+            return;
+        }
+        let name = self
+            .library
+            .selected
+            .and_then(|i| self.library.entries.get(i))
+            .map_or("FM-1", |entry| entry.name.as_str());
+        let stem = format!("{} {}", file_stem(name), stamp());
+        session.record(Command::Start(Request {
+            path: unused(&self.record.folder, &stem),
+            format: self.record.format(),
+            wait: self.record.wait,
+        }));
+        self.record.take = Take::Armed;
+    }
+
+    pub fn halt_record(&mut self) {
+        self.record.take = match std::mem::replace(&mut self.record.take, Take::Idle) {
+            Take::On(path) => Take::Saved(path),
+            Take::Armed => Take::Idle,
+            other => other,
+        };
+    }
+
+    pub fn settle_record(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        for note in std::mem::take(&mut self.player.notes) {
+            changed = true;
+            match (note, &self.record.take) {
+                (Note::Started { path }, Take::Armed) => self.record.take = Take::On(path),
+                (Note::Saved { path, .. }, Take::On(open)) if *open == path => {
+                    self.record.take = Take::Saved(path);
+                }
+                (Note::Failed(message), _) => self.record.take = Take::Failed(message),
+                _ => (),
+            }
+        }
+        if self.record.live() {
+            tx.wake_at(now + 0.25);
+            let ms = self.recorded_ms();
+            changed |= ms != self.record.shown_ms;
+            self.record.shown_ms = ms;
+        }
+        changed
+    }
+
+    fn recorded_ms(&self) -> u64 {
+        self.player
+            .session
+            .as_ref()
+            .map_or(0, |session| session.meters().recorded_ms.load(Relaxed))
+    }
+
+    pub fn set_record_folder(&mut self, folder: PathBuf) {
+        self.record.folder = folder;
+        self.save_prefs();
+    }
+}
+
+fn dot(on: bool) -> El {
+    let dot = el().size(DOT, DOT).radius(DOT / 2.);
+    if on {
+        dot.fill(c(FAULT))
+    } else {
+        dot.border(1.5, c(FAULT))
+    }
+}
+
+fn button(s: &State) -> El {
+    let ready = s.player.session.is_some();
+    let live = s.record.live();
+    let label = match &s.record.take {
+        Take::Armed => "Waiting for sound".to_string(),
+        Take::On(_) => clock(s.recorded_ms()),
+        _ => "Record".to_string(),
+    };
+    let mut ink = TextStyle::new(13., 550.);
+    if matches!(s.record.take, Take::On(_)) {
+        ink = ink.mono();
+    }
+    row()
+        .key("record")
+        .role("button")
+        .label(if live { "Stop recording" } else { "Record" })
+        .help(if live {
+            "Stop recording (⌘R)"
+        } else {
+            "Record the firmware's audio to a WAV file (⌘R)"
+        })
+        .focusable(true)
+        .disabled(!ready && !live)
+        .opacity(if ready || live { 1. } else { 0.4 })
+        .h(BUTTON_H)
+        .px(10.)
+        .gap(8.)
+        .radius(RADIUS)
+        .items_center()
+        .checked(live)
+        .fill(white(if live { 0.1 } else { 0. }))
+        .hover_fill(white(0.07))
+        .press_fill(white(0.12))
+        .focus_ring(2., 2., c(LOUD))
+        .on_press(|s: &mut State| s.toggle_record())
+        .child(dot(matches!(s.record.take, Take::On(_))))
+        .child(text(label).font(ink).color(c(LOUD)))
+}
+
+fn note(content: String, fault: bool) -> El {
+    text(content)
+        .key("record-note")
+        .font(caption())
+        .color(if fault { c(FAULT) } else { c(QUIET) })
+        .truncate()
+}
+
+fn reveal(path: PathBuf) -> El {
+    el().key("record-reveal")
+        .role("button")
+        .label("Show in Finder")
+        .help("Show in Finder")
+        .focusable(true)
+        .h(BUTTON_H)
+        .px(8.)
+        .radius(RADIUS)
+        .center()
+        .hover_fill(white(0.07))
+        .press_fill(white(0.12))
+        .focus_ring(2., 2., c(LOUD))
+        .on_press_tx(move |_: &mut State, tx| {
+            let _ = tx.reveal_path(&path);
+        })
+        .child(text("Show").font(body()).color(c(LOUD)))
+}
+
+pub fn cluster(s: &State, right: f32) -> El {
+    let mut line = row()
+        .key("record-cluster")
+        .absolute(right - CLUSTER_W, (BAND - BUTTON_H) / 2.)
+        .w(CLUSTER_W)
+        .h(BUTTON_H)
+        .gap(6.)
+        .items_center()
+        .justify_end();
+    match &s.record.take {
+        Take::Saved(path) => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            line = line
+                .child(note(format!("Saved {name}"), false))
+                .child(reveal(path.clone()));
+        }
+        Take::Failed(message) => {
+            line = line.child(note(format!("Recording failed: {message}"), true));
+        }
+        _ => (),
+    }
+    line.child(button(s))
+}
+
+pub fn pick_folder(tx: &mut Tx, current: &Path) {
+    tx.open_folder(
+        FileDialogOptions {
+            title: "Save recordings to".into(),
+            directory: Some(current.to_path_buf()),
+            ..Default::default()
+        },
+        |s: &mut State, result, _| {
+            if let Ok(Some(folder)) = result {
+                s.set_record_folder(folder);
+            }
+        },
+    );
+}

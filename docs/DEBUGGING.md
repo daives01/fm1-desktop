@@ -93,6 +93,7 @@ Every line has `t` (seconds on the session clock: virtual in `run`, since the en
 | `store` | `op` (`write`, `write_refused`, `delete`, `delete_missing`), `name`, `bytes` | The firmware writes or deletes a saved file |
 | `input` | `input` (script form, without `at`) | An input reaches the firmware. MIDI clock and active sensing are left out |
 | `panic` | | Held notes and controls are released (unplug, queue overflow) |
+| `record` | `op` (`start`, `stop`), `path`, `frames`, `seconds` | A recording (the Record button, ⌘R) opens its WAV (`start`, at the first sound when "Start on first sound" is on) or is finalized (`stop`: stopped, firmware stopped or switched, audio device lost). `frames` and `seconds` are zero on `start` |
 | `link` | `device`, `protocol` (`probing`, `frames`, `stock`), `shown`, `bytes`, `resyncs`, `latency_ms`, `receiver` (0.9 counters) | The Link mirror connects, changes protocol, or at most once a second while its counters move |
 | `screen` | `path`, `hash` | `run` wrote a PNG |
 | `hub` | `id`, `source`, `version`, `bytes`, `ms`, `ok`, `error` | A Firmware Hub download finished (the app, or `fm1-desktop hub get` and `hub update` with `FM1_DEV` set). `source` is `wasm` (Web Player build) or `native` (`.fwsc`). `error` says which check failed: curl, size, SHA-256 or module/package validation |

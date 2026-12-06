@@ -5,7 +5,7 @@ use crate::{
     hub,
     midi::{Echo, Midi},
     paths,
-    session::{Session, Status, Tone},
+    session::{Note, Session, Status, Tone},
 };
 use rune::{App, AppSpec, Cx, El, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, el, prefs::Prefs};
 use std::{collections::BTreeSet, path::PathBuf, sync::atomic::Ordering::Relaxed};
@@ -19,6 +19,7 @@ mod finish;
 mod gfx;
 mod library;
 mod parts;
+mod record;
 mod scene;
 mod screen;
 
@@ -29,6 +30,7 @@ pub(crate) struct State {
     panel: Panel,
     link: Link,
     look: Look,
+    record: record::Record,
     overlay: Overlay,
     dev: Dev,
 }
@@ -64,6 +66,7 @@ struct Player {
     stage_size: Option<(u32, u32)>,
     parameters: Vec<firmware::Parameter>,
     cuts: u64,
+    notes: Vec<Note>,
 }
 
 struct Panel {
@@ -126,6 +129,7 @@ impl Player {
             self.parameters = params;
             changed = true;
         }
+        self.notes.extend(updates.recording);
         if let Some(status) = updates.status {
             self.status = status;
             changed = true;
@@ -200,6 +204,7 @@ impl State {
                 stage_size: None,
                 parameters: Vec::new(),
                 cuts: 0,
+                notes: Vec::new(),
             },
             panel: Panel {
                 typing: controls::Typing::default(),
@@ -221,6 +226,7 @@ impl State {
                 calm: prefs.get::<bool>(PREF_CALM).unwrap_or(false),
                 sidebar: prefs.get::<bool>(PREF_LIBRARY).unwrap_or(true),
             },
+            record: record::Record::load(&prefs),
             overlay: Overlay::default(),
             dev: Dev {
                 diag: dev::diag(),
@@ -228,29 +234,32 @@ impl State {
             },
         }
     }
-    fn save_look(&self) {
+    fn save_prefs(&self) {
         if self.player.headless {
             return;
         }
         let name = finish::FINISHES[self.look.finish].name;
         let calm = self.look.calm;
         let library = self.look.sidebar;
+        let record = self.record.clone();
         std::thread::spawn(move || {
             let mut prefs = Prefs::at(paths::interface());
             let _ = prefs.set(PREF_FINISH, name);
             let _ = prefs.set(PREF_CALM, &calm);
             let _ = prefs.set(PREF_LIBRARY, &library);
+            record.save(&mut prefs);
         });
     }
     fn set_library(&mut self, on: bool) {
         self.look.sidebar = on;
-        self.save_look();
+        self.save_prefs();
     }
     fn end_grab(&mut self) {
         self.library.grab = None;
         self.library.over_slot = false;
     }
     fn stop(&mut self) {
+        self.halt_record();
         if let Some(session) = self.player.session.take() {
             session.cancel();
             self.player.retiring = Some(session);
@@ -472,7 +481,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         tx.wake_at(now + 0.5);
     }
     released |= s.settle_hub();
-    s.player.absorb() || released
+    let absorbed = s.player.absorb();
+    released |= s.settle_record(now, tx);
+    absorbed || released
 }
 fn over_slot(desk: &scene::Desk, at: [f32; 2]) -> bool {
     let [x, y] = desk.unproject(at, 0.);
@@ -534,7 +545,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 (band - parts::BUTTON_H) / 2.,
             )
             .child(chrome::menu_button(s)),
-        );
+        )
+        .child(record::cluster(
+            s,
+            dx + dw - library::TOGGLE - 2. * library::INSET - insets.trailing,
+        ));
     if s.overlay.menu {
         root = root.child(chrome::menu(
             s,
@@ -565,6 +580,16 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         })
 }
 fn keys(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
+    if key.mods.cmd
+        && !key.mods.ctrl
+        && !key.mods.alt
+        && matches!(&key.key, Key::Text(t) if t.eq_ignore_ascii_case("r"))
+    {
+        if !tx.key_repeat() {
+            s.toggle_record();
+        }
+        return true;
+    }
     if key.mods.cmd || key.mods.ctrl || key.mods.alt {
         return false;
     }
@@ -664,6 +689,19 @@ pub fn run() {
                 scene(s, Some(SYNTH));
             }),
             ("empty", |s| scene(s, None)),
+            ("recording", |s| {
+                scene(s, Some(SYNTH));
+                s.record.take =
+                    record::Take::On(s.record.folder.join("Test Synth 2026-12-06 142530.wav"));
+                if let Some(session) = &s.player.session {
+                    session.meters().recorded_ms.store(83_400, Relaxed);
+                }
+            }),
+            ("saved", |s| {
+                scene(s, Some(SYNTH));
+                s.record.take =
+                    record::Take::Saved(s.record.folder.join("Test Synth 2026-12-06 142530.wav"));
+            }),
             ("white-blue", |s| {
                 s.look.finish = 1;
                 scene(s, Some(CHECKERBOARD));

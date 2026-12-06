@@ -3,12 +3,12 @@ use crate::{
     diag::{self, Diag, Event, Script, Target},
     firmware::{Fault, Files, HEIGHT, Host, WIDTH},
     media::Media,
-    session::{Offline, Silent, Sink},
+    session::{Format, Offline, Silent, Sink, Wav},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::{
     fmt, fs,
-    io::{BufWriter, Seek, SeekFrom, Write},
+    io::BufWriter,
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -211,7 +211,7 @@ fn drive(options: &Options, state: &Path, diag: &Diag) -> Result<()> {
         fs::create_dir_all(out)?;
     }
     let sink: Box<dyn Sink> = match &options.wav {
-        Some(path) => Box::new(Wav::create(path)?),
+        Some(path) => Box::new(WavSink(Wav::create(path, RATE, Format::Pcm16)?)),
         None => Box::new(Silent(RATE)),
     };
     let mut session = Offline::boot(&bytes, host, sink)?;
@@ -285,48 +285,9 @@ fn write_png(path: &Path, screen: &[u16]) -> Result<()> {
     Ok(())
 }
 
-struct Wav {
-    file: BufWriter<fs::File>,
-    frames: u32,
-}
+struct WavSink(Wav);
 
-impl Wav {
-    fn create(path: &Path) -> Result<Self> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let mut file = BufWriter::new(
-            fs::File::create(path).with_context(|| format!("Create {}", path.display()))?,
-        );
-        file.write_all(&header(0))?;
-        Ok(Self { file, frames: 0 })
-    }
-}
-
-fn header(frames: u32) -> [u8; 44] {
-    let data = frames * 4;
-    let mut h = [0; 44];
-    let mut at = 0;
-    let mut put = |bytes: &[u8]| {
-        h[at..at + bytes.len()].copy_from_slice(bytes);
-        at += bytes.len();
-    };
-    put(b"RIFF");
-    put(&(36 + data).to_le_bytes());
-    put(b"WAVEfmt ");
-    put(&16u32.to_le_bytes());
-    put(&1u16.to_le_bytes());
-    put(&2u16.to_le_bytes());
-    put(&RATE.to_le_bytes());
-    put(&(RATE * 4).to_le_bytes());
-    put(&4u16.to_le_bytes());
-    put(&16u16.to_le_bytes());
-    put(b"data");
-    put(&data.to_le_bytes());
-    h
-}
-
-impl Sink for Wav {
+impl Sink for WavSink {
     fn rate(&self) -> u32 {
         RATE
     }
@@ -336,27 +297,11 @@ impl Sink for Wav {
     }
 
     fn push(&mut self, frames: &[[f32; 2]]) {
-        for sample in frames.iter().flatten() {
-            let _ = self
-                .file
-                .write_all(&((sample * 32767.).round() as i16).to_le_bytes());
-        }
-        self.frames += frames.len() as u32;
+        let _ = self.0.push(frames);
     }
 
     fn failed(&mut self) -> bool {
         false
-    }
-}
-
-impl Drop for Wav {
-    fn drop(&mut self) {
-        let header = header(self.frames);
-        let _ = self
-            .file
-            .seek(SeekFrom::Start(0))
-            .and_then(|_| self.file.write_all(&header))
-            .and_then(|()| self.file.flush());
     }
 }
 
@@ -468,7 +413,8 @@ mod tests {
 
         let wav = fs::read(out.join("audio.wav"))?;
         let blocks = exit["blocks"].as_u64().unwrap() as usize;
-        assert_eq!(wav[..44], header((blocks * 128) as u32));
+        assert_eq!(wav[..4], *b"RIFF");
+        assert_eq!(wav[40..44], ((blocks * 128 * 4) as u32).to_le_bytes());
         assert_eq!(wav.len(), 44 + blocks * 128 * 4);
         assert_eq!(wav[44..48], [0, 0x40, 0, 0xe0]);
         fs::remove_dir_all(dir)?;

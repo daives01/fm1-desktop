@@ -62,6 +62,12 @@ pub enum Event<'a> {
     },
     Input(Input),
     Panic,
+    Record {
+        op: &'static str,
+        path: &'a Path,
+        frames: u64,
+        seconds: f64,
+    },
     Link {
         device: Option<&'a str>,
         protocol: Option<Protocol>,
@@ -289,6 +295,7 @@ impl Event<'_> {
             Event::Store { .. } => "store",
             Event::Input(_) => "input",
             Event::Panic => "panic",
+            Event::Record { .. } => "record",
             Event::Link { .. } => "link",
             Event::Screen { .. } => "screen",
             Event::Hub { .. } => "hub",
@@ -322,6 +329,12 @@ impl Event<'_> {
             Event::Store { op, name, bytes } => json!({ "op": op, "name": name, "bytes": bytes }),
             Event::Input(input) => json!({ "input": input_json(*input) }),
             Event::Panic => json!({}),
+            Event::Record {
+                op,
+                path,
+                frames,
+                seconds,
+            } => json!({ "op": op, "path": path, "frames": frames, "seconds": round(*seconds) }),
             Event::Link {
                 device,
                 protocol,

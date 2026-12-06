@@ -1,7 +1,9 @@
 mod audio;
 mod engine;
+mod record;
 
 pub use engine::{Display, Silent, Sink, letterbox};
+pub use record::{Command, Format, Note, Request, Wav};
 
 use crate::{
     catalog,
@@ -62,6 +64,7 @@ pub struct Updates {
     pub stage_size: Option<(u32, u32)>,
     pub stage: Option<Vec<u8>>,
     pub parameters: Option<Vec<firmware::Parameter>>,
+    pub recording: Vec<Note>,
 }
 
 #[derive(Default)]
@@ -70,6 +73,7 @@ pub struct Meters {
     pub blocks: AtomicU64,
     pub played: AtomicU64,
     pub underruns: AtomicU64,
+    pub recorded_ms: AtomicU64,
     audio_us: AtomicU64,
     draw_us: AtomicU64,
 }
@@ -99,6 +103,7 @@ pub struct Shared {
     wake: Wake,
     diag: Diag,
     pub meters: Meters,
+    record: Mutex<Option<Command>>,
     stop: AtomicBool,
     panic: Arc<AtomicBool>,
     audio_open: AtomicBool,
@@ -113,6 +118,7 @@ impl Shared {
             wake,
             diag,
             meters: Meters::default(),
+            record: Mutex::default(),
             stop: AtomicBool::new(false),
             panic: Arc::default(),
             audio_open: AtomicBool::new(false),
@@ -222,6 +228,10 @@ impl Session {
         }
     }
 
+    pub fn record(&self, command: Command) {
+        *self.shared.record.lock().unwrap() = Some(command);
+    }
+
     pub fn take(&self) -> Updates {
         let mut updates = self.shared.updates();
         Updates {
@@ -230,6 +240,7 @@ impl Session {
             stage_size: updates.stage_size,
             stage: updates.stage.take(),
             parameters: updates.parameters.take(),
+            recording: std::mem::take(&mut updates.recording),
         }
     }
 

@@ -3,6 +3,7 @@ use super::{
     finish::{FINISHES, c},
     library::icon_button,
     parts::{LOUD, MENU_PADDING, PANEL, QUIET, RADIUS, black, body, caption, strong, white},
+    record::{pick_folder, tilde},
 };
 use rune::{El, Key, Shadow, TextStyle, col, el, row, text};
 use std::f32::consts::PI;
@@ -106,7 +107,7 @@ fn finishes(s: &State) -> El {
             item(format!("finish-{i}"), "menuitemradio", f.name, on)
                 .on_press(move |s: &mut State| {
                     s.look.finish = i;
-                    s.save_look();
+                    s.save_prefs();
                 })
                 .child(swatch(i, SWATCH))
                 .child(label(f.name).grow(1.))
@@ -160,7 +161,7 @@ fn options(s: &State) -> El {
     )
     .on_press(|s: &mut State| {
         s.look.calm = !s.look.calm;
-        s.save_look();
+        s.save_prefs();
     })
     .child(label("Reduce motion").grow(1.))
     .child(switch(s.look.calm));
@@ -178,6 +179,72 @@ fn options(s: &State) -> El {
         .child(mirror)
         .child(calm)
         .child(dev)
+        .child(el().w_full().h(1.).my(4.).fill(white(0.06)))
+        .child(
+            text("Recording")
+                .font(caption())
+                .color(c(QUIET))
+                .px(10.)
+                .py(3.),
+        )
+        .children(recording(s))
+}
+
+fn recording(s: &State) -> [El; 3] {
+    let folder = item(
+        "record-folder".into(),
+        "menuitem",
+        "Save recordings to",
+        false,
+    )
+    .help("Choose where recordings are saved")
+    .h(44.)
+    .on_press_tx(|s: &mut State, tx| pick_folder(tx, &s.record.folder))
+    .child(
+        col().grow(1.).gap(2.).child(label("Save to")).child(
+            text(tilde(&s.record.folder))
+                .key("record-folder-path")
+                .font(caption())
+                .color(c(QUIET))
+                .truncate(),
+        ),
+    )
+    .child(chevron("›"));
+    let format = item(
+        "record-format".into(),
+        "menuitem",
+        "Recording format",
+        false,
+    )
+    .help("Switch between 24-bit and 32-bit float WAV")
+    .on_press(|s: &mut State| {
+        s.record.float = !s.record.float;
+        s.save_prefs();
+    })
+    .child(label("Format").grow(1.))
+    .child(
+        text(if s.record.float {
+            "WAV 32-bit float"
+        } else {
+            "WAV 24-bit"
+        })
+        .font(body())
+        .color(c(QUIET)),
+    );
+    let wait = item(
+        "record-wait".into(),
+        "switch",
+        "Start on first sound",
+        s.record.wait,
+    )
+    .help("Begin the file at the first sound after pressing Record")
+    .on_press(|s: &mut State| {
+        s.record.wait = !s.record.wait;
+        s.save_prefs();
+    })
+    .child(label("Start on first sound").grow(1.))
+    .child(switch(s.record.wait));
+    [folder, format, wait]
 }
 
 fn link_state(status: &crate::midi::Status) -> String {

@@ -38,6 +38,13 @@ pub fn compiled() -> PathBuf {
     home().join("Compiled")
 }
 
+pub fn downloads() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+        .join("Downloads")
+}
+
 pub fn interface() -> PathBuf {
     home().join("Interface.json")
 }

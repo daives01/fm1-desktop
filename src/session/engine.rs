@@ -1,4 +1,7 @@
-use super::{Shared, Status, Tone};
+use super::{
+    Shared, Status, Tone,
+    record::{Note, Recorder},
+};
 use crate::{
     diag::{self, Event, Watch},
     firmware::{self, BLOCK, Firmware, Input, Parameter},
@@ -60,6 +63,7 @@ pub struct Engine {
     screen: Vec<u16>,
     stage: Vec<u16>,
     params: Vec<Parameter>,
+    recorder: Recorder,
 }
 
 impl Engine {
@@ -84,6 +88,7 @@ impl Engine {
             screen: Vec::new(),
             stage: Vec::new(),
             params: Vec::new(),
+            recorder: Recorder::new(rate),
         }
     }
 
@@ -140,9 +145,15 @@ impl Engine {
 
     pub fn step(&mut self, now: Instant) -> Result<Instant> {
         self.at(now);
+        let command = self.shared.record.lock().unwrap().take();
+        if let Some(command) = command {
+            let note = self.recorder.command(command);
+            self.recorded(note);
+        }
         if self.clock.is_none() && self.sink.failed() {
             self.clock = Some(now);
             self.muted = true;
+            self.stop_recording();
             self.shared.status(Status::new(
                 Tone::Fault,
                 "Silent · audio device disconnected. Restart firmware to reopen it.",
@@ -208,6 +219,12 @@ impl Engine {
             now + self.tick * spare as u32 / BLOCK as u32
         };
         if rendered > 0 {
+            let note = self.recorder.feed(blocks[..rendered].as_flattened());
+            self.recorded(note);
+            self.shared
+                .meters
+                .recorded_ms
+                .store(self.recorder.elapsed_ms(), Relaxed);
             if !self.muted {
                 self.sink.push(blocks[..rendered].as_flattened());
             }
@@ -216,6 +233,38 @@ impl Engine {
             meters.add_audio_time(began.elapsed());
         }
         Ok(next)
+    }
+
+    fn stop_recording(&mut self) {
+        let note = self.recorder.stop();
+        self.recorded(note);
+    }
+
+    fn recorded(&mut self, note: Option<Note>) {
+        let Some(note) = note else {
+            return;
+        };
+        let diag = &self.shared.diag;
+        match &note {
+            Note::Started { path } => diag.emit(Event::Record {
+                op: "start",
+                path,
+                frames: 0,
+                seconds: 0.,
+            }),
+            Note::Saved { path, frames, rate } => diag.emit(Event::Record {
+                op: "stop",
+                path,
+                frames: *frames,
+                seconds: *frames as f64 / f64::from(*rate),
+            }),
+            Note::Failed(message) => diag.emit(Event::Log(message)),
+        }
+        if !matches!(note, Note::Started { .. }) {
+            self.shared.meters.recorded_ms.store(0, Relaxed);
+        }
+        self.shared.updates().recording.push(note);
+        (self.shared.wake)();
     }
 
     pub fn draw(&mut self, now: Instant) -> Result<()> {
@@ -297,6 +346,12 @@ impl Engine {
 
     pub fn save(&mut self) -> Result<()> {
         self.fw.save()
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.stop_recording();
     }
 }
 
