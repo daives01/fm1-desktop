@@ -1,6 +1,6 @@
 use super::{
     codec::{self, PIXELS},
-    wire::{self, Reply, SEQUENCES},
+    wire::{self, Counters, Reply, SEQUENCES},
 };
 use std::{
     collections::VecDeque,
@@ -38,6 +38,7 @@ pub struct Stats {
     pub bytes: u64,
     pub resyncs: u64,
     pub last_latency: Option<Duration>,
+    pub receiver: Option<Counters>,
 }
 
 pub struct Stream {
@@ -45,6 +46,7 @@ pub struct Stream {
     model: Vec<Option<u16>>,
     confirmed: Vec<Option<u16>>,
     token: Option<u32>,
+    version: u8,
     acked: u16,
     flights: VecDeque<Flight>,
     capacity: usize,
@@ -69,6 +71,7 @@ impl Default for Stream {
             model: vec![None; PIXELS],
             confirmed: vec![None; PIXELS],
             token: None,
+            version: 0,
             acked: 0,
             flights: VecDeque::new(),
             capacity: 0,
@@ -98,6 +101,10 @@ impl Stream {
         self.stats
     }
 
+    pub fn version(&self) -> u8 {
+        self.version
+    }
+
     pub fn reconnect(&mut self) {
         self.phase = Phase::Greeting {
             since: None,
@@ -119,10 +126,14 @@ impl Stream {
     pub fn receive(&mut self, reply: Reply, now: Instant) {
         match reply {
             Reply::Welcome {
+                version,
                 capacity,
                 token,
                 sequence,
-            } => self.welcome(capacity, token, sequence, now),
+            } => {
+                self.version = version;
+                self.welcome(capacity, token, sequence, now);
+            }
             Reply::Ack { sequence, refused } => {
                 if self.phase != Phase::Streaming {
                     return;
@@ -151,6 +162,7 @@ impl Stream {
                     self.stats.last_latency = Some(now.duration_since(since));
                 }
             }
+            Reply::Stats(counters) => self.stats.receiver = Some(counters),
             Reply::LegacyAck => {}
         }
     }

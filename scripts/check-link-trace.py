@@ -30,3 +30,14 @@ for mark in marks:
 wire = sum(len(m.split()) for m in re.findall(r"usb out: (f0 7d 56 4c 0a[^\n]*)", log))
 print(f"{len(sent)} updates acknowledged, LCD exact. Test card {latencies[0]} ms; "
       f"next frames median {statistics.median(latencies[1:])} ms, worst {max(latencies[1:])} ms; {wire} bytes")
+
+counters = [
+    [int("".join(f"{int(d, 16):07b}" for d in digits[i:i + 5]), 2) for i in range(0, 50, 5)]
+    for digits in (m.split() for m in re.findall(r"usb in:\s+f0 7d 56 4c 0e ((?:[\da-f]{2} ){50})f7", log))
+]
+if len(counters) == 2:
+    presents, windows, transfers, pixels, updates, size, held, present_us, decode_us, clock = (
+        b - a for a, b in zip(*counters))
+    print(f"Receiver: {presents} presents of {present_us / presents / 1000:.1f} ms ({windows / presents:.0f} windows, "
+          f"{transfers / presents:.0f} transfers, {pixels / presents:.0f} px), {updates} updates decoded in "
+          f"{decode_us / 1000:.0f} ms, USB held {held / 10:.0f} ms, over {clock} ms")

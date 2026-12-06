@@ -6,7 +6,7 @@ use crate::{
         Frame, PIXELS, SIDE, codec, legacy,
         sim::Device,
         stream::Stream,
-        wire::{self, Reply},
+        wire::{self, Counters, Reply},
     },
     session::letterbox,
 };
@@ -197,13 +197,20 @@ pub fn trace(args: &[String]) -> Result<()> {
         }
     };
     exchange(&mut stream, at, &mut schedule);
+    schedule.push(format!("{}:{}", at + 100, hex(&wire::stats())));
     for frame in &frames {
         at += if marks.is_empty() { 200 } else { 120 };
         stream.frame(frame.clone(), now);
         exchange(&mut stream, at, &mut schedule);
         marks.push(at.to_string());
     }
+    schedule.push(format!("{}:{}", at + 300, hex(&wire::stats())));
     std::fs::write(dir.join("usb.txt"), schedule.join(";"))?;
+    let c = device.counters;
+    eprintln!(
+        "Simulated receiver: {} presents, {} windows, {} transfers, {} px",
+        c.presents, c.windows, c.transfers, c.pixels
+    );
     std::fs::write(dir.join("frames.txt"), marks.join("\n"))?;
     let last = frames.last().expect("at least the test card");
     std::fs::write(
@@ -311,9 +318,24 @@ impl Probe {
         }
     }
 
+    fn counters(&mut self) -> Result<Option<Counters>> {
+        if self.stream.version() < 2 {
+            return Ok(None);
+        }
+        let before = self.stream.stats().receiver;
+        self.send(&wire::stats())?;
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while self.stream.stats().receiver == before {
+            ensure!(Instant::now() < deadline, "The receiver sent no counters");
+            self.pump(Instant::now() + Duration::from_millis(2))?;
+        }
+        Ok(self.stream.stats().receiver)
+    }
+
     fn live(&mut self, timeline: &[(u32, Frame)]) -> Result<()> {
         let draws = timeline.last().map_or(1, |(draw, _)| draw + 1);
         let laps = (360 / draws).max(1);
+        let counters = self.counters()?;
         let (bytes, shown, resyncs) = {
             let stats = self.stream.stats();
             (self.sent, stats.shown_frames, stats.resyncs)
@@ -339,6 +361,7 @@ impl Probe {
         let latencies = std::mem::take(&mut self.latencies);
         ensure!(!latencies.is_empty(), "No live frame was shown");
         summary("Live frame to panel", latencies);
+        receiver_report("Live", counters, self.counters()?);
         self.last = None;
         Ok(())
     }
@@ -371,6 +394,29 @@ fn summary(name: &str, mut samples: Vec<Duration>) {
         at(50),
         at(95),
         at(100)
+    );
+}
+
+fn receiver_report(name: &str, before: Option<Counters>, after: Option<Counters>) {
+    let (Some(before), Some(after)) = (before, after) else {
+        return;
+    };
+    let c = after.since(&before);
+    let per = |n: u32| f64::from(n) / f64::from(c.presents.max(1));
+    let share = |us: u32| f64::from(us) / 10. / f64::from(c.clock_ms.max(1));
+    println!(
+        "{name} receiver: {} presents of {:.1} ms ({:.0} windows, {:.0} transfers, {:.0} px), \
+         LCD {:.0}% busy, decoding {:.0}%, USB held by a full ring {:.0}% ({} updates, {:.0} KB/s)",
+        c.presents,
+        per(c.present_us) / 1000.,
+        per(c.windows),
+        per(c.transfers),
+        per(c.pixels),
+        share(c.present_us),
+        share(c.decode_us),
+        f64::from(c.held_polls) * 10. / f64::from(c.clock_ms.max(1)),
+        c.updates,
+        f64::from(c.bytes) / f64::from(c.clock_ms.max(1)),
     );
 }
 
@@ -421,6 +467,7 @@ pub fn check(args: &[String]) -> Result<()> {
     }
     summary("16 x 16 change", small);
     let mut moving = Vec::new();
+    let counters = probe.counters()?;
     let start_bytes = probe.sent;
     let start = Instant::now();
     for frame in frames.iter().cycle().take(frames.len().max(120)) {
@@ -434,6 +481,7 @@ pub fn check(args: &[String]) -> Result<()> {
         (probe.sent - start_bytes) as f64 / elapsed.as_secs_f64() / 1000.,
         probe.stream.stats().resyncs
     );
+    receiver_report("Animation", counters, probe.counters()?);
     probe.live(&timeline)?;
     probe.show(black, Duration::from_secs(5))?;
     Ok(())
