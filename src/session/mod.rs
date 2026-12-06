@@ -5,6 +5,8 @@ mod record;
 pub use engine::{Display, Silent, Sink, letterbox};
 pub use record::{Command, Format, Note, Request, Wav};
 
+use crate::bridge::BridgeSink;
+
 use crate::{
     catalog,
     diag::{Diag, Event},
@@ -27,6 +29,13 @@ use std::{
 };
 
 const SILENT_RATE: u32 = 48000;
+const BRIDGED: &str = "Playing through FM-1 Desktop AU";
+
+pub enum Output {
+    Device,
+    Bridge(BridgeSink),
+    Silent,
+}
 const QUEUE: usize = 512;
 const INPUTS_PER_TURN: usize = 64;
 
@@ -160,6 +169,7 @@ impl Session {
     pub fn start(
         path: PathBuf,
         previous: Option<Self>,
+        output: Output,
         display: Display,
         wake: Wake,
         diag: Diag,
@@ -168,7 +178,7 @@ impl Session {
         let shared = Shared::new(wake, diag);
         let worker = shared.clone();
         let previous = previous.and_then(Session::detach);
-        let thread = thread::spawn(move || work(&path, previous, &worker, &rx, display));
+        let thread = thread::spawn(move || work(&path, previous, &worker, &rx, output, display));
         Self {
             shared,
             run: Run::Worker {
@@ -277,6 +287,7 @@ fn work(
     previous: Option<JoinHandle<()>>,
     shared: &Arc<Shared>,
     rx: &Receiver<Input>,
+    output: Output,
     display: Display,
 ) {
     let requested = Instant::now();
@@ -302,15 +313,22 @@ fn work(
     });
     let began = Instant::now();
     shared.status(Status::new(Tone::Busy, "Opening audio…"));
-    let (sink, ready): (Box<dyn Sink>, _) = match audio::Device::open(shared.clone()) {
-        Ok(device) => {
-            let label = format!("{:.1} kHz", f64::from(device.rate()) / 1000.);
-            (Box::new(device), Status::new(Tone::Running, label))
-        }
-        Err(e) => (
+    let (sink, ready): (Box<dyn Sink>, _) = match output {
+        Output::Bridge(sink) => (Box::new(sink), Status::new(Tone::Running, BRIDGED)),
+        Output::Silent => (
             Box::new(Silent(SILENT_RATE)),
-            Status::new(Tone::Fault, format!("Silent · {e}")),
+            Status::new(Tone::Idle, "Waiting for the FM-1 Desktop AU"),
         ),
+        Output::Device => match audio::Device::open(shared.clone()) {
+            Ok(device) => {
+                let label = format!("{:.1} kHz", f64::from(device.rate()) / 1000.);
+                (Box::new(device), Status::new(Tone::Running, label))
+            }
+            Err(e) => (
+                Box::new(Silent(SILENT_RATE)),
+                Status::new(Tone::Fault, format!("Silent · {e}")),
+            ),
+        },
     };
     if shared.stopped() {
         return;

@@ -26,6 +26,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"
+mkdir -p "$app/Contents/PlugIns"
+rm -rf "$app/Contents/PlugIns/FM-1 Desktop.component"
+scripts/build-au.sh "$profile" "$app/Contents/PlugIns"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 printf '%s\n' "$PWD/$app"

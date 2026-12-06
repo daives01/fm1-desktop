@@ -4,7 +4,11 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99.1"
 
+[workspace]
+members = ["crates/bridge", "crates/au"]
+
 [dependencies]
+fm1-bridge = { path = "crates/bridge" }
 anyhow = "1"
 cpal = "0.15"
 midir = "0.10"

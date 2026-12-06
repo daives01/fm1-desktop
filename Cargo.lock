@@ -1259,6 +1259,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fm1-bridge"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "fm1-core"
 version = "0.5.1"
 source = "git+https://github.com/joakimeriksson/fm1-emu?rev=badaa012777a7d395c7af4a254abedffe622556c#badaa012777a7d395c7af4a254abedffe622556c"
@@ -1272,6 +1279,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cpal",
+ "fm1-bridge",
  "fm1-core",
  "fm1-soc",
  "midir",
@@ -1282,6 +1290,14 @@ dependencies = [
  "sha2",
  "wasmtime",
  "wat",
+]
+
+[[package]]
+name = "fm1-desktop-au"
+version = "0.1.0"
+dependencies = [
+ "fm1-bridge",
+ "libc",
 ]
 
 [[package]]

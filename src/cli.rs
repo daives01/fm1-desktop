@@ -3,7 +3,7 @@ use crate::{
     diag::{Diag, Target},
     firmware::{BLOCK, Firmware, Host, Input},
     hub, paths,
-    session::Session,
+    session::{Output, Session},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -22,6 +22,7 @@ pub fn dispatch(args: &[String]) -> Option<Result<()>> {
         "link-check" => Some(crate::link_tools::check(&args[1..])),
         "replay" => Some(replay(args[1..].iter().map(PathBuf::from).collect())),
         "audio-check" => Some(live(&args[1..])),
+        "bridge" => Some(serve(&args[1..])),
         "hub" => Some(hub_command(&args[1..])),
         "import" => Some(args[1..].iter().try_for_each(|path| {
             println!(
@@ -216,6 +217,7 @@ fn live(paths: &[String]) -> Result<()> {
         let mut s = Session::start(
             path.into(),
             None,
+            Output::Device,
             Box::new(|_| {}),
             Arc::new(|| {}),
             Diag::default(),
@@ -262,4 +264,40 @@ fn live(paths: &[String]) -> Result<()> {
 }
 pub fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.
+}
+
+fn serve(args: &[String]) -> Result<()> {
+    const USAGE: &str = "Usage: fm1-desktop bridge FIRMWARE [--for SECONDS]";
+    let (path, rest) = args.split_first().context(USAGE)?;
+    let seconds = match rest {
+        [] => None,
+        [flag, seconds] if flag == "--for" => Some(seconds.parse::<f64>().context(USAGE)?),
+        _ => anyhow::bail!(USAGE),
+    };
+    let diag = Diag::new(Target::Stderr, true)?;
+    let service = crate::bridge::Service::start(diag.clone(), || {})?;
+    let name = Path::new(path).file_stem().unwrap_or_default();
+    service.firmware(&name.to_string_lossy());
+    let until = seconds.map(|s| Instant::now() + Duration::from_secs_f64(s));
+    let mut running = None;
+    let mut session = None;
+    while until.is_none_or(|until| Instant::now() < until) {
+        if running != Some(service.attached()) {
+            running = Some(service.attached());
+            let output = service.sink().map_or(Output::Silent, Output::Bridge);
+            session = Some(Session::start(
+                path.into(),
+                session.take(),
+                output,
+                Box::new(|_| {}),
+                Arc::new(|| {}),
+                diag.clone(),
+            ));
+            service.route(session.as_ref().and_then(Session::controls));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    service.route(None);
+    drop(session);
+    Ok(())
 }

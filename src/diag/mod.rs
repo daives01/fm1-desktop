@@ -73,6 +73,11 @@ pub enum Event<'a> {
         protocol: Option<Protocol>,
         stats: &'a Stats,
     },
+    Bridge {
+        connected: bool,
+        rate: u32,
+        underruns: u64,
+    },
     Screen {
         path: &'a Path,
         hash: u64,
@@ -297,6 +302,7 @@ impl Event<'_> {
             Event::Panic => "panic",
             Event::Record { .. } => "record",
             Event::Link { .. } => "link",
+            Event::Bridge { .. } => "bridge",
             Event::Screen { .. } => "screen",
             Event::Hub { .. } => "hub",
             Event::Exit { .. } => "exit",
@@ -361,6 +367,15 @@ impl Event<'_> {
                     "receiver": receiver,
                 })
             }
+            Event::Bridge {
+                connected,
+                rate,
+                underruns,
+            } => json!({
+                "state": if *connected { "connected" } else { "disconnected" },
+                "rate": rate,
+                "underruns": underruns,
+            }),
             Event::Screen { path, hash } => json!({ "path": path, "hash": hex(*hash) }),
             Event::Hub {
                 id,

@@ -1,11 +1,11 @@
 use crate::{
-    catalog,
+    au_install, bridge, catalog,
     diag::Diag,
     firmware::{self, Input},
     hub,
     midi::{Echo, Midi},
     paths,
-    session::{Note, Session, Status, Tone},
+    session::{Note, Output, Session, Sink, Status, Tone},
 };
 use rune::{App, AppSpec, Cx, El, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, el, prefs::Prefs};
 use std::{collections::BTreeSet, path::PathBuf, sync::atomic::Ordering::Relaxed};
@@ -85,6 +85,8 @@ struct Panel {
 #[derive(Default)]
 struct Link {
     midi: Option<Midi>,
+    bridge: Option<bridge::Service>,
+    bridged: Option<u32>,
     status: crate::midi::Status,
     mirror: bool,
 }
@@ -267,6 +269,9 @@ impl State {
         if let Some(midi) = &self.link.midi {
             midi.route(None);
         }
+        if let Some(bridge) = &self.link.bridge {
+            bridge.route(None);
+        }
         self.panel.release();
         self.player.clear();
     }
@@ -296,14 +301,25 @@ impl State {
             }
             self.player.absorb();
         } else if let (Some(wake), Some(midi)) = (self.player.wake.clone(), &self.link.midi) {
+            let bridge = self.link.bridge.as_ref();
+            let sink = bridge.and_then(bridge::Service::sink);
+            self.link.bridged = sink.as_ref().map(|sink| sink.rate());
+            if let Some(bridge) = bridge {
+                bridge.firmware(&path.file_stem().unwrap_or_default().to_string_lossy());
+            }
+            let output = sink.map_or(Output::Device, Output::Bridge);
             let session = Session::start(
                 path,
                 self.player.retiring.take(),
+                output,
                 Box::new(midi.display_sink()),
                 wake,
                 self.dev.diag.clone(),
             );
             midi.route(session.controls());
+            if let Some(bridge) = &self.link.bridge {
+                bridge.route(session.controls());
+            }
             self.player.session = Some(session);
         }
     }
@@ -479,6 +495,13 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         released |= serial != s.dev.seen;
         s.dev.seen = serial;
         tx.wake_at(now + 0.5);
+    }
+    if let (Some(bridge), Some(i)) = (&s.link.bridge, s.library.selected)
+        && bridge.attached() != s.link.bridged
+        && s.player.session.is_some()
+    {
+        s.start(i);
+        released = true;
     }
     released |= s.settle_hub();
     let absorbed = s.player.absorb();
@@ -674,6 +697,11 @@ pub fn run() {
             let midi = Midi::start(s.dev.diag.clone());
             let wake = w.clone();
             midi.on_echo(move || wake());
+            if !scene_run() {
+                au_install::install_in_background(s.dev.diag.clone());
+                let wake = w.clone();
+                s.link.bridge = bridge::Service::start(s.dev.diag.clone(), move || wake()).ok();
+            }
             s.player.wake = Some(w);
             s.link.midi = Some(midi);
             if !scene_run() && hub::stale(paths::home()) {

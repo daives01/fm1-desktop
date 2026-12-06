@@ -25,6 +25,10 @@ pub trait Sink {
     fn queued(&self) -> Option<usize>;
     fn push(&mut self, frames: &[[f32; 2]]);
     fn failed(&mut self) -> bool;
+
+    fn ahead(&self) -> usize {
+        (self.rate() as usize / 50).min(2048)
+    }
 }
 
 pub struct Silent(pub u32);
@@ -69,6 +73,7 @@ pub struct Engine {
 impl Engine {
     pub fn new(fw: Firmware, sink: Box<dyn Sink>, shared: Arc<Shared>, now: Instant) -> Self {
         let rate = sink.rate();
+        let ahead = sink.ahead();
         shared.updates().stage_size = fw.stage_size();
         Self {
             fw,
@@ -81,7 +86,7 @@ impl Engine {
             display: Box::new(|_| {}),
             ready: Some((Status::new(Tone::Running, "Firmware loaded"), None)),
             tick: Duration::from_secs_f64(BLOCK as f64 / f64::from(rate)),
-            ahead: (rate as usize / 50).min(2048),
+            ahead,
             draw_at: now,
             save_at: now + SAVE_EVERY,
             linked: false,

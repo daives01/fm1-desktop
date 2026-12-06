@@ -28,6 +28,10 @@ open 'dist/FM-1 Desktop.app'
 
 The packaging script builds a local release and verifies its ad-hoc signature. `FM1_BUILD_PROFILE=debug` packages a debug build. CLI commands also work via the bundle's `Contents/MacOS/fm1-desktop` binary.
 
+### Use it in MainStage / Logic
+
+Experimental. Open FM-1 Desktop once: it installs `FM-1 Desktop.component` into `~/Library/Audio/Plug-Ins/Components` (and updates it when the app changes). In the host, insert **AU Instruments → FM-1 Desktop → FM-1 Desktop** on a software instrument channel and play. If the app is not running the plugin opens it in the background, and silence plays until its firmware is ready. Pick the firmware in the app; the app's own audio output stops while the plugin plays and returns when the plugin closes (its status reads "Playing through FM-1 Desktop AU"). MIDI from the host goes to the firmware; there is no audio input, parameter automation or SysEx. One instance at a time owns the connection and later ones stay silent. Latency is about 512 frames (11 ms at 48 kHz) plus the host's buffer; measured note-on to sound is about 6 ms at a 256-frame buffer. For development, `scripts/install-au.sh` builds and installs the component, `fm1-desktop bridge FIRMWARE` serves the plugin without a window or audio device, and `cargo run -p fm1-desktop-au --example host` is an offline host. Set `FM1_AU_NO_LAUNCH=1` to stop the plugin from opening the app.
+
 ### Firmware Hub
 
 The sidebar's Hub view lists the [Firmware Hub](https://thefirmwarehub.com) catalog merged with the Web Player's firmware index. Where a VIBE (WASM) build exists, Get and Update download it from `play.thefirmwarehub.com`; otherwise they download the native `.fwsc` package, verified against the catalog's size and SHA-256. Installs go to `Hub/` in the application data folder and keep their saves in `State/hub-<id>` when the source changes. Star rows to favorite them (kept in `Favorites.json`); library rows delete with the cross on hover. `fm1-desktop hub list | get ID | remove ID | update | refresh` does the same from a shell. The repository and app bundle contain no firmware binaries.

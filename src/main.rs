@@ -1,3 +1,5 @@
+mod au_install;
+mod bridge;
 mod catalog;
 mod cli;
 mod diag;

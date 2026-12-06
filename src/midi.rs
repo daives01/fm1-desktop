@@ -126,7 +126,7 @@ pub struct Controls {
 }
 
 impl Controls {
-    fn deliver(&self, event: firmware::Input) {
+    pub fn deliver(&self, event: firmware::Input) {
         if self.events.try_send(event).is_err() {
             self.panic.store(true, Ordering::Relaxed);
         }

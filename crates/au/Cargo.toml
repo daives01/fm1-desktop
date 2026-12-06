@@ -1,0 +1,18 @@
+[package]
+name = "fm1-desktop-au"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "fm1_desktop_au"
+crate-type = ["cdylib"]
+
+[dependencies]
+fm1-bridge = { path = "../bridge" }
+libc = "0.2"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
