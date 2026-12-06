@@ -1,6 +1,6 @@
 use crate::{
     catalog,
-    firmware::{BLOCK, Firmware, Input},
+    firmware::{BLOCK, Firmware, Host, Input},
     paths,
     session::Session,
 };
@@ -35,7 +35,8 @@ pub fn dispatch(args: &[String]) -> Option<Result<()>> {
 fn probe(args: &[String]) -> Result<()> {
     ensure!(args.len() == 1, "Usage: fm1-desktop probe FILE.wasm");
     let bytes = catalog::bytes(Path::new(&args[0]))?;
-    let mut fw = Firmware::boot(&bytes, Path::new(""), 48000)?;
+    let host = Host::detached().with_log(Box::new(|line| eprintln!("log: {line}")));
+    let mut fw = Firmware::boot(&bytes, host, 48000)?;
     let picture = fw.picture()?;
     let mut audio = [[0.; 2]; BLOCK];
     fw.audio(&mut audio)?;
@@ -110,7 +111,7 @@ fn replay(paths: Vec<PathBuf>) -> Result<()> {
     for path in &paths {
         let start = Instant::now();
         let bytes = catalog::bytes(path)?;
-        let mut fw = Firmware::boot(&bytes, Path::new(""), 48000)?;
+        let mut fw = Firmware::boot(&bytes, Host::detached(), 48000)?;
         let before = fw.picture()?.screen;
         let boot = start.elapsed();
         play(&mut fw)?;

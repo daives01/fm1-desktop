@@ -1,7 +1,8 @@
 use crate::{
     catalog,
-    firmware::{self, BLOCK, Firmware, Input},
+    firmware::{self, BLOCK, Files, Firmware, Host, Input},
     link::{self, Frame},
+    media::Media,
     midi::Controls,
     paths, session_log,
 };
@@ -296,7 +297,9 @@ impl Worker {
         } = output;
         let boot = Instant::now();
         let bytes = catalog::bytes(&path)?;
-        let mut fw = Firmware::boot(&bytes, &catalog::state(paths::home(), &bytes), rate)?;
+        let files = Files::open(&catalog::state(paths::home(), &bytes))?;
+        let host = Host::new(files, Media::index(paths::media()));
+        let mut fw = Firmware::boot(&bytes, host, rate)?;
         session_log::write(format_args!(
             "Firmware booted in {:.0} ms",
             boot.elapsed().as_secs_f64() * 1000.

@@ -1,6 +1,6 @@
 use crate::{
     catalog,
-    firmware::{self, Firmware, Input},
+    firmware::{self, Firmware, Host, Input},
     midi::Midi,
     paths,
     session::{Session, Status, Tone},
@@ -193,7 +193,7 @@ impl State {
         self.status = Status::new(Tone::Busy, "Starting firmware…");
         if self.headless {
             match catalog::bytes(&path)
-                .and_then(|bytes| Firmware::boot(&bytes, &PathBuf::new(), 48000))
+                .and_then(|bytes| Firmware::boot(&bytes, Host::detached(), 48000))
             {
                 Ok(fw) => {
                     self.fixture = Some(fw);

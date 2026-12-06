@@ -14,7 +14,7 @@ serde_json = "1"
 wasmtime = { version = "38", default-features = false, features = ["cranelift", "runtime", "std", "threads", "parallel-compilation"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2", default-features = false, features = ["accessibility", "embedded-fonts", "native-file-dialog", "metal-backend", "tooling"] }
 
-[dev-dependencies]
+[build-dependencies]
 wat = "1"
 
 [profile.dev]

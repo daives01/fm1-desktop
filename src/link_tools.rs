@@ -1,7 +1,7 @@
 use crate::{
     catalog,
     cli::{ms, play},
-    firmware::{BLOCK, Firmware},
+    firmware::{BLOCK, Firmware, Host},
     link::{
         Frame, PIXELS, SIDE, codec, legacy,
         sim::Device,
@@ -21,7 +21,7 @@ use std::{
 
 fn firmware_frames(path: &Path, count: usize) -> Result<Vec<Frame>> {
     let bytes = catalog::bytes(path)?;
-    let mut fw = Firmware::boot(&bytes, Path::new(""), 48_000)?;
+    let mut fw = Firmware::boot(&bytes, Host::detached(), 48_000)?;
     play(&mut fw)?;
     let mut audio = [[0.; 2]; BLOCK];
     let mut frames: Vec<Frame> = Vec::new();
