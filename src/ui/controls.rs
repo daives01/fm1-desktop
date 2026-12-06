@@ -139,7 +139,7 @@ impl Control {
 
 impl State {
     pub fn key_note(&self, k: i32) -> i32 {
-        KEY0 + 12 * self.octave + k
+        KEY0 + 12 * self.panel.octave + k
     }
     pub fn key_lit(&self, k: i32) -> bool {
         self.lit(Control::Note(self.key_note(k)))
@@ -158,24 +158,24 @@ impl State {
                 None
             }
             Button::Glo => {
-                self.glo_down = Some(now);
+                self.panel.glo_down = Some(now);
                 None
             }
             Button::OctDown | Button::OctUp => {
                 let up = b == Button::OctUp;
-                if self.shift {
+                if self.panel.shift {
                     let id = if up { 20 } else { 18 };
                     self.hold(Control::Button(id), true);
                     Some(id)
                 } else {
-                    self.octave = (self.octave + if up { 1 } else { -1 }).clamp(-2, 2);
+                    self.panel.octave = (self.panel.octave + if up { 1 } else { -1 }).clamp(-2, 2);
                     None
                 }
             }
             _ => {
-                let id = match (self.f_layer, b.f_key()) {
+                let id = match (self.panel.f_layer, b.f_key()) {
                     (true, Some(f)) => f,
-                    _ if b == Button::Play && self.shift => 22,
+                    _ if b == Button::Play && self.panel.shift => 22,
                     _ => b.vibe()?,
                 };
                 self.hold(Control::Button(id), true);
@@ -188,12 +188,12 @@ impl State {
             self.hold(Control::Button(id), false);
         }
         if b == Button::Glo
-            && let Some(at) = self.glo_down.take()
+            && let Some(at) = self.panel.glo_down.take()
         {
-            if self.f_layer {
-                self.f_layer = false;
+            if self.panel.f_layer {
+                self.panel.f_layer = false;
             } else if now - at >= GLO_HOLD {
-                self.f_layer = true;
+                self.panel.f_layer = true;
             } else {
                 self.pulse(Control::Button(19), tx);
             }
@@ -201,20 +201,20 @@ impl State {
     }
     pub fn button_lit(&self, b: Button) -> bool {
         match b {
-            Button::Save => self.shift,
-            Button::Glo => self.f_layer,
-            Button::OctDown => self.octave < 0,
-            Button::OctUp => self.octave > 0,
+            Button::Save => self.panel.shift,
+            Button::Glo => self.panel.f_layer,
+            Button::OctDown => self.panel.octave < 0,
+            Button::OctUp => self.panel.octave > 0,
             _ => [b.vibe(), b.f_key(), (b == Button::Play).then_some(22)]
                 .into_iter()
                 .flatten()
-                .any(|id| self.held.contains(&Control::Button(id))),
+                .any(|id| self.panel.held.contains(&Control::Button(id))),
         }
     }
     pub fn set_master(&mut self, value: i32) {
         let value = value.clamp(0, 127) as u8;
-        if value != self.master {
-            self.master = value;
+        if value != self.panel.master {
+            self.panel.master = value;
             self.event(Input::midi(&[0xb0, 7, value]));
         }
     }

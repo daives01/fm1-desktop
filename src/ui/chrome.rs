@@ -17,11 +17,15 @@ fn dots() -> El {
 
 pub fn menu_button(s: &State) -> El {
     icon_button("menu", "Finish and options", dots())
-        .checked(s.menu_open)
-        .fill(if s.menu_open { white(0.1) } else { white(0.) })
+        .checked(s.overlay.menu)
+        .fill(if s.overlay.menu {
+            white(0.1)
+        } else {
+            white(0.)
+        })
         .on_press(|s: &mut State| {
-            s.menu_open = !s.menu_open;
-            s.finish_menu = false;
+            s.overlay.menu = !s.overlay.menu;
+            s.overlay.finishes = false;
         })
 }
 
@@ -88,7 +92,7 @@ fn chevron(glyph: &'static str) -> El {
 
 fn finishes(s: &State) -> El {
     let back = item("finish-back".into(), "menuitem", "Back", false)
-        .on_press(|s: &mut State| s.finish_menu = false)
+        .on_press(|s: &mut State| s.overlay.finishes = false)
         .child(chevron("‹").w(SWATCH))
         .child(text("Finish").font(strong()).color(c(LOUD)).grow(1.));
     let mut list = col()
@@ -97,11 +101,11 @@ fn finishes(s: &State) -> El {
         .child(back)
         .child(el().w_full().h(1.).my(4.).fill(white(0.06)));
     for (i, f) in FINISHES.iter().enumerate() {
-        let on = s.finish == i;
+        let on = s.look.finish == i;
         list = list.child(
             item(format!("finish-{i}"), "menuitemradio", f.name, on)
                 .on_press(move |s: &mut State| {
-                    s.finish = i;
+                    s.look.finish = i;
                     s.save_look();
                 })
                 .child(swatch(i, SWATCH))
@@ -113,24 +117,24 @@ fn finishes(s: &State) -> El {
 }
 
 fn options(s: &State) -> El {
-    let current = &FINISHES[s.finish];
+    let current = &FINISHES[s.look.finish];
     let finish = item(
         "finish".into(),
         "menuitem",
         &format!("Finish: {}", current.name),
         false,
     )
-    .on_press(|s: &mut State| s.finish_menu = true)
+    .on_press(|s: &mut State| s.overlay.finishes = true)
     .child(label("Finish").grow(1.))
-    .child(swatch(s.finish, SWATCH))
+    .child(swatch(s.look.finish, SWATCH))
     .child(text(current.name).font(body()).color(c(QUIET)))
     .child(chevron("›"));
-    let link = s.mirror.then(|| link_state(&s.link));
+    let link = s.link.mirror.then(|| link_state(&s.link.status));
     let mirror = item(
         "mirror".into(),
         "switch",
         "Mirror to an FM-1 running Link",
-        s.mirror,
+        s.link.mirror,
     )
     .help("Show the screen on an FM-1 connected over USB and running Link")
     .on_press(|s: &mut State| s.toggle_mirror())
@@ -147,14 +151,19 @@ fn options(s: &State) -> El {
                     .color(c(QUIET))
             })),
     )
-    .child(switch(s.mirror));
-    let calm = item("reduce-motion".into(), "switch", "Reduce motion", s.calm)
-        .on_press(|s: &mut State| {
-            s.calm = !s.calm;
-            s.save_look();
-        })
-        .child(label("Reduce motion").grow(1.))
-        .child(switch(s.calm));
+    .child(switch(s.link.mirror));
+    let calm = item(
+        "reduce-motion".into(),
+        "switch",
+        "Reduce motion",
+        s.look.calm,
+    )
+    .on_press(|s: &mut State| {
+        s.look.calm = !s.look.calm;
+        s.save_look();
+    })
+    .child(label("Reduce motion").grow(1.))
+    .child(switch(s.look.calm));
     col()
         .w_full()
         .gap(1.)
@@ -200,7 +209,7 @@ pub fn menu(s: &State, at: [f32; 2], window: (f32, f32)) -> El {
             ..Shadow::default()
         })
         .on_press(|_: &mut State| ())
-        .child(if s.finish_menu {
+        .child(if s.overlay.finishes {
             finishes(s)
         } else {
             options(s)
@@ -208,15 +217,15 @@ pub fn menu(s: &State, at: [f32; 2], window: (f32, f32)) -> El {
     el().key("menu-scrim")
         .absolute(0., 0.)
         .size(window.0, window.1)
-        .on_press(|s: &mut State| s.menu_open = false)
+        .on_press(|s: &mut State| s.overlay.menu = false)
         .on_key(|s: &mut State, k, _| {
             if !matches!(k.key, Key::Escape) {
                 return false;
             }
-            if s.finish_menu {
-                s.finish_menu = false;
+            if s.overlay.finishes {
+                s.overlay.finishes = false;
             } else {
-                s.menu_open = false;
+                s.overlay.menu = false;
             }
             true
         })
@@ -226,9 +235,9 @@ pub fn menu(s: &State, at: [f32; 2], window: (f32, f32)) -> El {
 pub fn status(s: &State) -> El {
     el().key("status")
         .role("status")
-        .label(s.status.text.clone())
+        .label(s.player.status.text.clone())
         .absolute(0., 0.)
         .size(1., 1.)
         .opacity(0.)
-        .child(text(&s.status.text).font(TextStyle::new(1., 400.)))
+        .child(text(&s.player.status.text).font(TextStyle::new(1., 400.)))
 }

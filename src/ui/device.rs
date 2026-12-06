@@ -112,15 +112,19 @@ pub fn print(s: &State, f: &Finish, desk: &Desk, window: (f32, f32)) -> El {
             panel * firmware::HEIGHT as f32 / firmware::WIDTH as f32,
         )
         .center();
-    let frame = if s.has_frame {
-        let frame = frame.pixels(&s.pixels);
+    let frame = if s.player.has_frame {
+        let frame = frame.pixels(&s.player.pixels);
         if in_trouble(s) {
             frame.child(
                 el().absolute(0., panel * 0.56)
                     .w(panel)
                     .padding(panel * 0.03)
                     .fill(black(0.8))
-                    .child(screen_text(&s.status.text, panel, c(parts::SCREEN_FAULT))),
+                    .child(screen_text(
+                        &s.player.status.text,
+                        panel,
+                        c(parts::SCREEN_FAULT),
+                    )),
             )
         } else {
             frame
@@ -204,17 +208,17 @@ pub fn controls(s: &State, desk: &Desk) -> Vec<El> {
             .radius(4.)
             .focus_ring(2., 2., c(LOUD))
             .cursor(Cursor::ZoomIn)
-            .on_press(|s: &mut State| s.screen_open = true),
+            .on_press(|s: &mut State| s.overlay.screen = true),
     ));
     out.extend(cartridge(s, desk));
     out
 }
 
 fn cartridge(s: &State, desk: &Desk) -> Vec<El> {
-    let Some(i) = s.selected.filter(|&i| i < s.paths.len()) else {
+    let Some(i) = s.library.selected.filter(|&i| i < s.library.entries.len()) else {
         return Vec::new();
     };
-    let name = s.paths[i].name.clone();
+    let name = s.library.entries[i].name.clone();
     let out_len = scene::CART_L - scene::CART_IN;
     let r = desk.face(
         scene::slot_x(),
@@ -236,9 +240,11 @@ fn cartridge(s: &State, desk: &Desk) -> Vec<El> {
         .on_press(|s: &mut State| s.eject())
         .drag_payload(Grab::Seated(i))
         .drag_preview_opacity(0.)
-        .on_payload_drag_start(move |s: &mut State, _, _| s.grab = Some(Grab::Seated(i)))
+        .on_payload_drag_start(move |s: &mut State, _, _| s.library.grab = Some(Grab::Seated(i)))
         .on_payload_drag_end(|s: &mut State, outcome, _| {
-            if outcome != PayloadDragOutcome::Dropped && matches!(s.grab, Some(Grab::Seated(_))) {
+            if outcome != PayloadDragOutcome::Dropped
+                && matches!(s.library.grab, Some(Grab::Seated(_)))
+            {
                 s.eject();
             }
             s.end_grab();
@@ -248,9 +254,12 @@ fn cartridge(s: &State, desk: &Desk) -> Vec<El> {
 
 pub fn labels(s: &State) -> El {
     let mut layer = el().key("labels").mark(LABELS).absolute(0., 0.);
-    let grab = s.grab.map(|g| g.index());
-    for (j, index) in [s.selected, grab, s.last_out].into_iter().enumerate() {
-        let Some(entry) = index.and_then(|i| s.paths.get(i)) else {
+    let grab = s.library.grab.map(|g| g.index());
+    for (j, index) in [s.library.selected, grab, s.library.last_out]
+        .into_iter()
+        .enumerate()
+    {
+        let Some(entry) = index.and_then(|i| s.library.entries.get(i)) else {
             continue;
         };
         let r = gfx::label_rect(j);

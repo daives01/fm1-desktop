@@ -24,7 +24,7 @@ fn parameters(s: &State) -> El {
     let ink = c(LOUD);
     let dim = c(QUIET);
     let mut list = col().gap(2.).padding(16.).w_full();
-    for p in &s.parameters {
+    for p in &s.player.parameters {
         let (i, value, min, max) = (p.index, p.value, p.min, p.max);
         let step = if min.fract() == 0. && max.fract() == 0. && max - min > 4. {
             1.
@@ -101,13 +101,13 @@ fn surface(s: &State, w: f32, h: f32) -> El {
         .radius(6.)
         .clip_rounded(6.)
         .center();
-    if !s.has_frame {
+    if !s.player.has_frame {
         let (copy, ink) = parts::screen_message(s);
         return surface.child(text(copy).font(body()).color(ink));
     }
-    match s.mode {
+    match s.player.mode {
         Mode::Display => surface
-            .pixels(&s.pixels)
+            .pixels(&s.player.pixels)
             .image_filter(ImageFilter::Nearest)
             .on_drag(|s: &mut State, d, _| {
                 let x = (d.x / d.w * W).clamp(0., W - 1.) as i32;
@@ -119,11 +119,11 @@ fn surface(s: &State, w: f32, h: f32) -> El {
                 });
             }),
         Mode::Stage => {
-            let (sw, sh) = s.stage_size.unwrap_or((480, 320));
+            let (sw, sh) = s.player.stage_size.unwrap_or((480, 320));
             let scale = (w / sw as f32).min(h / sh as f32);
             surface.child(
                 el().size(sw as f32 * scale, sh as f32 * scale)
-                    .pixels(&s.stage_pixels)
+                    .pixels(&s.player.stage_pixels)
                     .on_drag(move |s: &mut State, d, _| {
                         let x = (d.x / scale).clamp(0., (sw - 1) as f32) as i32;
                         let y = (d.y / scale).clamp(0., (sh - 1) as f32) as i32;
@@ -163,21 +163,22 @@ fn modes(s: &State) -> El {
     let mut tabs = row().gap(4.).items_center();
     let options = [
         ("panel", "Display", Mode::Display, true),
-        ("stage", "Stage", Mode::Stage, s.stage_size.is_some()),
+        ("stage", "Stage", Mode::Stage, s.player.stage_size.is_some()),
         (
             "parameters",
             "Parameters",
             Mode::Parameters,
-            !s.parameters.is_empty(),
+            !s.player.parameters.is_empty(),
         ),
     ];
-    if !s.has_frame || options.iter().filter(|o| o.3).count() < 2 {
+    if !s.player.has_frame || options.iter().filter(|o| o.3).count() < 2 {
         return tabs;
     }
     for (key, name, mode, offered) in options {
         if offered {
-            tabs = tabs
-                .child(tab(key, name, s.mode == mode).on_press(move |s: &mut State| s.mode(mode)));
+            tabs = tabs.child(
+                tab(key, name, s.player.mode == mode).on_press(move |s: &mut State| s.mode(mode)),
+            );
         }
     }
     tabs
@@ -200,11 +201,12 @@ pub fn screen(s: &State, window: (f32, f32)) -> El {
         .hover_fill(white(0.16))
         .press_fill(white(0.22))
         .focus_ring(2., 2., c(LOUD))
-        .on_press(|s: &mut State| s.screen_open = false)
+        .on_press(|s: &mut State| s.overlay.screen = false)
         .child(text("Done").font(strong()).color(c(LOUD)));
     let name = s
+        .library
         .selected
-        .and_then(|i| s.paths.get(i))
+        .and_then(|i| s.library.entries.get(i))
         .map_or("", |e| e.name.as_str());
     el().key("screen-view")
         .role("dialog")
@@ -214,10 +216,10 @@ pub fn screen(s: &State, window: (f32, f32)) -> El {
         .fill(black(0.78))
         .backdrop_blur(18.)
         .center()
-        .on_press(|s: &mut State| s.screen_open = false)
+        .on_press(|s: &mut State| s.overlay.screen = false)
         .on_key(|s: &mut State, k, _| {
             if matches!(k.key, Key::Escape) {
-                s.screen_open = false;
+                s.overlay.screen = false;
                 true
             } else {
                 false

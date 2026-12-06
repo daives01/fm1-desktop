@@ -37,7 +37,7 @@ pub fn import(tx: &mut rune::Tx) {
         |s: &mut State, result, _| match result {
             Ok(Some(files)) => s.import(files),
             Ok(None) => (),
-            Err(e) => s.status = Status::new(Tone::Fault, e.to_string()),
+            Err(e) => s.player.status = Status::new(Tone::Fault, e.to_string()),
         },
     );
 }
@@ -88,9 +88,9 @@ pub fn toggle(open: bool) -> El {
 }
 
 fn row_for(s: &State, i: usize) -> El {
-    let entry = &s.paths[i];
-    let inserted = s.selected == Some(i);
-    let lifted = s.grab.is_some_and(|g| g.index() == i);
+    let entry = &s.library.entries[i];
+    let inserted = s.library.selected == Some(i);
+    let lifted = s.library.grab.is_some_and(|g| g.index() == i);
     let mut line = row()
         .key(format!("firmware-{i}"))
         .role("button")
@@ -114,7 +114,7 @@ fn row_for(s: &State, i: usize) -> El {
         .on_press(move |s: &mut State| s.start(i))
         .drag_payload(Grab::Library(i))
         .drag_preview_opacity(0.)
-        .on_payload_drag_start(move |s: &mut State, _, _| s.grab = Some(Grab::Library(i)))
+        .on_payload_drag_start(move |s: &mut State, _, _| s.library.grab = Some(Grab::Library(i)))
         .on_payload_drag_end(|s: &mut State, _, _| s.end_grab())
         .child(el().size(8., 8.).radius(2.).fill(c(stripe(&entry.name))))
         .child(
@@ -136,20 +136,20 @@ fn row_for(s: &State, i: usize) -> El {
 }
 
 pub fn library(s: &State, height: f32) -> El {
-    let query = s.query.text.trim().to_lowercase();
+    let query = s.library.query.text.trim().to_lowercase();
     let mut list = col().w_full().gap(1.).px(GUTTER).py(4.);
     let mut matches = 0;
-    for (i, entry) in s.paths.iter().enumerate() {
+    for (i, entry) in s.library.entries.iter().enumerate() {
         if entry.search.contains(&query) {
             matches += 1;
             list = list.child(row_for(s, i));
         }
     }
     if matches == 0 {
-        let hint = if s.paths.is_empty() {
+        let hint = if s.library.entries.is_empty() {
             "No firmware yet. Import a .wasm file, or drop one anywhere.".to_string()
         } else {
-            format!("Nothing matches “{}”.", s.query.text.trim())
+            format!("Nothing matches “{}”.", s.library.query.text.trim())
         };
         list = list.child(
             text(hint)
@@ -160,12 +160,15 @@ pub fn library(s: &State, height: f32) -> El {
                 .py(8.),
         );
     }
-    let search = text_input(&s.query, body().lh(CONTROL_H - 2.))
+    let search = text_input(&s.library.query, body().lh(CONTROL_H - 2.))
         .key("firmware-search")
         .label("Search firmware")
         .single_line()
         .color(c(LOUD))
-        .placeholder(format!("Search {} cartridges", s.paths.len()), c(QUIET))
+        .placeholder(
+            format!("Search {} cartridges", s.library.entries.len()),
+            c(QUIET),
+        )
         .w_full()
         .h(CONTROL_H)
         .px(10.)
@@ -175,14 +178,14 @@ pub fn library(s: &State, height: f32) -> El {
         .border(1., white(0.06))
         .focus_ring(2., 0., c(LOUD))
         .on_key(|s: &mut State, k, _| {
-            if matches!(k.key, Key::Escape) && !s.query.text.is_empty() {
-                s.query = Default::default();
+            if matches!(k.key, Key::Escape) && !s.library.query.text.is_empty() {
+                s.library.query = Default::default();
                 true
             } else {
                 false
             }
         })
-        .on_edit(|s: &mut State| &mut s.query);
+        .on_edit(|s: &mut State| &mut s.library.query);
     let import = el()
         .key("import")
         .role("button")

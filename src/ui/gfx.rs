@@ -821,8 +821,8 @@ impl DeskGfx {
         desk: &scene::Desk,
         dt: f32,
     ) -> Vec<Part> {
-        let f = &FINISHES[s.finish];
-        let calm = s.calm;
+        let f = &FINISHES[s.look.finish];
+        let calm = s.look.calm;
         let mut moving = false;
         let mut step = |follow: &mut Follow, to: f32, omega: f32, eps: f32| {
             if calm {
@@ -874,8 +874,8 @@ impl DeskGfx {
         parts.push(lamp);
         for (k, &(x, y, _, _, id)) in scene::KNOBS.iter().enumerate() {
             let angle = match id {
-                Some(id) => s.angles[id],
-                None => (f32::from(s.master) / 127. - 0.5) * 300f32.to_radians(),
+                Some(id) => s.panel.angles[id],
+                None => (f32::from(s.panel.master) / 127. - 0.5) * 300f32.to_radians(),
             };
             step(&mut self.knobs[k], angle, 30., 0.002);
             let mut knob = Part::new(7, [mm(x), mm(y), 0.], 3., c("#1c1c1e"), 0.55);
@@ -938,9 +938,9 @@ impl DeskGfx {
         dt: f32,
         parts: &mut Vec<Part>,
     ) -> bool {
-        let valid = |i: usize| i < s.paths.len();
-        let held = s.grab.map(|g| g.index()).filter(|&i| valid(i));
-        let seated = s.selected.filter(|&i| valid(i) && Some(i) != held);
+        let valid = |i: usize| i < s.library.entries.len();
+        let held = s.library.grab.map(|g| g.index()).filter(|&i| valid(i));
+        let seated = s.library.selected.filter(|&i| valid(i) && Some(i) != held);
         let home = scene::seated();
         for cart in &mut self.carts {
             cart.role = if Some(cart.index) == held {
@@ -972,14 +972,14 @@ impl DeskGfx {
                 [home[0], home[1] - 70., home[2] + 14.],
             ));
         }
-        let calm = s.calm;
+        let calm = s.look.calm;
         let mut moving = false;
         for cart in &mut self.carts {
             let (to, omega) = match cart.role {
                 Role::Seated => (home, 16.),
                 Role::Held => {
                     let p = pointer.map_or([home[0], home[1] - 40.], |p| desk.unproject(p, LIFT));
-                    if s.over_slot {
+                    if s.library.over_slot {
                         ([home[0], home[1] - scene::CART_IN - 2., home[2] + 3.], 26.)
                     } else {
                         (
@@ -1016,11 +1016,11 @@ impl DeskGfx {
             } else {
                 (tilt(cart.pos[1].v), -tilt(cart.pos[0].v))
             };
-            let slot = if Some(cart.index) == s.selected && cart.role != Role::Held {
+            let slot = if Some(cart.index) == s.library.selected && cart.role != Role::Held {
                 0.
             } else if Some(cart.index) == held {
                 1.
-            } else if Some(cart.index) == s.last_out {
+            } else if Some(cart.index) == s.library.last_out {
                 2.
             } else {
                 -1.
@@ -1046,7 +1046,7 @@ fn button(
     let held = [b.vibe(), b.f_key(), (b == Button::Play).then_some(22)]
         .into_iter()
         .flatten()
-        .any(|id| s.held.contains(&Control::Button(id)));
+        .any(|id| s.panel.held.contains(&Control::Button(id)));
     let latched = s.button_lit(b) && !held;
     let target = if held {
         scene::TRAVEL

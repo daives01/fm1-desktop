@@ -123,9 +123,9 @@ pub fn encoder(id: usize, label: &str, d: f32) -> El {
         })
         .on_wheel(move |s: &mut State, w, _| {
             let travel = if w.precise { w.dy / 12. } else { w.dy.signum() };
-            s.wheel[id] += travel;
-            let steps = s.wheel[id].trunc();
-            s.wheel[id] -= steps;
+            s.panel.wheel[id] += travel;
+            let steps = s.panel.wheel[id].trunc();
+            s.panel.wheel[id] -= steps;
             s.turn(id, steps as i32);
             true
         })
@@ -149,9 +149,9 @@ pub fn encoder(id: usize, label: &str, d: f32) -> El {
 pub fn master(d: f32, s: &State) -> El {
     target("master", "slider", d, d, d / 2.)
         .label("MASTER volume")
-        .a11y_value(format!("{}", s.master))
+        .a11y_value(format!("{}", s.panel.master))
         .on_drag(|s: &mut State, g, _| match g.phase {
-            Phase::Down => g.data = f32::from(s.master),
+            Phase::Down => g.data = f32::from(s.panel.master),
             Phase::Move => s.set_master((g.data - g.dy * 0.8).round() as i32),
             Phase::Up => (),
         })
@@ -161,16 +161,16 @@ pub fn master(d: f32, s: &State) -> El {
             } else {
                 w.dy.signum() * 4.
             };
-            s.set_master(i32::from(s.master) + step.round() as i32);
+            s.set_master(i32::from(s.panel.master) + step.round() as i32);
             true
         })
         .on_key(|s: &mut State, key, _| match key.key {
             Key::Up | Key::Right => {
-                s.set_master(i32::from(s.master) + 4);
+                s.set_master(i32::from(s.panel.master) + 4);
                 true
             }
             Key::Down | Key::Left => {
-                s.set_master(i32::from(s.master) - 4);
+                s.set_master(i32::from(s.panel.master) - 4);
                 true
             }
             _ => false,
@@ -211,19 +211,19 @@ pub fn note_name(note: i32) -> String {
 }
 
 pub fn screen_message(s: &State) -> (String, Color) {
-    match (s.selected, s.status.tone) {
-        (_, Tone::Fault) => (s.status.text.clone(), c(SCREEN_FAULT)),
+    match (s.library.selected, s.player.status.tone) {
+        (_, Tone::Fault) => (s.player.status.text.clone(), c(SCREEN_FAULT)),
         (None, _) => ("Insert a cartridge".into(), c(SCREEN_HINT)),
-        (Some(_), _) => (s.status.text.clone(), c(SCREEN_TEXT)),
+        (Some(_), _) => (s.player.status.text.clone(), c(SCREEN_TEXT)),
     }
 }
 
 pub fn in_trouble(s: &State) -> bool {
-    s.status.tone == Tone::Fault
+    s.player.status.tone == Tone::Fault
 }
 
 pub fn lamp_color(s: &State) -> Option<Color> {
-    match s.status.tone {
+    match s.player.status.tone {
         Tone::Idle => None,
         Tone::Busy => Some(c(BUSY)),
         Tone::Running => Some(c(RUNNING)),

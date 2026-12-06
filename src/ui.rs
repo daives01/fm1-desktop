@@ -19,42 +19,120 @@ mod scene;
 mod screen;
 
 pub(crate) struct State {
-    paths: Vec<catalog::Entry>,
+    library: Library,
+    player: Player,
+    panel: Panel,
+    link: Link,
+    look: Look,
+    overlay: Overlay,
+}
+
+#[derive(Default)]
+struct Library {
+    entries: Vec<catalog::Entry>,
     query: TextEdit,
     selected: Option<usize>,
+    last_out: Option<usize>,
+    grab: Option<Grab>,
+    over_slot: bool,
+}
+
+struct Player {
+    session: Option<Session>,
+    retiring: Option<Session>,
+    wake: Option<Waker>,
+    headless: bool,
+    status: Status,
+    mode: Mode,
     pixels: Pixels,
+    has_frame: bool,
     stage_pixels: Pixels,
     stage_size: Option<(u32, u32)>,
     parameters: Vec<firmware::Parameter>,
-    mode: Mode,
-    has_frame: bool,
-    status: Status,
-    wake: Option<Waker>,
-    session: Option<Session>,
-    retiring: Option<Session>,
-    midi: Option<Midi>,
-    link: crate::midi::Status,
-    mirror: bool,
-    shift: bool,
-    notes: Vec<(f64, controls::Control)>,
     cuts: u64,
-    headless: bool,
-    angles: [f32; 7],
-    wheel: [f32; 7],
-    held: Vec<controls::Control>,
-    finish: usize,
-    calm: bool,
-    octave: i32,
-    master: u8,
+}
+
+struct Panel {
+    shift: bool,
     f_layer: bool,
     glo_down: Option<f64>,
-    grab: Option<Grab>,
-    over_slot: bool,
-    last_out: Option<usize>,
-    library: bool,
-    screen_open: bool,
-    menu_open: bool,
-    finish_menu: bool,
+    notes: Vec<(f64, controls::Control)>,
+    held: Vec<controls::Control>,
+    octave: i32,
+    master: u8,
+    angles: [f32; 7],
+    wheel: [f32; 7],
+}
+
+#[derive(Default)]
+struct Link {
+    midi: Option<Midi>,
+    status: crate::midi::Status,
+    mirror: bool,
+}
+
+struct Look {
+    finish: usize,
+    calm: bool,
+    sidebar: bool,
+}
+
+#[derive(Default)]
+struct Overlay {
+    screen: bool,
+    menu: bool,
+    finishes: bool,
+}
+
+impl Player {
+    fn clear(&mut self) {
+        self.has_frame = false;
+        self.stage_size = None;
+        self.stage_pixels = Pixels::new();
+        self.parameters.clear();
+        self.mode = Mode::Display;
+        self.cuts = 0;
+        self.status = Status::new(Tone::Idle, "Stopped");
+    }
+
+    fn absorb(&mut self) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        let updates = session.take();
+        let cuts = session.meters().underruns.load(Relaxed);
+        let mut changed = cuts != self.cuts || self.stage_size != updates.stage_size;
+        self.cuts = cuts;
+        self.stage_size = updates.stage_size;
+        if let (Some((w, h)), Some(rgba)) = (updates.stage_size, updates.stage) {
+            self.stage_pixels.set(w, h, rgba);
+        }
+        if let Some(params) = updates.parameters {
+            self.parameters = params;
+            changed = true;
+        }
+        if let Some(status) = updates.status {
+            self.status = status;
+            changed = true;
+        }
+        if let Some(rgba) = updates.rgba {
+            changed |= !self.has_frame;
+            self.pixels
+                .set(firmware::WIDTH as u32, firmware::HEIGHT as u32, rgba);
+            self.has_frame = true;
+        }
+        changed
+    }
+}
+
+impl Panel {
+    fn release(&mut self) {
+        self.notes.clear();
+        self.held.clear();
+        self.shift = false;
+        self.f_layer = false;
+        self.glo_down = None;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,53 +164,53 @@ impl State {
     fn new() -> Self {
         let prefs = Prefs::at(paths::interface());
         Self {
-            paths: catalog::list(paths::home()),
-            query: TextEdit::default(),
-            selected: None,
-            pixels: Pixels::new(),
-            stage_pixels: Pixels::new(),
-            stage_size: None,
-            parameters: Vec::new(),
-            mode: Mode::Display,
-            has_frame: false,
-            status: Status::new(Tone::Idle, "Ready"),
-            wake: None,
-            session: None,
-            retiring: None,
-            midi: None,
-            link: crate::midi::Status::default(),
-            mirror: false,
-            shift: false,
-            notes: Vec::new(),
-            cuts: 0,
-            headless: false,
-            angles: [0.; 7],
-            wheel: [0.; 7],
-            held: Vec::new(),
-            finish: prefs
-                .get::<String>(PREF_FINISH)
-                .map_or(0, |n| finish::by_name(&n)),
-            calm: prefs.get::<bool>(PREF_CALM).unwrap_or(false),
-            octave: 0,
-            master: 100,
-            f_layer: false,
-            glo_down: None,
-            grab: None,
-            over_slot: false,
-            last_out: None,
-            library: prefs.get::<bool>(PREF_LIBRARY).unwrap_or(true),
-            screen_open: false,
-            menu_open: false,
-            finish_menu: false,
+            library: Library {
+                entries: catalog::list(paths::home()),
+                ..Library::default()
+            },
+            player: Player {
+                session: None,
+                retiring: None,
+                wake: None,
+                headless: false,
+                status: Status::new(Tone::Idle, "Ready"),
+                mode: Mode::Display,
+                pixels: Pixels::new(),
+                has_frame: false,
+                stage_pixels: Pixels::new(),
+                stage_size: None,
+                parameters: Vec::new(),
+                cuts: 0,
+            },
+            panel: Panel {
+                shift: false,
+                f_layer: false,
+                glo_down: None,
+                notes: Vec::new(),
+                held: Vec::new(),
+                octave: 0,
+                master: 100,
+                angles: [0.; 7],
+                wheel: [0.; 7],
+            },
+            link: Link::default(),
+            look: Look {
+                finish: prefs
+                    .get::<String>(PREF_FINISH)
+                    .map_or(0, |n| finish::by_name(&n)),
+                calm: prefs.get::<bool>(PREF_CALM).unwrap_or(false),
+                sidebar: prefs.get::<bool>(PREF_LIBRARY).unwrap_or(true),
+            },
+            overlay: Overlay::default(),
         }
     }
     fn save_look(&self) {
-        if self.headless {
+        if self.player.headless {
             return;
         }
-        let name = finish::FINISHES[self.finish].name;
-        let calm = self.calm;
-        let library = self.library;
+        let name = finish::FINISHES[self.look.finish].name;
+        let calm = self.look.calm;
+        let library = self.look.sidebar;
         std::thread::spawn(move || {
             let mut prefs = Prefs::at(paths::interface());
             let _ = prefs.set(PREF_FINISH, name);
@@ -141,83 +219,68 @@ impl State {
         });
     }
     fn set_library(&mut self, on: bool) {
-        self.library = on;
+        self.look.sidebar = on;
         self.save_look();
     }
     fn end_grab(&mut self) {
-        self.grab = None;
-        self.over_slot = false;
+        self.library.grab = None;
+        self.library.over_slot = false;
     }
     fn stop(&mut self) {
-        if let Some(session) = self.session.take() {
+        if let Some(session) = self.player.session.take() {
             session.cancel();
-            self.retiring = Some(session);
+            self.player.retiring = Some(session);
         }
-        if let Some(midi) = &self.midi {
+        if let Some(midi) = &self.link.midi {
             midi.route(None);
         }
-        self.notes.clear();
-        self.held.clear();
-        self.shift = false;
-        self.f_layer = false;
-        self.glo_down = None;
-        self.has_frame = false;
-        self.stage_size = None;
-        self.stage_pixels = Pixels::new();
-        self.parameters.clear();
-        self.mode = Mode::Display;
-        self.cuts = 0;
-        self.status = Status::new(Tone::Idle, "Stopped");
+        self.panel.release();
+        self.player.clear();
     }
     fn eject(&mut self) {
         self.stop();
-        if self.selected.is_some() {
-            self.last_out = self.selected.take();
+        if self.library.selected.is_some() {
+            self.library.last_out = self.library.selected.take();
         }
-        self.screen_open = false;
+        self.overlay.screen = false;
     }
     fn start(&mut self, i: usize) {
-        let keep_display = !self.headless && self.has_frame;
-        if self.selected.is_some_and(|j| j != i) {
-            self.last_out = self.selected;
+        let keep_display = !self.player.headless && self.player.has_frame;
+        if self.library.selected.is_some_and(|j| j != i) {
+            self.library.last_out = self.library.selected;
         }
         self.stop();
-        self.has_frame = keep_display;
-        self.selected = Some(i);
-        let Some(path) = self.paths.get(i).map(|entry| entry.path.clone()) else {
+        self.player.has_frame = keep_display;
+        self.library.selected = Some(i);
+        let Some(path) = self.library.entries.get(i).map(|entry| entry.path.clone()) else {
             return;
         };
-        self.status = Status::new(Tone::Busy, "Starting firmware…");
-        if self.headless {
+        self.player.status = Status::new(Tone::Busy, "Starting firmware…");
+        if self.player.headless {
             match Session::inline(&path) {
-                Ok(session) => self.session = Some(session),
-                Err(error) => self.status = Status::fault(&error),
+                Ok(session) => self.player.session = Some(session),
+                Err(error) => self.player.status = Status::fault(&error),
             }
-            self.absorb();
-        } else if let (Some(wake), Some(midi)) = (self.wake.clone(), &self.midi) {
+            self.player.absorb();
+        } else if let (Some(wake), Some(midi)) = (self.player.wake.clone(), &self.link.midi) {
             let session = Session::start(
                 path,
-                self.retiring.take(),
+                self.player.retiring.take(),
                 Box::new(midi.display_sink()),
                 wake,
             );
             midi.route(session.controls());
-            self.session = Some(session);
+            self.player.session = Some(session);
         }
     }
     fn mode(&mut self, mode: Mode) {
-        if self.mode == mode {
+        if self.player.mode == mode {
             return;
         }
-        if self.mode == Mode::Stage || mode == Mode::Stage {
+        if self.player.mode == Mode::Stage || mode == Mode::Stage {
             self.event(Input::ShowStage(mode == Mode::Stage));
         }
-        self.mode = mode;
-    }
-    fn set_pixels(&mut self, rgba: Vec<u8>) {
-        self.pixels
-            .set(firmware::WIDTH as u32, firmware::HEIGHT as u32, rgba);
-        self.has_frame = true;
+        self.player.mode = mode;
     }
     fn import(&mut self, files: Vec<PathBuf>) {
         let mut last = None;
@@ -228,97 +291,72 @@ impl State {
                 Err(e) => error = Some(Status::fault(&e)),
             }
         }
-        self.paths = catalog::list(paths::home());
+        self.library.entries = catalog::list(paths::home());
         if let Some(i) = last.and_then(|path| {
-            self.paths
+            self.library
+                .entries
                 .iter()
                 .position(|entry| entry.path.file_name() == path.file_name())
         }) {
             self.start(i);
         }
         if let Some(error) = error {
-            self.status = error;
+            self.player.status = error;
         }
-    }
-    fn absorb(&mut self) -> bool {
-        let Some(session) = &self.session else {
-            return false;
-        };
-        let updates = session.take();
-        let cuts = session.meters().underruns.load(Relaxed);
-        let mut changed = cuts != self.cuts || self.stage_size != updates.stage_size;
-        self.cuts = cuts;
-        self.stage_size = updates.stage_size;
-        if let (Some((w, h)), Some(rgba)) = (updates.stage_size, updates.stage) {
-            self.stage_pixels.set(w, h, rgba);
-        }
-        if let Some(params) = updates.parameters {
-            self.parameters = params;
-            changed = true;
-        }
-        if let Some(status) = updates.status {
-            self.status = status;
-            changed = true;
-        }
-        if let Some(pixels) = updates.rgba {
-            changed |= !self.has_frame;
-            self.set_pixels(pixels);
-        }
-        changed
     }
     fn event(&mut self, e: Input) {
-        if let Some(s) = &mut self.session {
+        if let Some(s) = &mut self.player.session {
             s.event(e);
         }
-        if self.headless {
-            self.absorb();
+        if self.player.headless {
+            self.player.absorb();
         }
     }
     fn pulse(&mut self, control: controls::Control, tx: &mut Tx) {
         self.event(control.input(true));
         let due = tx.clock() + 0.15;
-        self.notes.retain(|&(_, c)| c != control);
-        self.notes.push((due, control));
+        self.panel.notes.retain(|&(_, c)| c != control);
+        self.panel.notes.push((due, control));
         tx.wake_at(due);
     }
     fn hold(&mut self, control: controls::Control, down: bool) {
         self.event(control.input(down));
-        self.held.retain(|&h| h != control);
+        self.panel.held.retain(|&h| h != control);
         if down {
-            self.held.push(control);
+            self.panel.held.push(control);
         }
     }
     fn lit(&self, control: controls::Control) -> bool {
-        self.held.contains(&control) || self.notes.iter().any(|&(_, c)| c == control)
+        self.panel.held.contains(&control) || self.panel.notes.iter().any(|&(_, c)| c == control)
     }
     fn turn(&mut self, id: usize, steps: i32) {
         if steps == 0 {
             return;
         }
-        self.angles[id] += steps as f32 * std::f32::consts::TAU / 24.;
+        self.panel.angles[id] += steps as f32 * std::f32::consts::TAU / 24.;
         self.event(Input::Encoder {
             id: id as i32,
             steps: steps as f32,
         });
     }
     fn toggle_mirror(&mut self) {
-        self.mirror = !self.mirror;
-        if let Some(midi) = &self.midi {
-            midi.mirror(self.mirror);
+        self.link.mirror = !self.link.mirror;
+        if let Some(midi) = &self.link.midi {
+            midi.mirror(self.link.mirror);
         }
     }
     fn toggle_shift(&mut self) {
-        self.shift = !self.shift;
+        self.panel.shift = !self.panel.shift;
         self.event(Input::Button {
             id: 6,
-            down: self.shift,
+            down: self.panel.shift,
         });
     }
 }
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut next = Vec::new();
     let mut released = false;
-    for (at, control) in std::mem::take(&mut s.notes) {
+    for (at, control) in std::mem::take(&mut s.panel.notes) {
         if at <= now {
             s.event(control.input(false));
             released = true;
@@ -326,19 +364,19 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             next.push((at, control));
         }
     }
-    s.notes = next;
-    if let Some(due) = s.notes.iter().map(|e| e.0).min_by(f64::total_cmp) {
+    s.panel.notes = next;
+    if let Some(due) = s.panel.notes.iter().map(|e| e.0).min_by(f64::total_cmp) {
         tx.wake_at(due);
     }
-    if let Some(midi) = &s.midi {
+    if let Some(midi) = &s.link.midi {
         let link = midi.status();
-        released |= link != s.link;
-        s.link = link;
-        if s.menu_open && s.mirror {
+        released |= link != s.link.status;
+        s.link.status = link;
+        if s.overlay.menu && s.link.mirror {
             tx.wake_at(now + 0.5);
         }
     }
-    s.absorb() || released
+    s.player.absorb() || released
 }
 fn over_slot(desk: &scene::Desk, at: [f32; 2]) -> bool {
     let [x, y] = desk.unproject(at, 0.);
@@ -346,12 +384,12 @@ fn over_slot(desk: &scene::Desk, at: [f32; 2]) -> bool {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
-    if s.calm {
+    if s.look.calm {
         cx.reduced_motion(true);
     }
-    let f = &finish::FINISHES[s.finish];
+    let f = &finish::FINISHES[s.look.finish];
     let window = cx.window_size();
-    let side = if s.library { library::WIDTH } else { 0. };
+    let side = if s.look.sidebar { library::WIDTH } else { 0. };
     let desk = scene::Desk::fit([side, 0., (window.0 - side).max(1.), window.1]);
     let [dx, dy, dw, dh] = desk.rect;
     let insets = cx.chrome_insets();
@@ -372,10 +410,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(el().absolute(dx, 0.).size(dw, band).window_drag())
         .children(device::controls(s, &desk))
         .child(chrome::status(s));
-    if s.library {
+    if s.look.sidebar {
         root = root.child(library::library(s, window.1));
     }
-    let toggle_x = if s.library {
+    let toggle_x = if s.look.sidebar {
         library::WIDTH - library::INSET - library::TOGGLE
     } else if insets.leading > 0. {
         insets.leading + library::INSET
@@ -385,7 +423,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     root = root
         .child(
             el().absolute(toggle_x, (band - parts::BUTTON_H) / 2.)
-                .child(library::toggle(s.library)),
+                .child(library::toggle(s.look.sidebar)),
         )
         .child(
             el().absolute(
@@ -394,14 +432,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             )
             .child(chrome::menu_button(s)),
         );
-    if s.menu_open {
+    if s.overlay.menu {
         root = root.child(chrome::menu(
             s,
             [dx + dw - library::INSET - insets.trailing, band - 4.],
             window,
         ));
     }
-    if s.screen_open {
+    if s.overlay.screen {
         root = root.child(screen::screen(s, window));
     }
     root.on_drop_files(|s: &mut State, files, _| s.import(files.to_vec()))
@@ -410,7 +448,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 && hover
                     .point()
                     .is_some_and(|p| over_slot(&desk, [p.window_x, p.window_y]));
-            s.over_slot = over;
+            s.library.over_slot = over;
         })
         .on_payload_drop_as(move |s: &mut State, grab: &Grab, p, _| {
             let into = over_slot(&desk, [p.window_x, p.window_y]);
@@ -426,12 +464,12 @@ fn keys(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     if key.mods.cmd || key.mods.ctrl || key.mods.alt {
         return false;
     }
-    if matches!(key.key, Key::Escape) && (s.screen_open || s.menu_open) {
-        if s.menu_open && s.finish_menu {
-            s.finish_menu = false;
+    if matches!(key.key, Key::Escape) && (s.overlay.screen || s.overlay.menu) {
+        if s.overlay.menu && s.overlay.finishes {
+            s.overlay.finishes = false;
         } else {
-            s.screen_open = false;
-            s.menu_open = false;
+            s.overlay.screen = false;
+            s.overlay.menu = false;
         }
         return true;
     }
@@ -460,7 +498,7 @@ fn scene_home() -> std::io::Result<()> {
 }
 
 fn scene(s: &mut State, firmware: Option<usize>) {
-    s.headless = true;
+    s.player.headless = true;
     if let Some(i) = firmware {
         s.start(i);
     }
@@ -476,47 +514,47 @@ pub fn run() {
     let spec = AppSpec {
         min_size: Some((900., 600.)),
         setup: Some(|s: &mut State, w| {
-            s.wake = Some(w);
-            s.midi = Some(Midi::start());
+            s.player.wake = Some(w);
+            s.link.midi = Some(Midi::start());
         }),
         poll: Some(poll),
         on_key: Some(keys),
         scenes: &[
             ("fixture", |s| scene(s, Some(SYNTH))),
             ("calm", |s| {
-                s.calm = true;
+                s.look.calm = true;
                 scene(s, Some(SYNTH));
             }),
             ("empty", |s| scene(s, None)),
             ("white-blue", |s| {
-                s.finish = 1;
+                s.look.finish = 1;
                 scene(s, Some(CHECKERBOARD));
             }),
             ("parameters", |s| {
                 scene(s, Some(SYNTH));
                 s.mode(Mode::Parameters);
-                s.screen_open = true;
+                s.overlay.screen = true;
             }),
             ("stage", |s| {
                 scene(s, Some(SYNTH));
                 s.mode(Mode::Stage);
-                s.screen_open = true;
+                s.overlay.screen = true;
             }),
             ("screen", |s| {
                 scene(s, Some(SYNTH));
-                s.screen_open = true;
+                s.overlay.screen = true;
             }),
             ("menu", |s| {
                 scene(s, Some(SYNTH));
-                s.menu_open = true;
+                s.overlay.menu = true;
             }),
             ("finishes", |s| {
                 scene(s, Some(SYNTH));
-                s.menu_open = true;
-                s.finish_menu = true;
+                s.overlay.menu = true;
+                s.overlay.finishes = true;
             }),
             ("folded", |s| {
-                s.library = false;
+                s.look.sidebar = false;
                 scene(s, Some(SYNTH));
             }),
         ],
