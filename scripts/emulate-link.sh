@@ -1,11 +1,12 @@
 #!/bin/sh
 set -eu
-: "${FM1_LIVE_BIN:?Set FM1_LIVE_BIN to the fm1-live emulator binary}"
-: "${LINK_FWSC:?Set LINK_FWSC to the Link frames receiver package}"
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+tools="${FM1_DEV_TOOLS:-$HOME/Library/Developer/fm1-desktop}"
+FM1_LIVE_BIN="${FM1_LIVE_BIN:-$tools/bin/fm1-live}"
+LINK_FWSC="${LINK_FWSC:-$script_dir/../dist/connector/fm1-desktop-connector-0.9.fwsc}"
 run="${1:?Usage: emulate-link.sh EMPTY_DIR [FIRMWARE.wasm]}"
 shift
-script_dir="$(cd "$(dirname "$0")" && pwd)"
-bin="${FM1_DESKTOP_BIN:-$script_dir/../target/release/fm1-desktop}"
+bin="${FM1_DESKTOP_BIN:-$script_dir/../target/debug/fm1-desktop}"
 mkdir -p "$run/work"
 shot="$("$bin" link-trace "$run" "$@")"
 cd "$run"
