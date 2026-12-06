@@ -79,14 +79,15 @@ index a218832..cf62aa3 100644
              lcd_fill(0, 0, 240, 240, C_BLACK);
 diff --git a/firmware/src/link_frames.h b/firmware/src/link_frames.h
 new file mode 100644
-index 0000000..c8943b0
+index 0000000..76e860f
 --- /dev/null
 +++ b/firmware/src/link_frames.h
-@@ -0,0 +1,313 @@
+@@ -0,0 +1,350 @@
 +/* SPDX-License-Identifier: GPL-3.0-only */
 +/* (0.8) Link frames: the host streams a 240 x 240 picture into a framebuffer here, and the screen shows it a
 + * frame at a time. Messages, F0 7D 56 4C cmd ... F7:
 + *   08                                  host: hello. Answer 09 ver cap2 cap1 cap0 tok2 tok1 tok0 seq1 seq0
++ *                                       (ver 2, 0.9: 0E, and nothing is decoded while a frame goes out)
 + *                                       (cap: ring bytes the host may have in flight; tok: this framebuffer's
 + *                                       identity; seq: the last update taken)
 + *   0A seq1 seq0 flags pos2 pos1 pos0 <data> crc2 crc1 crc0
@@ -97,6 +98,10 @@ index 0000000..c8943b0
 + *                                       1 refused: the host says hello again and repaints)
 + *   0C baud                             host: the LCD's SPI clock divider (1..8)
 + *   0D seq1 seq0                        here: the frame up to seq is on the screen
++ *   0E                                  host: the counters. Answer 0E and 10 counters of 5 digits (35 bits):
++ *                                       presents, LCD windows, LCD pixel transfers, pixels sent, updates
++ *                                       taken, their bytes, USB polls held for a full ring, us presenting,
++ *                                       us decoding, ms since power-on. They only count up (mod 2^32).
 + * The update's ops, from pos on, a colour = RGB565 little endian:
 + *   00-3F skip n+1   40-7F n+1 of the last colour   80-BF the colour in slot n of 64   C0-DF n+1 from the row above
 + *   E0-EF n+1 colours follow (each into slot hash(c))   F0 / F1 / F2 hi lo: skip / last colour / above, (hi lo)+1 */
@@ -109,11 +114,13 @@ index 0000000..c8943b0
 +#define fm1_lcd_baud(b) ((void)(b))
 +#define lcd_window(x0, y0, x1, y1) ((void)0)
 +#define lcd_data(p, n) ((void)(p), (void)(n))
++#define FM1_TICKS_PER_US 1u
++static uint32_t ls_held;
 +#endif
 +#define LF_SIDE 240u
 +#define LF_PIXELS (LF_SIDE * LF_SIDE)
 +#define LF_MSG 4096u
-+#define LF_VERSION 1u
++#define LF_VERSION 2u
 +
 +static uint16_t lf_fb[LF_PIXELS] __attribute__((section(".pool"), aligned(4)));
 +static uint8_t lf_msg[LF_MSG];
@@ -123,7 +130,10 @@ index 0000000..c8943b0
 +static uint32_t lf_mask[LF_SIDE];
 +static uint16_t lf_slot[64];
 +static uint32_t lf_token, lf_seq, lf_scan, lf_last_ms, lf_shown_seq;
-+static uint8_t lf_synced, lf_show, lf_dirty;
++static uint8_t lf_synced, lf_show, lf_dirty, lf_presenting;
++enum { LF_PRESENTS, LF_WINDOWS, LF_DMAS, LF_SENT, LF_UPDATES, LF_BYTES, LF_HELD, LF_PRESENT_US, LF_DECODE_US, LF_NOW, LF_COUNTERS };
++static uint32_t lf_count[LF_COUNTERS];
++static uint32_t lf_us(uint32_t since) { return (fm1_ticks() - since) / FM1_TICKS_PER_US; }
 +
 +static uint16_t lf_swap(uint32_t c) { return (uint16_t)((c >> 8 & 255u) | (c & 255u) << 8); }
 +static uint32_t lf_hash(uint32_t c) { return ((c >> 11) * 3u + (c >> 5 & 63u) * 5u + (c & 31u) * 7u) & 63u; }
@@ -166,7 +176,7 @@ index 0000000..c8943b0
 +static void lf_send(const uint8_t *body, uint32_t n)
 +{
 +#ifndef DINGHY_HOST
-+    uint8_t m[16] = {0xF0, 0x7D, 0x56, 0x4C};
++    uint8_t m[64] = {0xF0, 0x7D, 0x56, 0x4C};
 +    for (uint32_t i = 0; i < n; i++) m[4 + i] = body[i];
 +    m[4 + n] = 0xF7;
 +    ota_wire_send(m, 5u + n);
@@ -195,6 +205,16 @@ index 0000000..c8943b0
 +static void lf_shown(uint32_t seq)
 +{
 +    const uint8_t m[] = {0x0D, (uint8_t)(seq >> 7 & 127u), (uint8_t)(seq & 127u)};
++    lf_send(m, sizeof m);
++}
++
++static void lf_stats(void)
++{
++    uint8_t m[1u + LF_COUNTERS * 5u] = {0x0E};
++    lf_count[LF_HELD] = ls_held;
++    lf_count[LF_NOW] = fm1_ms;
++    for (uint32_t i = 0; i < LF_COUNTERS; i++)
++        for (uint32_t d = 0; d < 5u; d++) m[1u + i * 5u + d] = (uint8_t)(lf_count[i] >> (7u * (4u - d)) & 127u);
 +    lf_send(m, sizeof m);
 +}
 +
@@ -282,7 +302,7 @@ index 0000000..c8943b0
 +
 +static void lf_update(const uint8_t *b, uint32_t n)
 +{
-+    uint32_t seq, pos, crc, w;
++    uint32_t seq, pos, crc, w, t0 = fm1_ticks();
 +    if (n < 10u) return;
 +    seq = (uint32_t)b[1] << 7 | b[2];
 +    if (!lf_synced) { lf_answer(seq, 1); return; }
@@ -299,6 +319,9 @@ index 0000000..c8943b0
 +        lf_show = 1;
 +        lf_shown_seq = seq;
 +    }
++    lf_count[LF_UPDATES]++;
++    lf_count[LF_BYTES] += n;
++    lf_count[LF_DECODE_US] += lf_us(t0);
 +    lf_answer(seq, 0);
 +}
 +
@@ -307,13 +330,16 @@ index 0000000..c8943b0
 +    if (b[0] == 0x08u) lf_hello();
 +    else if (b[0] == 0x0Au) lf_update(b, n);
 +    else if (b[0] == 0x0Cu && n == 2u && b[1] >= 1u && b[1] <= 8u) { lcd_sync(); fm1_lcd_baud(b[1]); }
++    else if (b[0] == 0x0Eu) lf_stats();
 +}
 +
-+/* complete messages from the ring (usb.c), in the main loop and while the LCD's DMA runs */
++/* complete messages from the ring (usb.c), in the main loop and while the LCD's DMA runs; (0.9) none between a
++ * frame's last update and its end on the screen: the next frame waits in the ring (USB holds when it is full),
++ * so the screen never shows a mix of two */
 +static void lf_pump(void)
 +{
 +    static uint8_t busy;
-+    if (busy) return;
++    if (busy || lf_presenting || (lf_show && m_on)) return;
 +    busy = 1;
 +    for (uint32_t guard = 0; guard < 8u; guard++) {
 +        uint32_t r = ls_r, w = ls_w, end, n;
@@ -331,6 +357,7 @@ index 0000000..c8943b0
 +            ls_r = end + 1u;
 +            lf_scan = 0;
 +            lf_take(lf_msg, n);
++            if (lf_show) break;
 +        } else {
 +            RING_PUBLISH();
 +            ls_r = end + 1u;
@@ -346,9 +373,11 @@ index 0000000..c8943b0
 +
 +static void lf_present(void)
 +{
-+    uint32_t y = 0, seq = lf_shown_seq, told = lf_show;
++    uint32_t y = 0, seq = lf_shown_seq, told = lf_show, t0 = fm1_ticks();
++    lf_presenting = 1;
 +    lf_show = 0;
 +    lf_dirty = 0;
++    lf_count[LF_PRESENTS]++;
 +    while (y < LF_SIDE) {
 +        uint32_t y0 = y, m = lf_bridged(lf_mask[y]);
 +        if (!m) { y++; continue; }
@@ -358,7 +387,10 @@ index 0000000..c8943b0
 +            for (uint32_t r = y0; r < y; r += 16u) {
 +                uint32_t rows = y - r < 16u ? y - r : 16u;
 +                lcd_data(lf_fb + r * LF_SIDE, rows * LF_SIDE * 2u);
++                lf_count[LF_DMAS]++;
 +            }
++            lf_count[LF_WINDOWS]++;
++            lf_count[LF_SENT] += (y - y0) * LF_SIDE;
 +            continue;
 +        }
 +        for (uint32_t c = 0; c < LF_SIDE / LF_COLUMN;) {
@@ -369,9 +401,14 @@ index 0000000..c8943b0
 +            w = (c - c0) * LF_COLUMN;
 +            lcd_window(x0, y0, x0 + w - 1u, y - 1u);
 +            for (uint32_t r = y0; r < y; r++) lcd_data(lf_fb + r * LF_SIDE + x0, w * 2u);
++            lf_count[LF_WINDOWS]++;
++            lf_count[LF_DMAS] += y - y0;
++            lf_count[LF_SENT] += (y - y0) * w;
 +        }
 +    }
 +    lcd_sync();
++    lf_presenting = 0;
++    lf_count[LF_PRESENT_US] += lf_us(t0);
 +    if (told) lf_shown(seq);
 +}
 +
@@ -410,7 +447,7 @@ index dbd8b68..feaaebe 100644
      fm1_input_tick();
      acc += t0 - last;
 diff --git a/firmware/src/usb.c b/firmware/src/usb.c
-index a71a604..183616c 100644
+index a71a604..07eaa90 100644
 --- a/firmware/src/usb.c
 +++ b/firmware/src/usb.c
 @@ -26,6 +26,9 @@
@@ -433,7 +470,7 @@ index a71a604..183616c 100644
 + * can stream without waiting for each answer. The main loop takes complete messages (link_frames.h). */
 +#define LS_N 16384u
 +static uint8_t ls_ring[LS_N] __attribute__((section(".pool")));
-+static volatile uint32_t ls_w, ls_r;
++static volatile uint32_t ls_w, ls_r, ls_held;
 +static uint8_t ls_on;
 +static void ls_put(uint8_t b)
 +{
@@ -502,18 +539,20 @@ index a71a604..183616c 100644
          usb.sx_on = 0;
  #if FELUCCA_OTA
          sx_collect = 0;
-@@ -781,6 +835,10 @@ static int ep1_take(const uint8_t *b, uint32_t n)
+@@ -781,6 +835,12 @@ static int ep1_take(const uint8_t *b, uint32_t n)
  #ifndef FELUCCA_LOADER
      if (MQ - (mi_w - mi_r) < EP1_ROOM)
          return 0;
 +#endif
 +#ifdef LINK_STREAM
-+    if (LS_N - (ls_w - ls_r) < 64u)
++    if (LS_N - (ls_w - ls_r) < 64u) {
++        ls_held++;
 +        return 0;
++    }
  #endif
      for (i = 0; i + 3u < n; i += 4u)
          midi_in_event((uint32_t)b[i] | (uint32_t)b[i + 1] << 8 | (uint32_t)b[i + 2] << 16 | (uint32_t)b[i + 3] << 24);
-@@ -1193,7 +1251,7 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
+@@ -1193,7 +1253,7 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
      }
      if (usb.config) {                                   /* the frame number only advances with a real host */
          static uint32_t tick;
@@ -522,7 +561,7 @@ index a71a604..183616c 100644
              uint16_t f;
              tick = 0;
              f = (uint16_t)(sie_rd(S_FRAME1) | (sie_rd(S_FRAME2) & 7u) << 8);
-@@ -1227,6 +1285,9 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
+@@ -1227,6 +1287,9 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
          usb.config = 0;
          usb.suspended = 0;
          mo_r = mo_w;                                    /* nothing stale for the next host */
