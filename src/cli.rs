@@ -2,10 +2,10 @@ use crate::{
     catalog,
     diag::{Diag, Target},
     firmware::{BLOCK, Firmware, Host, Input},
-    paths,
+    hub, paths,
     session::Session,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering::Relaxed},
@@ -22,6 +22,7 @@ pub fn dispatch(args: &[String]) -> Option<Result<()>> {
         "link-check" => Some(crate::link_tools::check(&args[1..])),
         "replay" => Some(replay(args[1..].iter().map(PathBuf::from).collect())),
         "audio-check" => Some(live(&args[1..])),
+        "hub" => Some(hub_command(&args[1..])),
         "import" => Some(args[1..].iter().try_for_each(|path| {
             println!(
                 "{}",
@@ -31,6 +32,59 @@ pub fn dispatch(args: &[String]) -> Option<Result<()>> {
         })),
         _ => None,
     }
+}
+
+const HUB_USAGE: &str = "Usage: fm1-desktop hub list [QUERY] | get ID... | update | refresh";
+
+fn hub_command(args: &[String]) -> Result<()> {
+    let home = paths::home();
+    let diag = Diag::new(Target::Stderr, std::env::var_os("FM1_DEV").is_some())?;
+    let (command, rest) = args.split_first().context(HUB_USAGE)?;
+    if command == "refresh" || hub::stale(home) {
+        match hub::refresh(home) {
+            Err(error) if command == "refresh" || hub::load(home).items.is_empty() => {
+                return Err(error);
+            }
+            Err(error) => eprintln!("Using the cached catalog: {error:#}"),
+            Ok(()) => (),
+        }
+    }
+    let catalog = hub::load(home);
+    let installed = hub::installed(home);
+    match command.as_str() {
+        "refresh" => println!("{} firmware", catalog.items.len()),
+        "list" => {
+            let query = rest.join(" ").to_lowercase();
+            for item in catalog.items.iter().filter(|i| i.search().contains(&query)) {
+                let status = match installed.get(&item.id) {
+                    None => "",
+                    Some(i) if item.is_update(i) => "update",
+                    Some(_) => "installed",
+                };
+                println!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    item.id, item.version, item.installs, item.kind, item.author, status, item.name
+                );
+            }
+        }
+        "get" => {
+            ensure!(!rest.is_empty(), HUB_USAGE);
+            for id in rest {
+                let item = catalog
+                    .find(id)
+                    .with_context(|| format!("No firmware {id} in the Hub"))?;
+                println!("{}", hub::get(home, item, &diag)?.display());
+            }
+        }
+        "update" => {
+            for item in catalog.updates(&installed) {
+                println!("{} {}", item.id, item.version);
+                hub::get(home, item, &diag)?;
+            }
+        }
+        _ => anyhow::bail!(HUB_USAGE),
+    }
+    Ok(())
 }
 
 fn probe(args: &[String]) -> Result<()> {

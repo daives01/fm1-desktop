@@ -95,6 +95,7 @@ Every line has `t` (seconds on the session clock: virtual in `run`, since the en
 | `panic` | | Held notes and controls are released (unplug, queue overflow) |
 | `link` | `device`, `protocol` (`probing`, `frames`, `stock`), `shown`, `bytes`, `resyncs`, `latency_ms`, `receiver` (0.9 counters) | The Link mirror connects, changes protocol, or at most once a second while its counters move |
 | `screen` | `path`, `hash` | `run` wrote a PNG |
+| `hub` | `id`, `version`, `bytes`, `ms`, `ok`, `error` | A Firmware Hub package download finished (the app, or `fm1-desktop hub get` and `hub update` with `FM1_DEV` set). `error` says which check failed: curl, size, SHA-256 or package |
 | `exit` | `ok`, `reason` (`done`, `trap`, `timeout`, `error`), `message`, `blocks`, `peak`, `frames`, `logs`, `inputs`, `stores`, `errors` | `run` ends. Always the last line |
 
 `t`, frames, inputs, parameters, stores and logs are deterministic in `run`. `wall`, boot milliseconds and block timings measure the machine.

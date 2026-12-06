@@ -2,6 +2,7 @@ use crate::{
     catalog,
     diag::Diag,
     firmware::{self, Input},
+    hub,
     midi::{Echo, Midi},
     paths,
     session::{Session, Status, Tone},
@@ -9,6 +10,7 @@ use crate::{
 use rune::{App, AppSpec, Cx, El, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, el, prefs::Prefs};
 use std::{path::PathBuf, sync::atomic::Ordering::Relaxed};
 
+mod browse;
 mod chrome;
 mod controls;
 mod dev;
@@ -22,6 +24,7 @@ mod screen;
 
 pub(crate) struct State {
     library: Library,
+    browse: browse::Browse,
     player: Player,
     panel: Panel,
     link: Link,
@@ -178,6 +181,7 @@ impl State {
                 entries: catalog::list(paths::home()),
                 ..Library::default()
             },
+            browse: browse::Browse::load(),
             player: Player {
                 session: None,
                 retiring: None,
@@ -307,7 +311,7 @@ impl State {
                 Err(e) => error = Some(Status::fault(&e)),
             }
         }
-        self.library.entries = catalog::list(paths::home());
+        self.relist();
         if let Some(i) = last.and_then(|path| {
             self.library
                 .entries
@@ -431,6 +435,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.dev.seen = serial;
         tx.wake_at(now + 0.5);
     }
+    released |= s.settle_hub();
     s.player.absorb() || released
 }
 fn over_slot(desk: &scene::Desk, at: [f32; 2]) -> bool {
@@ -591,8 +596,12 @@ fn scene(s: &mut State, firmware: Option<usize>) {
     }
 }
 
+fn scene_run() -> bool {
+    std::env::args().any(|arg| arg == "--scene" || arg.starts_with("--scene="))
+}
+
 pub fn run() {
-    if std::env::args().any(|arg| arg == "--scene" || arg.starts_with("--scene="))
+    if scene_run()
         && let Err(error) = scene_home()
     {
         eprintln!("Could not prepare the scene library: {error}");
@@ -606,6 +615,9 @@ pub fn run() {
             midi.on_echo(move || wake());
             s.player.wake = Some(w);
             s.link.midi = Some(midi);
+            if !scene_run() && hub::stale(paths::home()) {
+                s.refresh_hub();
+            }
         }),
         poll: Some(poll),
         on_key: Some(keys),
@@ -642,6 +654,10 @@ pub fn run() {
                 scene(s, Some(SYNTH));
                 s.overlay.menu = true;
                 s.overlay.finishes = true;
+            }),
+            ("hub", |s| {
+                s.browse = browse::Browse::demo();
+                scene(s, None);
             }),
             ("folded", |s| {
                 s.look.sidebar = false;

@@ -71,6 +71,13 @@ pub enum Event<'a> {
         path: &'a Path,
         hash: u64,
     },
+    Hub {
+        id: &'a str,
+        version: &'a str,
+        bytes: u64,
+        ms: f64,
+        error: Option<&'a str>,
+    },
     Exit {
         ok: bool,
         reason: &'a str,
@@ -283,6 +290,7 @@ impl Event<'_> {
             Event::Panic => "panic",
             Event::Link { .. } => "link",
             Event::Screen { .. } => "screen",
+            Event::Hub { .. } => "hub",
             Event::Exit { .. } => "exit",
         }
     }
@@ -340,6 +348,20 @@ impl Event<'_> {
                 })
             }
             Event::Screen { path, hash } => json!({ "path": path, "hash": hex(*hash) }),
+            Event::Hub {
+                id,
+                version,
+                bytes,
+                ms,
+                error,
+            } => json!({
+                "id": id,
+                "version": version,
+                "bytes": bytes,
+                "ms": round(*ms),
+                "ok": error.is_none(),
+                "error": error,
+            }),
             Event::Exit {
                 ok,
                 reason,

@@ -394,6 +394,7 @@ mod tests {
                 path: format!("{i}.wasm").into(),
                 name: i.to_string(),
                 search: String::new(),
+                update: false,
             })
             .collect();
         let mut rig = Rig::default();

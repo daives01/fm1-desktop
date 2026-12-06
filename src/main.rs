@@ -2,6 +2,7 @@ mod catalog;
 mod cli;
 mod diag;
 mod firmware;
+mod hub;
 mod link;
 mod link_tools;
 mod media;

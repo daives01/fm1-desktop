@@ -1,4 +1,4 @@
-use crate::firmware;
+use crate::{firmware, hub};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -11,6 +11,7 @@ pub struct Entry {
     pub path: PathBuf,
     pub name: String,
     pub search: String,
+    pub update: bool,
 }
 
 fn title(path: &Path) -> String {
@@ -70,9 +71,40 @@ pub fn list(home: &Path) -> Vec<Entry> {
                 .cloned()
                 .unwrap_or_else(|| id.clone());
             let search = format!("{name} {id}").to_lowercase();
-            Entry { path, name, search }
+            Entry {
+                path,
+                name,
+                search,
+                update: false,
+            }
+        })
+        .chain(installed_from_hub(home))
+        .collect()
+}
+
+fn installed_from_hub(home: &Path) -> Vec<Entry> {
+    let catalog = hub::load(home);
+    hub::installed(home)
+        .into_iter()
+        .filter(|(id, _)| hub::package(home, id).is_file())
+        .map(|(id, installed)| {
+            let item = catalog.find(&id);
+            let name = item.map_or_else(|| id.clone(), |item| item.name.clone());
+            Entry {
+                path: hub::package(home, &id),
+                search: format!("{name} {id}").to_lowercase(),
+                name,
+                update: item.is_some_and(|item| item.is_update(&installed)),
+            }
         })
         .collect()
+}
+
+pub fn check(bytes: &[u8]) -> Result<()> {
+    if !bytes.starts_with(b"\0asm") {
+        firmware::check_package(bytes).context("Expected VIBE WASM or an FM-1 .fwsc package")?;
+    }
+    Ok(())
 }
 
 pub fn bytes(path: &Path) -> Result<Vec<u8>> {
@@ -81,14 +113,18 @@ pub fn bytes(path: &Path) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     f.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= 64 * 1024 * 1024, "Firmware is over 64 MiB");
-    if !bytes.starts_with(b"\0asm") {
-        firmware::check_package(&bytes).context("Expected VIBE WASM or an FM-1 .fwsc package")?;
-    }
+    check(&bytes)?;
     Ok(bytes)
 }
-pub fn state(home: &Path, bytes: &[u8]) -> PathBuf {
-    home.join("State")
-        .join(format!("{:x}", Sha256::digest(bytes)))
+
+pub fn state(home: &Path, path: &Path, bytes: &[u8]) -> PathBuf {
+    let key = match path.file_stem() {
+        Some(id) if path.parent() == Some(hub::dir(home).as_path()) => {
+            format!("hub-{}", id.to_string_lossy())
+        }
+        _ => format!("{:x}", Sha256::digest(bytes)),
+    };
+    home.join("State").join(key)
 }
 pub fn import(home: &Path, path: &Path) -> Result<PathBuf> {
     let bytes = bytes(path)?;

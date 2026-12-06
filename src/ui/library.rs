@@ -1,10 +1,10 @@
 use super::{
-    Grab, State,
+    Grab, State, browse,
     finish::c,
-    parts::{BUTTON_H, LOUD, PANEL, QUIET, RADIUS, RUNNING, black, body, strong, white},
+    parts::{BUSY, BUTTON_H, LOUD, PANEL, QUIET, RADIUS, RUNNING, black, body, strong, white},
 };
 use crate::session::{Status, Tone};
-use rune::{El, FileDialogOptions, Key, TextStyle, col, el, row, text, text_input};
+use rune::{El, FileDialogOptions, Key, TextEdit, TextStyle, col, el, row, text, text_input};
 
 pub const WIDTH: f32 = 260.;
 pub const BAND: f32 = 48.;
@@ -12,9 +12,10 @@ pub const GUTTER: f32 = 12.;
 pub const TOGGLE: f32 = 30.;
 const ICON_W: f32 = 18.;
 pub const INSET: f32 = GUTTER - (TOGGLE - ICON_W) / 2.;
-const CONTROL_H: f32 = 30.;
+pub const CONTROL_H: f32 = 30.;
 const SEARCH: f32 = CONTROL_H + GUTTER - 4.;
 const FOOTER: f32 = CONTROL_H + 2. * GUTTER + 1.;
+const HUB_W: f32 = 64.;
 
 const STRIPES: [&str; 7] = [
     "#e2542b", "#3f7ad6", "#2f9e6e", "#c9a227", "#8a5cd1", "#d0457a", "#4aa3b5",
@@ -124,6 +125,14 @@ fn row_for(s: &State, i: usize) -> El {
                 .truncate()
                 .grow(1.),
         );
+    if entry.update {
+        line = line.child(
+            el().size(6., 6.)
+                .radius(3.)
+                .fill(c(BUSY))
+                .help("Update available in the Firmware Hub"),
+        );
+    }
     if inserted {
         line = line.child(
             el().size(6., 6.)
@@ -135,7 +144,54 @@ fn row_for(s: &State, i: usize) -> El {
     line
 }
 
-pub fn library(s: &State, height: f32) -> El {
+fn search_box(
+    query: &TextEdit,
+    key: &'static str,
+    label: &'static str,
+    placeholder: String,
+    field: fn(&mut State) -> &mut TextEdit,
+) -> El {
+    text_input(query, body().lh(CONTROL_H - 2.))
+        .key(key)
+        .label(label)
+        .single_line()
+        .color(c(LOUD))
+        .placeholder(placeholder, c(QUIET))
+        .w_full()
+        .h(CONTROL_H)
+        .px(10.)
+        .py(0.)
+        .radius(RADIUS)
+        .fill(black(0.3))
+        .border(1., white(0.06))
+        .focus_ring(2., 0., c(LOUD))
+        .on_key(move |s: &mut State, k, _| {
+            if matches!(k.key, Key::Escape) && !field(s).text.is_empty() {
+                *field(s) = Default::default();
+                true
+            } else {
+                false
+            }
+        })
+        .on_edit(field)
+}
+
+pub fn outline_button(key: &'static str, label: &'static str) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .h(CONTROL_H)
+        .radius(RADIUS)
+        .center()
+        .border(1., white(0.1))
+        .hover_fill(white(0.05))
+        .press_fill(white(0.09))
+        .focus_ring(2., 2., c(LOUD))
+        .child(text(label).font(strong()).color(c(LOUD)))
+}
+
+fn entries(s: &State) -> El {
     let query = s.library.query.text.trim().to_lowercase();
     let mut list = col().w_full().gap(1.).px(GUTTER).py(4.);
     let mut matches = 0;
@@ -147,7 +203,7 @@ pub fn library(s: &State, height: f32) -> El {
     }
     if matches == 0 {
         let hint = if s.library.entries.is_empty() {
-            "No firmware yet. Import a .wasm or .fwsc file, or drop one anywhere.".to_string()
+            "No firmware yet. Get some from the Firmware Hub, import a .wasm or .fwsc file, or drop one anywhere.".to_string()
         } else {
             format!("Nothing matches “{}”.", s.library.query.text.trim())
         };
@@ -160,53 +216,61 @@ pub fn library(s: &State, height: f32) -> El {
                 .py(8.),
         );
     }
-    let search = text_input(&s.library.query, body().lh(CONTROL_H - 2.))
-        .key("firmware-search")
-        .label("Search firmware")
-        .single_line()
-        .color(c(LOUD))
-        .placeholder(
-            format!("Search {} cartridges", s.library.entries.len()),
-            c(QUIET),
+    list
+}
+
+fn library_footer(s: &State) -> El {
+    let hub = outline_button("open-hub", "Hub")
+        .w(HUB_W)
+        .help("Browse and get firmware from the Firmware Hub")
+        .on_press(|s: &mut State| s.set_browse(true));
+    let updates = s.browse.updates();
+    row()
+        .w_full()
+        .gap(8.)
+        .child(
+            outline_button("import", "Import firmware…")
+                .grow(1.)
+                .help("Or drop .wasm or .fwsc files anywhere on the window")
+                .on_press_tx(|_: &mut State, tx| import(tx)),
         )
-        .w_full()
-        .h(CONTROL_H)
-        .px(10.)
-        .py(0.)
-        .radius(RADIUS)
-        .fill(black(0.3))
-        .border(1., white(0.06))
-        .focus_ring(2., 0., c(LOUD))
-        .on_key(|s: &mut State, k, _| {
-            if matches!(k.key, Key::Escape) && !s.library.query.text.is_empty() {
-                s.library.query = Default::default();
-                true
-            } else {
-                false
-            }
+        .child(if updates > 0 {
+            hub.child(
+                el().absolute(HUB_W - 12., 5.)
+                    .size(6., 6.)
+                    .radius(3.)
+                    .fill(c(BUSY)),
+            )
+        } else {
+            hub
         })
-        .on_edit(|s: &mut State| &mut s.library.query);
-    let import = el()
-        .key("import")
-        .role("button")
-        .label("Import firmware…")
-        .focusable(true)
-        .w_full()
-        .h(CONTROL_H)
-        .radius(RADIUS)
-        .center()
-        .border(1., white(0.1))
-        .hover_fill(white(0.05))
-        .press_fill(white(0.09))
-        .focus_ring(2., 2., c(LOUD))
-        .help("Or drop .wasm or .fwsc files anywhere on the window")
-        .on_press_tx(|_: &mut State, tx| import(tx))
-        .child(text("Import firmware…").font(strong()).color(c(LOUD)));
-    let list_h = (height - BAND - SEARCH - FOOTER).max(60.);
-    col()
+}
+
+pub fn library(s: &State, height: f32) -> El {
+    let hub = s.browse.open;
+    let search = if hub {
+        search_box(
+            &s.browse.query,
+            "hub-search",
+            "Search the Firmware Hub",
+            format!("Search {} firmware", s.browse.catalog_len()),
+            |s| &mut s.browse.query,
+        )
+    } else {
+        search_box(
+            &s.library.query,
+            "firmware-search",
+            "Search firmware",
+            format!("Search {} cartridges", s.library.entries.len()),
+            |s| &mut s.library.query,
+        )
+    };
+    let list_h =
+        (height - BAND - SEARCH - FOOTER - if hub { browse::ATTRIBUTION_H } else { 0. }).max(60.);
+    let mut panel = col()
         .key("library")
         .role("navigation")
-        .label("Library")
+        .label(if hub { "Firmware Hub" } else { "Library" })
         .absolute(0., 0.)
         .size(WIDTH, height)
         .fill(c(PANEL))
@@ -221,20 +285,27 @@ pub fn library(s: &State, height: f32) -> El {
         )
         .child(
             col()
-                .key("library-list")
+                .key(if hub { "hub-list" } else { "library-list" })
                 .w_full()
                 .h(list_h)
                 .scroll(Default::default())
-                .child(list),
-        )
-        .child(
-            el().w_full()
-                .h(FOOTER)
-                .px(GUTTER)
-                .py(GUTTER)
-                .border_sides([1., 0., 0., 0.], white(0.05))
-                .child(import),
-        )
+                .child(if hub { browse::list(s) } else { entries(s) }),
+        );
+    if hub {
+        panel = panel.child(browse::attribution(s));
+    }
+    panel.child(
+        el().w_full()
+            .h(FOOTER)
+            .px(GUTTER)
+            .py(GUTTER)
+            .border_sides([1., 0., 0., 0.], white(0.05))
+            .child(if hub {
+                browse::footer(s)
+            } else {
+                library_footer(s)
+            }),
+    )
 }
 
 pub fn label(name: &str, w: f32, h: f32) -> El {

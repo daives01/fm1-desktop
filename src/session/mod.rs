@@ -332,7 +332,7 @@ fn work(
 fn boot(path: &Path, sink: Box<dyn Sink>, shared: &Arc<Shared>) -> Result<Engine> {
     let began = Instant::now();
     let bytes = catalog::bytes(path)?;
-    let files = Files::open(&catalog::state(paths::home(), &bytes))?;
+    let files = Files::open(&catalog::state(paths::home(), path, &bytes))?;
     let host = Host::new(files, Media::index(paths::media())).with_diag(shared.diag.clone());
     let fw = Firmware::boot(&bytes, host, sink.rate())?;
     session_log::write(format_args!("Firmware booted in {:.0} ms", ms(began)));
