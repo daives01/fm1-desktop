@@ -242,13 +242,13 @@ impl Probe {
             .ports()
             .into_iter()
             .find(|p| input.port_name(p).is_ok_and(|n| is_link(&n)))
-            .context("No VIBE FM Link MIDI input")?;
+            .context("No FM-1 Desktop Connector or Link MIDI input")?;
         let output = MidiOutput::new("FM-1 link-check")?;
         let out_port = output
             .ports()
             .into_iter()
             .find(|p| output.port_name(p).is_ok_and(|n| is_link(&n)))
-            .context("No VIBE FM Link MIDI output")?;
+            .context("No FM-1 Desktop Connector or Link MIDI output")?;
         let (tx, replies) = channel();
         let listening = input
             .connect(

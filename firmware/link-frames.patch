@@ -1,8 +1,15 @@
 diff --git a/firmware/src/link.c b/firmware/src/link.c
-index a218832..cf62aa3 100644
+index a218832..1fb63fb 100644
 --- a/firmware/src/link.c
 +++ b/firmware/src/link.c
-@@ -30,6 +30,10 @@ static void app_idle(void);
+@@ -24,12 +24,16 @@
+  *
+  * Rules of the road (the chip has no FPU and no libgcc): integers only, no float, no 64-bit division.
+  * tests/host.c runs this file on a computer: the screen as a PNG. What platform.c offers: docs/API.md. */
+-#define APP_NAME "VIBE LINK"                    /* the rescue and the crash screen say this */
++#define APP_NAME "FM-1 DESKTOP"                    /* the rescue and the crash screen say this */
+ static void app_idle(void);
+ #define LCD_IDLE app_idle                       /* while the screen's DMA runs: MIDI in (platform.c) */
  static void link_sysex(const unsigned char *b, unsigned int n);
  #define APP_SYSEX link_sysex                    /* (0.3) the host's page and encoders: F0 7D 56 4C 01 … F7 (Protokoll 15c) */
  #define SX_FRAME_MAX 4096u                      /* (0.4) the host's picture comes in pieces of up to 4 KB */
@@ -13,6 +20,15 @@ index a218832..cf62aa3 100644
  #include "platform.c"
  
  /* ---- the sound: none. The buffer stays silent (platform.c clears it). */
+@@ -59,7 +63,7 @@ static void cc(uint32_t n, uint32_t v) { midi_send(0xB0u | CH, n, v & 127u); }
+ static int strcmp_(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a != *b; }
+ 
+ /* ---- the screen */
+-#define C_ACC RGB(255, 96, 190)                 /* the VIBE's pink */
++#define C_ACC RGB(255, 106, 61)                 /* FM-1 Desktop's orange */
+ #define C_KEY RGB(210, 210, 210)
+ #define C_OFF RGB(90, 90, 90)
+ #define C_DIM RGB(140, 140, 140)
 @@ -100,27 +104,10 @@ static uint32_t l_on, l_ser, l_hot_t[7];
   *      t 0..63 = t + 1 pixels of one colour, t 64..127 = t - 63 pixels one by one, a colour = RGB565 in 3 bytes (2+7+7 bits).
   *      Drawn row piece by row piece as it comes; every message answered F0 7D 56 4C 03 F7 once drawn (the host sends the
@@ -61,7 +77,7 @@ index a218832..cf62aa3 100644
  #ifdef DINGHY_HOST
  static int usb_ok(void) { return 1; }
  #else
-@@ -314,8 +301,14 @@ static void app_main(void)
+@@ -314,14 +301,20 @@ static void app_main(void)
          fm1_led_key(BTN_OCT_DOWN, oct < 0); fm1_led_key(BTN_OCT_UP, oct > 0);
  
          idle_ok = 1;
@@ -77,6 +93,24 @@ index a218832..cf62aa3 100644
          if (mirrored) {                         /* (the start, or back from the host's picture: all of the own screen again) */
              mirrored = 0;
              lcd_fill(0, 0, 240, 240, C_BLACK);
+-            draw_title("VIBE FM LINK", C_ACC);
+-            draw_text_box(0, 48, 240, &FONT_S, "the FM-1 as a controller  v" APP_VER, C_OFF, 1);
+-            draw_text_box(0, 66, 240, &FONT_S, "knobs, buttons, keys > USB-MIDI", C_DIM, 1);
++            draw_title("FM-1 DESKTOP", C_ACC);
++            draw_text_box(0, 48, 240, &FONT_S, "CONNECTOR  v" APP_VER, C_OFF, 1);
++            draw_text_box(0, 66, 240, &FONT_S, "turn on Mirror on your Mac", C_DIM, 1);
+             lit_drawn = ~0u; view_linked = 0; here_drawn[0] = 1; here_drawn[1] = 0; sent_drawn = ~0u; status_drawn = ~0u; layer_drawn = ~0u;
+         }
+         if (lit != lit_drawn) { lit_drawn = lit; draw_keys(lit); }
+@@ -330,7 +323,7 @@ static void app_main(void)
+             for (k = 0; k < 7u; k++) if (l_hot_t[k] && fm1_ms + 1u - l_hot_t[k] < 700u) hot |= 1u << k; else l_hot_t[k] = 0;
+             if (!view_linked || l_ser != ser_drawn) {
+                 if (!view_linked) { lcd_fill(0, 0, 240, 196, C_BLACK); view_linked = 1; hot_drawn = ~0u; }
+-                ser_drawn = l_ser; draw_title(l_page[0] ? l_page : here_page[0] ? here_page : "VIBE FM LINK", C_ACC);
++                ser_drawn = l_ser; draw_title(l_page[0] ? l_page : here_page[0] ? here_page : "FM-1 DESKTOP", C_ACC);
+                 hot_drawn = ~0u; layer_drawn = ~0u;
+             }
+             if (hot != hot_drawn) {
 diff --git a/firmware/src/link_frames.h b/firmware/src/link_frames.h
 new file mode 100644
 index 0000000..76e860f
@@ -447,7 +481,7 @@ index dbd8b68..feaaebe 100644
      fm1_input_tick();
      acc += t0 - last;
 diff --git a/firmware/src/usb.c b/firmware/src/usb.c
-index a71a604..07eaa90 100644
+index a71a604..73d24c3 100644
 --- a/firmware/src/usb.c
 +++ b/firmware/src/usb.c
 @@ -26,6 +26,9 @@
@@ -489,6 +523,15 @@ index a71a604..07eaa90 100644
  /* MIDI rings: 4-byte USB-MIDI event packets */
  #define MQ 64u
  static uint32_t midi_in_q[MQ], midi_out_q[MQ];
+@@ -276,7 +301,7 @@ static const uint8_t STR1[] = {42, 3, 'H', 0, 0xFC, 0, 'g', 0, 'e', 0, 'l', 0, '
+ static const uint8_t STR2[] = {30, 3, 'F', 0, 'e', 0, 'l', 0, 'u', 0, 'c', 0, 'c', 0, 'a', 0, ' ', 0, 'U', 0, 'p', 0,
+                                'd', 0, 'a', 0, 't', 0, 'e', 0};
+ #else
+-static const uint8_t STR2[] = {26, 3, 'V', 0, 'I', 0, 'B', 0, 'E', 0, ' ', 0, 'F', 0, 'M', 0, ' ', 0, 'L', 0, 'i', 0, 'n', 0, 'k', 0};   /* (the VIBE's controller profile matches this name) */
++static const uint8_t STR2[] = {46, 3, 'F', 0, 'M', 0, '-', 0, '1', 0, ' ', 0, 'D', 0, 'e', 0, 's', 0, 'k', 0, 't', 0, 'o', 0, 'p', 0, ' ', 0, 'C', 0, 'o', 0, 'n', 0, 'n', 0, 'e', 0, 'c', 0, 't', 0, 'o', 0, 'r', 0};   /* (FM-1 Desktop finds its connector by this name) */
+ #endif
+ 
+ static int get_desc(uint32_t wvalue, const uint8_t **d, uint16_t *l)
 @@ -682,6 +707,19 @@ static void sysex_byte(uint8_t b)
      static const uint8_t UBOOT_KEY[6] = {0xF0, 0x22, 0x24, 0x35, 0x7D, 0xF7};
      if (b >= 0xF8u)
@@ -571,3 +614,90 @@ index a71a604..07eaa90 100644
          usb.sx_on = 0;
  #if FELUCCA_OTA
          so_r = so_w;
+diff --git a/tools/build.py b/tools/build.py
+index 38633cf..c5cadb8 100644
+--- a/tools/build.py
++++ b/tools/build.py
+@@ -5,14 +5,14 @@
+ 
+   tools/build.py [--release X.Y[-suffix]] [--board fm1|smk37] [--model pro|elite|mke]
+ 
+-Outputs in build/: vibe-fm-link.bin (app), loader/ota.bin (update loader),
+-vibe-fm-link.fwsc (package). See README.md for the toolchain and the SDK.
++Outputs in build/: fm1-desktop-connector.bin (app), loader/ota.bin (update loader),
++fm1-desktop-connector.fwsc (package). See README.md for the toolchain and the SDK.
+ 
+ --board smk37 (or BOARD=smk37) builds for the M-Vave SMK-37 (docs/SMK37.md): -DBOARD_SMK37=1 for the app and the
+ loader, identity SMK-37 Pro_990 (release X.Y: SMK-37 Pro_99Y), the SMK flash layout (fm1pkg_make.py, app slot
+-0x97400), the package build/vibe-fm-link-smk37.fwsc. --model elite / mke (or MODEL=) with smk37: the same build under the
++0x97400), the package build/fm1-desktop-connector-smk37.fwsc. --model elite / mke (or MODEL=) with smk37: the same build under the
+ SMK-37 Elite's or the MKE-P37's model name (identity, loader and update record; -DSMK_MODEL), so M-Vave's updater
+-still takes that unit's factory package: vibe-fm-link-smk37-elite.fwsc, -mke.fwsc. The default stays the FM-1.
++still takes that unit's factory package: fm1-desktop-connector-smk37-elite.fwsc, -mke.fwsc. The default stays the FM-1.
+ 
+ The JieLi toolchain is Linux x86-64 only. JIELI_TOOLCHAIN points at it; on
+ macOS (or with JIELI_DOCKER=1) each tool runs in a linux/amd64 container.
+@@ -59,8 +59,8 @@ BOARD_PREFIX = {"fm1": "FM-1_984", "smk37": "SMK-37 Pro_984"}   # identity: pref
+ BOARD_DEFS = {"fm1": [], "smk37": ["-DBOARD_SMK37=1"]}
+ MODELS = {"pro": "SMK-37 Pro", "elite": "SMK-37 Elite", "mke": "MKE-P37"}   # smk37: one keyboard, three names
+ DATA_FAMILY = "VIBELNK"              # the SMK store's owner tag (store.h): 1..7 of A-Z 0-9. Your fork: your own
+-SCREEN_NAME = "VIBE LINK"              # the update loader's screen (FM-1, ldr_screen.c): the name and its colour (RGB565)
+-SCREEN_COLOUR = 0xFB17              # pink, #FF60BE (VIBE)
++SCREEN_NAME = "FM-1 DESKTOP"              # the update loader's screen (FM-1, ldr_screen.c): the name and its colour (RGB565)
++SCREEN_COLOUR = 0xFB47              # orange, #FF6A3D (FM-1 Desktop)
+ PRODUCT = "FM-1_9840"               # VIBE FM Link: 984N (Dinghy: 99N) (OUR_LOADER in the installer wants FM-1_9NN). Your fork: pick your own
+ VERSION = None                      # APP_VER for release builds
+ 
+@@ -178,7 +178,7 @@ def build_app():
+             ("cc", "-c", FW / "hal" / "fm1_isr.S", "-o", OUT / "fm1_isr.o"),
+             ("cc", *flags, "-c", FW / "src" / "link.c", "-o", OUT / "link.o")]
+     tc_all(*cmds)
+-    elf = OUT / "vibe-fm-link.elf"
++    elf = OUT / "fm1-desktop-connector.elf"
+     ld = FW / "app.ld"
+     if APP_SLOT != 0x8DFBC:          # another board's app slot (SMK-37): the same script, its XIP length
+         txt = ld.read_text()
+@@ -196,7 +196,7 @@ def build_app():
+                                ("common/bin/objdump", "-t", elf),
+                                ("common/bin/objdump", "-d", elf),
+                                ("common/bin/objdump", "-d", "-j", ".ram_text", elf))
+-    (OUT / "vibe-fm-link.dis").write_text(dis)
++    (OUT / "fm1-desktop-connector.dis").write_text(dis)
+ 
+     def symv(name):
+         return int(re.search(r"^([0-9a-f]+) .*\s" + name + r"$", syms, re.M).group(1), 16)
+@@ -213,7 +213,7 @@ def build_app():
+             img += b"\xff" * (load - APP_XIP - len(img))
+             img += blob
+     img += b"\xff" * (-len(img) % 4)
+-    (OUT / "vibe-fm-link.bin").write_bytes(img)
++    (OUT / "fm1-desktop-connector.bin").write_bytes(img)
+     return bytes(img), syms, dis, rt
+ 
+ 
+@@ -319,14 +319,14 @@ def main():
+         BOARD_PREFIX[BOARD] = BOARD_PREFIX[BOARD].replace(MODELS["pro"], MODELS[model])
+         suffix += "-" + model
+     PRODUCT = BOARD_PREFIX[BOARD] + "0"
+-    name = f"vibe-fm-link{suffix}.fwsc"
++    name = f"fm1-desktop-connector{suffix}.fwsc"
+     if a.release:                   # one digit each: the identity has room for two (X.Y; a .Z only in the text)
+         m = re.fullmatch(r"(\d)\.(\d)(\.\d)?(-[A-Za-z0-9]+)?", a.release)
+         if not m:
+             raise SystemExit(f"--release {a.release}: use X.Y, X.Y.Z or X.Y-suffix, one digit each")
+         PRODUCT = BOARD_PREFIX[BOARD] + m[2]
+         VERSION = m[1] + "." + m[2] + (m[3] or "")
+-        name = f"vibe-fm-link-{a.release}{suffix}.fwsc"
++        name = f"fm1-desktop-connector-{a.release}{suffix}.fwsc"
+     fm1pkg_make.SDK = a.sdk
+     for rel, sha in SDK_SHA256.items():          # fail early without the SDK
+         if hashlib.sha256(fm1pkg_make.sdk_file(rel)).hexdigest() != sha:
+@@ -347,7 +347,7 @@ def main():
+         raise SystemExit("build: checks failed")
+     pkg = fm1pkg_make.ufw(fm1pkg_make.flash_image(img, fm1pkg_make.KEY), ota, PRODUCT)
+     (OUT / name).write_bytes(pkg)
+-    print(f"app      {OUT / 'vibe-fm-link.bin'}  {len(img)} B")
++    print(f"app      {OUT / 'fm1-desktop-connector.bin'}  {len(img)} B")
+     print(f"loader   {LDR / 'ota.bin'}  {len(ota)} B")
+     print(f"package  {OUT / name}  {len(pkg)} B, identity {PRODUCT}" + (f", board {BOARD}" if BOARD != "fm1" else ""))
+     return 0

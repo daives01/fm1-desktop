@@ -61,7 +61,7 @@ The receiver's USB interrupt moves frames messages into a 16 KiB ring and holds 
 
 The host keeps a model of the receiver's framebuffer, confirmed by ACKs, and up to 8 KiB of unacknowledged updates in flight. It finishes sending the frame it started before it takes the newest firmware frame, encoding it from the top; frames drawn in between are skipped, not mixed. Each message stays at or under 680 bytes: the FM-1 refuses longer SysEx (at about 750 bytes over CoreMIDI and USB, regardless of content or rate), which the emulator does not reproduce and the simulated receiver in the tests does. It sets the show flag when a frame is fully sent, and early only once a single frame has been sending for 100 ms, so very large repaints still move. A refusal (bad CRC, sequence gap) or a 400 ms silence restarts with HELLO and a full repaint. The session token lets a reconnect to the same receiver reuse the confirmed model. Stock `02` packets still work on 0.8 and 0.9 and draw through the same framebuffer.
 
-The [receiver patch](../firmware/link-frames.patch) applies to Link `4adc7e9`. Build it with `scripts/build-receiver.sh`.
+The [receiver patch](../firmware/link-frames.patch) applies to Link `4adc7e9`. Build it with `scripts/build-receiver.sh`. From 0.9 the receiver is called **FM-1 Desktop Connector**: it shows up over USB-MIDI under that name, its own screen and update loader say FM-1 Desktop, and the package is `fm1-desktop-connector-VERSION.fwsc`. Its identity (`FM-1_984N`) and settings tag are Link's, so it installs and keeps settings like Link. The app also recognizes stock Link and receiver 0.8 by their names. The connector is a GPL-3.0 derivative of [Link](https://github.com/zvenson/vibe-link) and keeps its license and source availability. Because the Web Player's controller profile matches the name "VIBE FM Link", the Web Player no longer maps the connector's controls on its own.
 
 ### Stock Link
 
@@ -78,7 +78,7 @@ Stock Link accepts absolute RLE/literal RGB565 spans of at most 128 bytes and re
 `fm1-desktop link-check [--lcd-clock N] [--port NAME] [FILE.wasm]` drives a receiver over CoreMIDI. It reports handshake time, full-screen test card time, small-change latency, animation one frame at a time, and a live replay of the firmware's frames at the session's 60 Hz draw times (firmware and panel frame rates, USB rate, frame-to-panel latency). On 0.9 it adds the receiver's counters for both animation phases. The emulator can stand in for an FM-1 live:
 
 ```sh
-FM1_LCD_TIMED=1 FM1_USB_OUT_SLOTS=12 FM1_NO_PLAY=1 fm1-live --fwsc vibe-fm-link-0.9.fwsc --usb --remote 0 --headless &
+FM1_LCD_TIMED=1 FM1_USB_OUT_SLOTS=12 FM1_NO_PLAY=1 fm1-live --fwsc fm1-desktop-connector-0.9.fwsc --usb --remote 0 --headless &
 fm1-desktop link-check --port '(emu)' FIRMWARE.wasm
 ```
 
