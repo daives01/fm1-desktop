@@ -13,7 +13,7 @@ cargo test --locked
 cargo build --locked
 bin="${CARGO_TARGET_DIR:-target}/debug/fm1-desktop"
 "$bin" replay "$synth" "$seq" "$synth" "$seq"
-"$bin" mirror-bench
+"$bin" link-bench
 "$bin" import "$synth" "$seq"
 "$bin" --scene fixture --script scripts/switch.json --snap "$FM1_ACCEPT_DIR/scene.png" \
   --tree "$FM1_ACCEPT_DIR/scene.json" --tree-at 0.12,0.26,0.45 --frames 30

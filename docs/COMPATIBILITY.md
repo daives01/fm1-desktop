@@ -4,7 +4,7 @@
 
 The Rune UI consumes the newest rendered frame from one slot. A firmware worker owns compiled Wasm, its isolated store, parameter and stage state, and a bounded input queue. Wasmtime executes the SDK's original shared-memory ABI on Apple Silicon. The interpreter/JIT for WL82 raw firmware remains the responsibility of `fm1-live`. A bounded four-module cache accelerates returning to a firmware while retaining clean instances on every switch.
 
-CoreAudio's callback reads a stereo SPSC ring. It performs no guest calls, allocations, I/O or locking. The firmware worker runs 128-frame blocks, aims for about 20 ms audio ahead and schedules display draws at up to 30 Hz. It bounds guest execution with a Wasmtime epoch deadline and accepts trusted firmware with supported imports. MIDI discovery and display ACK processing run on a separate thread. Unplug or control queue overflow clears held control state. A switch stops the previous stream, retires its worker off the UI thread and waits for the save before starting the next session.
+CoreAudio's callback reads a stereo SPSC ring. It performs no guest calls, allocations, I/O or locking. The firmware worker runs 128-frame blocks, aims for about 20 ms audio ahead and schedules display draws at up to 30 Hz. It bounds guest execution with a Wasmtime epoch deadline and accepts trusted firmware with supported imports. MIDI discovery, controls and the display link run on one hub thread. Unplug or control queue overflow clears held control state. A switch stops the previous stream, retires its worker off the UI thread and waits for the save before starting the next session.
 
 ### Player parity
 
@@ -30,37 +30,76 @@ The SDK emulator and the served Player were inspected separately on 2026-12-05. 
 
 ## Mirror design
 
-Stock Link accepts absolute RLE/literal RGB565 spans, then returns an unsequenced ACK. The app compares its newest frame to acknowledged pixels and keeps only one packet in flight. It joins spans across tiny gaps where practical and lets one small new change jump the repaint at the next ACK. The sweep resumes immediately to avoid starvation. The first missing ACK triggers a 3.2 s quiet period after a 250 ms timeout. That clears the receiver's 3 s mirror mode and invalidates the host's panel estimate. Stock ACKs carry no sequence or CRC, so a late ACK cannot be unambiguously associated with a packet. Recovery deliberately favors avoiding duplicate ACK ambiguity over fast resumption.
+The display link has two protocols on the same USB-MIDI endpoint. On connect the app sends a Link frames HELLO four times, 250 ms apart. A receiver that answers streams frames. Any other receiver gets the stock protocol.
 
-Display sends only to matched input/output Link endpoint names and uses complete SysEx packets of at most 128 bytes. Incoming controls have a separate queue and do not wait for a display ACK. `FM1_LINK_TRACE=1` records host byte counts and time to ACK without collecting MIDI payloads.
+### Link frames (receiver 0.8)
 
-The private batch design carries a 14-bit sequence, CRC-16, rectangle records and packed RGB565. It cut the previously recorded timed sparse-rectangle workload to 35 wire bytes / about 3 ms. Irregular overlays went from around 94 ms stock to 40 ms in those earlier tests. Those results used the fork and a larger virtual cap. The reference also lost 11 of 16 batches when sent open-loop. A receiver with one receive slot cannot safely offer a larger transmit window without a bounded receive queue and explicit credit or cumulative confirmation. Packed RGB565 reduces color bytes from 3 per pixel to 16/7, and palette blocks can help narrow-color UI. Neither alone removes per-packet ACK overhead. A full-screen noise frame remains a poor fit for stock MIDI.
+Messages are SysEx `F0 7D 56 4C cmd … F7`. Numbers are big-endian groups of 7-bit digits.
 
-The newer Dinghy USB implementation has EP1 MIDI, EP4 USB audio, and optional CDC EP2 interrupt/EP3 bulk (64 bytes per bulk packet). A candidate transport can use that CDC bulk data path on a supported firmware variant or add a separately enumerated vendor interface. Both require receiver work, flow control, command prioritization and a Mac-side transport. CDC could preserve class drivers, but its console and display framing must be coordinated. A vendor interface requires verifying macOS interface ownership, available endpoint/FIFO resources and rescue enumeration. Existing firmware provides neither a display stream on CDC nor an IP link. The deployment dependency for a new image is the Linux x86_64 JieLi toolchain, AC79 BSP and board-specific package/rollback validation. The next hardware experiment should use the 128-byte stock measurements as its baseline, with the current rescue image and older variant available before any authorized flash. [Dinghy USB source](https://github.com/zvenson/dinghy/blob/main/firmware/src/usb.c), [Link build requirements](https://github.com/zvenson/vibe-link/blob/4adc7e9/README.md)
+| Command | Direction | Body |
+| --- | --- | --- |
+| `08` HELLO | host → FM-1 | — |
+| `09` WELCOME | FM-1 → host | version 1, receive capacity (3), session token (3), next sequence (2) |
+| `0A` UPDATE | host → FM-1 | sequence (2), flags (bit 0 = show), first pixel (3), 8→7 packed payload, CRC-16/CCITT (3) |
+| `0B` ACK | FM-1 → host | sequence (2), status (0 taken, 1 refused) |
+| `0C` LCD CLOCK | host → FM-1 | SPI divider 1–8 (60 MHz ÷ (n + 1)) |
+| `0D` SHOWN | FM-1 → host | sequence (2) of the newest update on the panel |
+
+The payload is a stream of pixel operations from the first pixel in raster order. Colors are RGB565 little-endian. Each update starts with an empty 64-slot color cache and a zero last color, so any update decodes on its own.
+
+| Op | Meaning |
+| --- | --- |
+| `00–3F` | skip n + 1 pixels |
+| `40–7F` | repeat the last color n + 1 times |
+| `80–BF` | one pixel from cache slot n |
+| `C0–DF` | copy n + 1 pixels from the row above |
+| `E0–EF` | n + 1 literal colors, each stored in slot `(r·3 + g·5 + b·7) & 63` |
+| `F0 / F1 / F2 hi lo` | long skip / repeat / copy-above of (hi·256 + lo) + 1 pixels |
+
+The receiver's USB interrupt moves frames messages into a 16 KiB ring and holds the endpoint (USB NAK) when the ring is nearly full, so the host can never overrun it. The main loop decodes into a 240 × 240 framebuffer and tracks dirty 8-pixel columns per row. When an update carries the show flag, or after 100 ms of unshown changes, it sends each band of rows with the same dirty columns to the LCD as one window per column run and answers SHOWN. A complete frame therefore appears in one sweep instead of wiping down as packets arrive. USB is polled at 10 kHz instead of 2 kHz, and the receiver drops USB audio, so the device keeps the identity of the stock MIDI build.
+
+The host keeps a model of the receiver's framebuffer, confirmed by ACKs, and up to 8 KiB of unacknowledged updates in flight. Each new firmware frame replaces the target. The encoder resumes from a round-robin cursor, so stale pixels are never sent. Each message stays at or under 680 bytes: the FM-1 refuses longer SysEx (at about 750 bytes over CoreMIDI and USB, regardless of content or rate), which the emulator does not reproduce and the simulated receiver in the tests does. It sets the show flag when the target is fully sent, and at least every 40 ms during long repaints. A refusal (bad CRC, sequence gap) or a 400 ms silence restarts with HELLO and a full repaint. The session token lets a reconnect to the same receiver reuse the confirmed model. Stock `02` packets still work on 0.8 and draw through the same framebuffer.
+
+The [receiver patch](../firmware/link-frames.patch) applies to Link `4adc7e9`. Build it with `scripts/build-receiver.sh`.
+
+### Stock Link
+
+Stock Link accepts absolute RLE/literal RGB565 spans of at most 128 bytes and returns an unsequenced ACK. The app keeps one packet in flight, joins spans across tiny gaps or up to 48 flat pixels and lets one small new change jump the repaint at the next ACK. The first missing ACK triggers a 3.2 s quiet period after a 250 ms timeout, which clears the receiver's 3 s mirror mode and invalidates the host's panel estimate.
 
 ## Verification
 
-`mirror-bench` compares row spans with coalesced spans in a deterministic model. It records first visible and settled times, ACK p95, packets, bytes, and host encode/decode wall time. The model assumes 3 ms per ACK and stands apart from timed virtual LCD or hardware. Regression tests cover mixed RGB565 tokens at arbitrary offsets, stale queued frames under overload, loss, restart and full repaint convergence.
+`cargo test` covers the codec against random and structured scenes, the wire format and CRC, and the stream against a simulated receiver with lost messages, refusals, reconnects and frame replacement.
 
-| Modeled workload | Row spans | Coalesced spans | SysEx bytes, rows → coalesced |
-| --- | ---: | ---: | ---: |
-| Sparse rectangle | 48 ms | 48 ms | 400 → 400 |
-| Irregular overlay | 1,014 ms | 312 ms | 12,980 → 12,164 |
-| Full noise switch | 5,040 ms | 4,431 ms | 189,600 → 187,570 |
-| Lost first ACK / resync | 4,008 ms | 3,774 ms | 14,470 → 13,793 |
+`fm1-desktop link-bench [FILE.wasm ...]` compares wire bytes and messages for stock and frames on a synthetic waveform and on rendered firmware frames.
 
-First visible was 3 ms in all four model workloads. Real input-to-photon includes guest execution, queues and LCD behavior and must be measured separately. At 12 MHz SPI, the 240 × 240 RGB565 pixel payload alone takes about 76.8 ms. An ACK measures completion reported by the receiver. Use actual pixel observation for input-to-first-visible and settled response.
+`scripts/emulate-link.sh` runs the real encoder against the 0.8 receiver in the timed `fm1-live` emulator (with [the USB slot patch](../firmware/emulator-usb-slots.patch)) and checks every ACK and the final LCD contents pixel for pixel.
 
-```sh
-FM1_DESKTOP_BIN="$PWD/target/debug/fm1-desktop" \
-  FM1_LIVE_BIN=/absolute/path/to/fm1-live \
-  LINK_FWSC=/absolute/path/to/vibe-fm-link-0.4.fwsc \
-  FM1_VIRTUAL_DIR=/tmp/fm1-virtual ./scripts/virtual-link.sh
-```
+`fm1-desktop link-check [--lcd-clock N] [FILE.wasm]` drives a connected receiver over CoreMIDI and reports handshake time, full-screen test card time, small-change latency and animation rate from SHOWN replies.
 
-The timed virtual integration sends the real Rust encoder's 128-byte stock spans through emulated USB to stock Link. It warms up mirror mode first, checks every ACK against the schedule and compares the final LCD readback at RGB565 precision. On this Mac it measured **170/170 ACKs**, **79 ms** for the startup clear, **4 ms p50**, **6 ms p95**, and **zero wrong pixels**. A first attempt with 12 ms packet spacing during the startup clear dropped six packets. That is why virtual acceptance and the app both wait through startup, by explicit scheduled slack in the trace and by ACK in production.
+| Emulated 0.8 receiver, 15 MHz LCD | Result |
+| --- | --- |
+| Full-screen test card, first paint | 69–111 ms |
+| 16 × 16 change, update to SHOWN | 1.9 ms median |
+| Felucca animation | 59 ms median, 21 fps |
+| JIANT FM animation | 23 ms median, 41 fps |
+| LCD contents after every run | exact |
 
-The physical 512-byte corruption and working 128-byte setup were user observations. No device was flashed or used for physical timing in this task. The timed emulated receiver demonstrates codec and receiver interoperation. Physical CoreMIDI endpoint pairing, sustained control response during repaint, device-specific serial limits and exact recovery time remain to be measured.
+| FM-1 (Felucca) with 0.8 receiver, 15 MHz LCD | Result |
+| --- | --- |
+| Handshake | 6 ms |
+| Full-screen test card, first paint | 71 ms |
+| 16 × 16 change, update to SHOWN | 1.8 ms median, 2.1 ms worst |
+| JIANT FM animation | 29 ms median, 32 fps, 217 KB/s |
+| Ghoulbox animation | 115 ms median, 9.7 fps, 188 KB/s |
+| Resyncs | 0 |
+
+A 15 KiB window measured the same as 8 KiB. LCD divider 2 raised JIANT FM to 35 fps; the default stays at 3.
+
+Frames uses 1.7–3.2× fewer bytes than stock and about two messages per frame instead of about 275 packets. A full-screen repaint is bound by the LCD bus: 61 ms of pixel data at 15 MHz, 31 ms at 30 MHz.
+
+### Firmware switch diagnostics
+
+The app writes startup phases and the first Link display acknowledgment to `session.log` in its application data folder (or `FM1_HOME`). It rotates one older log at 256 KiB. `FM1_SESSION_TRACE=1` also prints these messages to stderr. The window shows each startup phase and retains the previous display during a switch.
 
 ### Apple Silicon results
 
@@ -68,16 +107,7 @@ The release build replayed JIANT FM and Felucca, then returned to both with cach
 
 A separate 48 kHz CoreAudio run on the release bundle delivered 49,152 and 48,640 samples per channel after the converted firmware boots, with **zero underrun callbacks** for both. The two cold boots, playback and teardown took **4.53 s wall time**, **2.05 s user CPU** and **0.09 s system CPU** together. The scripted native Rune window switched the two SDK examples and stopped cleanly. Headless snapshots exercised the framebuffer and SDK stage texture with Metal.
 
-The virtual repaint model introduced an eight-pixel marker near the far end of a noisy full frame. Prioritizing the new marker cut first-visible response from **4,401 ms to 3 ms** in that model, with settled response changing from **4,401 ms to 4,404 ms**. The test models one 3 ms ACK per packet and isolates the repaint scheduling effect.
-
-The optional CoreMIDI loopback test uses a uniquely named virtual device. It checks a 128-byte-or-smaller display packet, receives a mapped encoder event during the outstanding display ACK and releases the next display packet only after acknowledgment.
-
-```sh
-cargo test --locked virtual_coremidi -- --ignored
-```
-
-Use `scripts/native-switch.json` with Rune's `--window-script` against a library containing only the two SDK examples to reproduce the native sequence. Set `FM1_SESSION_TRACE=1` for boot and stop timestamps. Set `FM1_LINK_PORT` to an exact Link endpoint name to select a specific display when multiple controllers are available.
-
+Use `scripts/native-switch.json` with Rune's `--window-script` against a library containing only the two SDK examples to reproduce the native sequence. Set `FM1_SESSION_TRACE=1` for boot and stop timestamps.
 
 ### Catalog snapshot
 

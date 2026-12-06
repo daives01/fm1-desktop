@@ -1,7 +1,9 @@
 use crate::{
     catalog,
     firmware::{self, BLOCK, Event, Firmware},
-    midi, mirror,
+    link::{self, Frame},
+    midi::Controls,
+    session_log,
 };
 use anyhow::{Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -17,10 +19,39 @@ use std::{
     time::{Duration, Instant},
 };
 
+const AUDIO_BLOCKS_PER_TURN: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Idle,
+    Busy,
+    Running,
+    Fault,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub text: String,
+    pub tone: Tone,
+}
+
+impl Status {
+    pub fn new(tone: Tone, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone,
+        }
+    }
+
+    pub fn fault(error: &anyhow::Error) -> Self {
+        Self::new(Tone::Fault, format!("{error:#}"))
+    }
+}
+
 #[derive(Default)]
 pub struct Updates {
     pub rgba: Option<Vec<u8>>,
-    pub status: Option<String>,
+    pub status: Option<Status>,
     pub stage_size: Option<(u32, u32)>,
     pub stage: Option<Vec<u8>>,
     pub parameters: Option<Vec<firmware::Parameter>>,
@@ -30,14 +61,14 @@ pub struct Session {
     pub underruns: Arc<AtomicU64>,
     pub rendered: Arc<AtomicU64>,
     pub played: Arc<AtomicU64>,
-
-    pub mirror_on: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     overflow: Arc<AtomicBool>,
     tx: SyncSender<Event>,
     worker: Option<JoinHandle<()>>,
     active: Arc<AtomicBool>,
 }
+
+pub type Display = Box<dyn Fn(Frame) + Send>;
 fn audio_output(
     mut ring: Consumer<[f32; 2]>,
     underruns: Arc<AtomicU64>,
@@ -100,7 +131,7 @@ fn audio_output(
 }
 struct Worker {
     updates: Arc<Mutex<Updates>>,
-    picture: Arc<Mutex<Option<Arc<Vec<u16>>>>>,
+    display: Display,
     stop: Arc<AtomicBool>,
     overflow: Arc<AtomicBool>,
     audio_ready: Arc<AtomicBool>,
@@ -111,31 +142,27 @@ struct Worker {
 impl Session {
     pub fn start(
         path: PathBuf,
-        mirror: bool,
         previous: Option<Self>,
+        display: Display,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
         let (tx, rx) = sync_channel(512);
         let (producer, consumer) = RingBuffer::new(4096);
         let updates = Arc::new(Mutex::new(Updates::default()));
-        let picture = Arc::new(Mutex::new(None));
         let underruns = Arc::new(AtomicU64::new(0));
         let rendered = Arc::new(AtomicU64::new(0));
         let played = Arc::new(AtomicU64::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let overflow = Arc::new(AtomicBool::new(false));
-        let mirror_on = Arc::new(AtomicBool::new(mirror));
         let audio_ready = Arc::new(AtomicBool::new(false));
         let audio_error = Arc::new(AtomicBool::new(false));
         let active = Arc::new(AtomicBool::new(false));
         let audio = active.clone();
         let count = played.clone();
         let cuts = underruns.clone();
-        let midi_tx = tx.clone();
-        let midi_mirror = mirror_on.clone();
         let background = Worker {
             updates: updates.clone(),
-            picture: picture.clone(),
+            display,
             stop: stop.clone(),
             overflow: overflow.clone(),
             audio_ready,
@@ -143,12 +170,24 @@ impl Session {
             wake: Box::new(wake),
             rendered: rendered.clone(),
         };
+        let requested = Instant::now();
         let worker = thread::spawn(move || {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let name = name.replace(['\n', '\r'], " ");
+            session_log::write(format_args!("{name}: switch requested"));
+            if previous.is_some() {
+                background.status(Status::new(Tone::Busy, "Stopping previous firmware…"));
+            }
             drop(previous);
+            session_log::write(format_args!(
+                "{name}: previous session retired in {:.0} ms",
+                requested.elapsed().as_secs_f64() * 1000.
+            ));
             if background.stop.load(Relaxed) {
                 return;
             }
             let began = Instant::now();
+            background.status(Status::new(Tone::Busy, "Opening audio…"));
             let (stream, rate, label) = match audio_output(
                 consumer,
                 cuts,
@@ -168,44 +207,45 @@ impl Session {
                 return;
             }
             audio.store(stream.is_some(), Relaxed);
-            let midi = {
-                let (picture, stop, overflow) = (
-                    background.picture.clone(),
-                    background.stop.clone(),
-                    background.overflow.clone(),
-                );
-                thread::spawn(move || {
-                    midi::run(
-                        midi_tx,
-                        picture,
-                        stop,
-                        midi_mirror,
-                        overflow,
-                        std::env::var("FM1_LINK_PORT").ok(),
-                    )
-                })
+            session_log::write(format_args!(
+                "{name}: audio ready in {:.0} ms",
+                began.elapsed().as_secs_f64() * 1000.
+            ));
+            background.status(Status::new(Tone::Busy, "Loading firmware…"));
+            let run_start = Instant::now();
+            let output = Output {
+                ring: producer,
+                rate,
+                label,
+                silent: stream.is_none(),
             };
-            if let Err(e) =
-                background.run(path, rate, &label, rx, producer, stream.is_none(), began)
-            {
-                background.status(format!("{e:#}"));
+            if let Err(e) = background.run(path, rx, output, requested) {
+                background.status(Status::fault(&e));
             }
             background.audio_ready.store(false, Relaxed);
             background.stop.store(true, Relaxed);
             drop(stream);
-            let _ = midi.join();
+            session_log::write(format_args!(
+                "{name}: worker ended after {:.0} ms",
+                run_start.elapsed().as_secs_f64() * 1000.
+            ));
         });
         Self {
             updates,
             underruns,
             rendered,
             played,
-            mirror_on,
             stop,
             overflow,
             tx,
             worker: Some(worker),
             active,
+        }
+    }
+    pub fn controls(&self) -> Controls {
+        Controls {
+            events: self.tx.clone(),
+            panic: self.overflow.clone(),
         }
     }
     pub fn event(&self, event: Event) {
@@ -228,28 +268,42 @@ impl Drop for Session {
         }
     }
 }
+struct Output {
+    ring: rtrb::Producer<[f32; 2]>,
+    rate: u32,
+    label: String,
+    silent: bool,
+}
+
 impl Worker {
-    fn status(&self, status: String) {
-        if std::env::var_os("FM1_SESSION_TRACE").is_some() {
-            eprintln!("FM-1 session: {status}");
-        }
+    fn status(&self, status: Status) {
+        session_log::write(format_args!("{}", status.text));
         self.updates.lock().unwrap().status = Some(status);
         (self.wake)();
     }
     fn run(
         &self,
         path: PathBuf,
-        rate: u32,
-        label: &str,
         rx: Receiver<Event>,
-        mut ring: rtrb::Producer<[f32; 2]>,
-        silent: bool,
+        output: Output,
         started: Instant,
     ) -> Result<()> {
+        let Output {
+            mut ring,
+            rate,
+            label,
+            silent,
+        } = output;
+        let boot = Instant::now();
         let bytes = catalog::bytes(&path)?;
         let mut fw = Firmware::boot(&bytes, &catalog::state(&bytes), rate)?;
+        session_log::write(format_args!(
+            "Firmware booted in {:.0} ms",
+            boot.elapsed().as_secs_f64() * 1000.
+        ));
         let mut block = [[0.; 2]; BLOCK];
         let mut draw = Instant::now();
+        let draw_interval = Duration::from_micros(16_667);
 
         let mut clock = draw;
         let mut save = draw + Duration::from_secs(2);
@@ -267,9 +321,10 @@ impl Worker {
             if self.audio_error.swap(false, Relaxed) {
                 fallback = true;
                 self.audio_ready.store(false, Relaxed);
-                self.status(
-                    "Silent · audio device disconnected. Restart firmware to reopen it.".into(),
-                );
+                self.status(Status::new(
+                    Tone::Fault,
+                    "Silent · audio device disconnected. Restart firmware to reopen it.",
+                ));
             }
             if self.overflow.swap(false, Relaxed) {
                 while rx.try_recv().is_ok() {}
@@ -302,7 +357,10 @@ impl Worker {
                 }
             } else {
                 let ahead = (rate as usize / 50).min(2048);
-                while ring.slots() >= 4096 - ahead + BLOCK && !self.stop.load(Relaxed) {
+                for _ in 0..AUDIO_BLOCKS_PER_TURN {
+                    if ring.slots() < 4096 - ahead + BLOCK || self.stop.load(Relaxed) {
+                        break;
+                    }
                     fw.audio(&mut block)?;
                     for frame in block {
                         let _ = ring.push(frame);
@@ -311,27 +369,16 @@ impl Worker {
                 self.audio_ready.store(true, Relaxed);
             }
             if now >= draw {
-                draw = now + Duration::from_millis(33);
+                draw = now + draw_interval;
                 let pic = fw.picture()?;
                 have_link_screen |= pic.link.is_some();
                 let changed = last_screen != pic.screen;
-                let link = pic.link.or_else(|| {
-                    (!have_link_screen && changed).then(|| {
-                        (0..mirror::PIXELS)
-                            .map(|i| {
-                                let x = i % mirror::SIDE;
-                                let y = i / mirror::SIDE;
-                                if (40..200).contains(&y) {
-                                    pic.screen[(y - 40) * 2 * firmware::WIDTH + x * 2]
-                                } else {
-                                    0
-                                }
-                            })
-                            .collect()
-                    })
-                });
+                let link = pic
+                    .link
+                    .map(Frame::from)
+                    .or_else(|| (!have_link_screen && changed).then(|| letterbox(&pic.screen)));
                 if let Some(link) = link {
-                    *self.picture.lock().unwrap() = Some(Arc::new(link));
+                    (self.display)(link);
                 }
                 let stage_changed = pic.stage.is_some_and(|stage| {
                     if last_stage == stage {
@@ -354,9 +401,12 @@ impl Worker {
                 self.rendered.fetch_add(1, Relaxed);
                 if first {
                     first = false;
-                    self.status(format!(
-                        "{label} · first frame {:.0} ms",
-                        started.elapsed().as_secs_f64() * 1000.
+                    self.status(Status::new(
+                        if silent { Tone::Fault } else { Tone::Running },
+                        format!(
+                            "{label} · first frame {:.0} ms",
+                            started.elapsed().as_secs_f64() * 1000.
+                        ),
                     ));
                 } else if changed || stage_changed || params_changed {
                     (self.wake)();
@@ -368,6 +418,24 @@ impl Worker {
             }
             thread::sleep(Duration::from_millis(1));
         }
-        fw.save()
+        let save = Instant::now();
+        let result = fw.save();
+        session_log::write(format_args!(
+            "Firmware saved in {:.0} ms",
+            save.elapsed().as_secs_f64() * 1000.
+        ));
+        result
     }
+}
+
+pub fn letterbox(screen: &[u16]) -> Frame {
+    let top = (link::SIDE - firmware::HEIGHT / 2) / 2;
+    (0..link::PIXELS)
+        .map(|i| {
+            let (x, y) = (i % link::SIDE, i / link::SIDE);
+            y.checked_sub(top)
+                .filter(|row| *row < firmware::HEIGHT / 2)
+                .map_or(0, |row| screen[row * 2 * firmware::WIDTH + x * 2])
+        })
+        .collect()
 }

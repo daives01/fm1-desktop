@@ -1,0 +1,116 @@
+diff --git a/crates/fm1-live/src/main.rs b/crates/fm1-live/src/main.rs
+index 924b44f..aa7acdb 100644
+--- a/crates/fm1-live/src/main.rs
++++ b/crates/fm1-live/src/main.rs
+@@ -1298,7 +1298,11 @@ fn usb_headless(m: &mut Machine, sends: &mut VecDeque<(u64, Vec<u8>)>) {
+     while sends.front().is_some_and(|(t, _)| *t <= now) {
+         let (_, msg) = sends.pop_front().unwrap();
+         println!("[{now:6} ms] usb out: {}", hex(&msg));
+-        m.soc.usb.midi_send(&msg);
++        if std::env::var_os("FM1_USB_TILE_CDC").is_some() && msg.starts_with(&[0xf0,0x7d,0x56,0x4c,6]) {
++            m.soc.usb.serial_send(&msg);
++        } else {
++            m.soc.usb.midi_send(&msg);
++        }
+     }
+     for ev in m.soc.usb.events.drain(..) {
+         println!("[{now:6} ms] usb: {ev:?}");
+diff --git a/crates/fm1-soc/src/lib.rs b/crates/fm1-soc/src/lib.rs
+index 2ab57f5..5a5f554 100644
+--- a/crates/fm1-soc/src/lib.rs
++++ b/crates/fm1-soc/src/lib.rs
+@@ -819,7 +819,8 @@ impl Soc {
+     /// A USB cable to a host (usb.rs): the SIE answers, and a frame every millisecond.
+     pub fn usb_plug(&mut self) {
+         self.usb.plug(self.periph.hz);
+-        self.periph.usb_period = (self.periph.hz / 1000).max(1);
++        self.usb.out_slots = std::env::var("FM1_USB_OUT_SLOTS").ok().and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
++        self.periph.usb_period = (self.periph.hz / 1000 / u64::from(self.usb.out_slots)).max(1);
+         self.periph.usb_next = self.periph.cycles + self.periph.usb_period;
+         self.periph.next_due = 0;
+     }
+diff --git a/crates/fm1-soc/src/usb.rs b/crates/fm1-soc/src/usb.rs
+index 37c1447..f15614d 100644
+--- a/crates/fm1-soc/src/usb.rs
++++ b/crates/fm1-soc/src/usb.rs
+@@ -255,6 +255,10 @@ pub struct Usb {
+     midi_in_ep: u8,
+     midi_out_ep: u8,
+     out_q: VecDeque<[u8; 4]>,
++    serial_out: VecDeque<u8>,
++    /// Bulk OUT chances per millisecond (FM1_USB_OUT_SLOTS): a real host fits many in a frame.
++    pub out_slots: u32,
++    slot: u32,
+     in_q: VecDeque<[u8; 4]>,
+     rx_sysex: Vec<u8>,
+     /// USB audio: the rate to record at (`audio_record`), the stream found, where it is.
+@@ -292,6 +296,7 @@ impl Usb {
+     /// (what was asked for, the samples so far and their counts).
+     pub fn keep_recording(&mut self, old: &mut Usb) {
+         self.audio_want = old.audio_want;
++        self.out_slots = old.out_slots;
+         self.audio = std::mem::take(&mut old.audio);
+         (self.audio_rate, self.audio_packets, self.audio_empty, self.audio_underruns) =
+             (old.audio_rate, old.audio_packets, old.audio_empty, old.audio_underruns);
+@@ -692,6 +697,19 @@ impl Usb {
+         self.out_q.extend(usb_midi_packets(msg));
+     }
+ 
++    /// Bytes for the experimental receiver's CDC data endpoint.
++    pub fn serial_send(&mut self, bytes: &[u8]) {
++        self.serial_out.extend(bytes);
++    }
++
++    fn serial_frame(&mut self, dma: &mut dyn Dma) {
++        if self.serial_out.is_empty() { return; }
++        let bytes: Vec<_> = self.serial_out.iter().take(64).copied().collect();
++        if self.dev_out(dma, self.addr, 3, &bytes) == Reply::Ack {
++            self.serial_out.drain(..bytes.len());
++        }
++    }
++
+     /// Bytes waiting to go to the device.
+     pub fn midi_pending(&self) -> usize {
+         self.out_q.len()
+@@ -721,6 +739,14 @@ impl Usb {
+ 
+     /// One millisecond on the bus. `pullup`: USB_IO_CON0 bit 6.
+     pub fn frame(&mut self, dma: &mut dyn Dma, pullup: bool) {
++        let slots = self.out_slots.max(1);
++        self.slot = (self.slot + 1) % slots;
++        if self.slot != 0 {
++            if self.host == HostState::Configured && self.cable && pullup {
++                self.midi_out_slot(dma);
++            }
++            return;
++        }
+         self.frames += 1;
+         let present = self.cable && pullup && self.con0() & 1 != 0;
+         if !present {
+@@ -757,6 +783,7 @@ impl Usb {
+             HostState::Enum(step) => self.enumerate(dma, step),
+             HostState::Configured => {
+                 self.midi_frame(dma);
++                self.serial_frame(dma);
+                 self.audio_frame(dma);
+             }
+             _ => {}
+@@ -941,6 +968,18 @@ impl Usb {
+         }
+     }
+ 
++    fn midi_out_slot(&mut self, dma: &mut dyn Dma) {
++        let addr = self.addr;
++        if self.midi_out_ep != 0 && !self.out_q.is_empty() {
++            let n = self.out_q.len().min(16);
++            let data: Vec<u8> = self.out_q.iter().take(n).flatten().copied().collect();
++            if self.dev_out(dma, addr, (self.midi_out_ep & 0xf) as usize, &data) == Reply::Ack {
++                self.out_q.drain(..n);
++                self.out_packets += 1;
++            }
++        }
++    }
++
+     fn midi_frame(&mut self, dma: &mut dyn Dma) {
+         let addr = self.addr;
+         if self.midi_out_ep != 0 && !self.out_q.is_empty() {

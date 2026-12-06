@@ -1,0 +1,534 @@
+diff --git a/firmware/src/link.c b/firmware/src/link.c
+index a218832..cf62aa3 100644
+--- a/firmware/src/link.c
++++ b/firmware/src/link.c
+@@ -30,6 +30,10 @@ static void app_idle(void);
+ static void link_sysex(const unsigned char *b, unsigned int n);
+ #define APP_SYSEX link_sysex                    /* (0.3) the host's page and encoders: F0 7D 56 4C 01 … F7 (Protokoll 15c) */
+ #define SX_FRAME_MAX 4096u                      /* (0.4) the host's picture comes in pieces of up to 4 KB */
++#define LINK_STREAM 1                           /* (0.8) Link frames: usb.c streams them into a ring, link_frames.h */
++#define USB_POLL_DIV 1u                         /* (0.8) USB at 10 kHz: up to 640 KB/s in (this firmware makes no sound) */
++#define FELUCCA_UAC 0                           /* (0.8) no USB audio input: there is no sound to record */
++#define LCD_BAUD 3u                             /* (0.8) 15 MHz; the host may ask for more (link_frames.h, 0C) */
+ #include "platform.c"
+ 
+ /* ---- the sound: none. The buffer stays silent (platform.c clears it). */
+@@ -100,27 +104,10 @@ static uint32_t l_on, l_ser, l_hot_t[7];
+  *      t 0..63 = t + 1 pixels of one colour, t 64..127 = t - 63 pixels one by one, a colour = RGB565 in 3 bytes (2+7+7 bits).
+  *      Drawn row piece by row piece as it comes; every message answered F0 7D 56 4C 03 F7 once drawn (the host sends the
+  *      next one then: the platform keeps one message at a time). No message for 3 s, or 00 / 01: the screen of its own. */
+-static uint32_t m_on, m_ms, m_nb, m_n;
+-static uint16_t m_row[2][240];                  /* (two: one goes out by DMA while the next one fills) */
++static uint32_t m_on, m_ms, m_n;
+ static uint16_t m_col(const unsigned char *c)   /* (the panel takes a pixel's two bytes the other way round, as gfx.c's canvas keeps them) */
+ { uint32_t v = (uint32_t)(c[0] & 3u) << 14 | (uint32_t)c[1] << 7 | c[2]; return (uint16_t)(v >> 8 | (v & 255u) << 8); }
+-static void m_rx(const unsigned char *b, unsigned int n)
+-{
+-    uint32_t i, k = 7, x0, x, y;
+-    if (n < 7u || (i = (uint32_t)b[4] << 14 | (uint32_t)b[5] << 7 | b[6]) >= 240u * 240u) return;
+-    y = i / 240u; x0 = x = i % 240u;
+-    while (k < n && y < 240u) {
+-        uint32_t t = b[k++], cnt = t < 64u ? t + 1u : t - 63u;
+-        uint16_t c = 0;
+-        if (t < 64u) { if (k + 3u > n) break; c = m_col(b + k); k += 3u; }
+-        for (; cnt && y < 240u; cnt--) {
+-            if (t >= 64u) { if (k + 3u > n) break; c = m_col(b + k); k += 3u; }
+-            m_row[m_nb][x++] = c;
+-            if (x == 240u) { lcd_blit(x0, y, 240u - x0, 1, m_row[m_nb] + x0); m_nb ^= 1u; x0 = x = 0; y++; }
+-        }
+-    }
+-    if (x > x0 && y < 240u) { lcd_blit(x0, y, x - x0, 1, m_row[m_nb] + x0); m_nb ^= 1u; }
+-}
++#include "link_frames.h"
+ static void m_ack(void)
+ {
+ #ifndef DINGHY_HOST
+@@ -134,7 +121,7 @@ static void link_sysex(const unsigned char *b, unsigned int n)   /* (from platfo
+     uint32_t i = 4, f, k;
+     char *dst[15];
+     if (n < 4u || b[1] != 0x56u || b[2] != 0x4Cu) return;
+-    if (b[3] == 0x02u) { if (!m_on) lcd_fill(0, 0, 240, 240, C_BLACK); m_on = 1; m_ms = fm1_ms; m_n++; m_rx(b, n); m_ack(); return; }   /* (0.4) */
++    if (b[3] == 0x02u) { if (!m_on) lf_blank(); m_on = 1; m_ms = fm1_ms; m_n++; lf_legacy(b, n); m_ack(); return; }   /* (0.4; 0.8: through the framebuffer) */
+     m_on = 0;
+     if (b[3] == 0x00u) { l_on = 0; l_ser++; return; }  /* the host has nothing to show */
+     if (b[3] != 0x01u) return;
+@@ -201,7 +188,7 @@ static void midi_in(void)
+         else if (st == 0xFCu) clk_run = 0;
+     }
+ }
+-static void app_idle(void) { if (idle_ok) midi_in(); }
++static void app_idle(void) { if (idle_ok) { midi_in(); lf_pump(); } }
+ #ifdef DINGHY_HOST
+ static int usb_ok(void) { return 1; }
+ #else
+@@ -314,8 +301,14 @@ static void app_main(void)
+         fm1_led_key(BTN_OCT_DOWN, oct < 0); fm1_led_key(BTN_OCT_UP, oct > 0);
+ 
+         idle_ok = 1;
++        lf_pump();
+         if (m_on && (!usb_ok() || fm1_ms - m_ms > 3000u)) m_on = 0;   /* (0.4: the host's picture gone quiet) */
+-        if (m_on) { mirrored = 1; goto drawn; }   /* (the host's picture fills the screen) */
++        if (m_on) {                             /* (the host's picture fills the screen; 0.8: a frame at a time) */
++            if (!mirrored) lf_mark_all();
++            mirrored = 1;
++            if (lf_due()) lf_present();
++            goto drawn;
++        }
+         if (mirrored) {                         /* (the start, or back from the host's picture: all of the own screen again) */
+             mirrored = 0;
+             lcd_fill(0, 0, 240, 240, C_BLACK);
+diff --git a/firmware/src/link_frames.h b/firmware/src/link_frames.h
+new file mode 100644
+index 0000000..c8943b0
+--- /dev/null
++++ b/firmware/src/link_frames.h
+@@ -0,0 +1,313 @@
++/* SPDX-License-Identifier: GPL-3.0-only */
++/* (0.8) Link frames: the host streams a 240 x 240 picture into a framebuffer here, and the screen shows it a
++ * frame at a time. Messages, F0 7D 56 4C cmd ... F7:
++ *   08                                  host: hello. Answer 09 ver cap2 cap1 cap0 tok2 tok1 tok0 seq1 seq0
++ *                                       (cap: ring bytes the host may have in flight; tok: this framebuffer's
++ *                                       identity; seq: the last update taken)
++ *   0A seq1 seq0 flags pos2 pos1 pos0 <data> crc2 crc1 crc0
++ *                                       host: an update from pixel pos (y * 240 + x) on. data: 8-bit bytes,
++ *                                       7 to a group of 8 (the group's first byte their top bits). crc:
++ *                                       CRC-16/CCITT of the 7-bit bytes from 0A to the data's end.
++ *                                       flags bit 0: show the frame. Answer 0B seq1 seq0 status (0 taken,
++ *                                       1 refused: the host says hello again and repaints)
++ *   0C baud                             host: the LCD's SPI clock divider (1..8)
++ *   0D seq1 seq0                        here: the frame up to seq is on the screen
++ * The update's ops, from pos on, a colour = RGB565 little endian:
++ *   00-3F skip n+1   40-7F n+1 of the last colour   80-BF the colour in slot n of 64   C0-DF n+1 from the row above
++ *   E0-EF n+1 colours follow (each into slot hash(c))   F0 / F1 / F2 hi lo: skip / last colour / above, (hi lo)+1 */
++#ifdef DINGHY_HOST
++#define LS_N 16384u
++static uint8_t ls_ring[LS_N];
++static uint32_t ls_w, ls_r;
++static uint32_t fm1_ticks(void) { return fm1_ms; }
++#define RING_PUBLISH() ((void)0)
++#define fm1_lcd_baud(b) ((void)(b))
++#define lcd_window(x0, y0, x1, y1) ((void)0)
++#define lcd_data(p, n) ((void)(p), (void)(n))
++#endif
++#define LF_SIDE 240u
++#define LF_PIXELS (LF_SIDE * LF_SIDE)
++#define LF_MSG 4096u
++#define LF_VERSION 1u
++
++static uint16_t lf_fb[LF_PIXELS] __attribute__((section(".pool"), aligned(4)));
++static uint8_t lf_msg[LF_MSG];
++static uint8_t lf_data[LF_MSG];
++#define LF_COLUMN 8u
++#define LF_FULL 0x3FFFFFFFu
++static uint32_t lf_mask[LF_SIDE];
++static uint16_t lf_slot[64];
++static uint32_t lf_token, lf_seq, lf_scan, lf_last_ms, lf_shown_seq;
++static uint8_t lf_synced, lf_show, lf_dirty;
++
++static uint16_t lf_swap(uint32_t c) { return (uint16_t)((c >> 8 & 255u) | (c & 255u) << 8); }
++static uint32_t lf_hash(uint32_t c) { return ((c >> 11) * 3u + (c >> 5 & 63u) * 5u + (c & 31u) * 7u) & 63u; }
++
++static void lf_mark_all(void)
++{
++    for (uint32_t y = 0; y < LF_SIDE; y++) lf_mask[y] = LF_FULL;
++    lf_dirty = 1;
++}
++
++static void lf_blank(void)
++{
++    for (uint32_t i = 0; i < LF_PIXELS; i++) lf_fb[i] = 0;
++    lf_mark_all();
++}
++
++static uint32_t lf_columns(uint32_t a, uint32_t b)
++{
++    return (2u << (b / LF_COLUMN)) - (1u << (a / LF_COLUMN));
++}
++
++static void lf_mark(uint32_t pos, uint32_t n)
++{
++    uint32_t end = pos + n - 1u, y0 = pos / LF_SIDE, y1 = end / LF_SIDE;
++    if (y0 == y1) lf_mask[y0] |= lf_columns(pos % LF_SIDE, end % LF_SIDE);
++    else {
++        lf_mask[y0] |= lf_columns(pos % LF_SIDE, LF_SIDE - 1u);
++        for (uint32_t y = y0 + 1u; y < y1; y++) lf_mask[y] = LF_FULL;
++        lf_mask[y1] |= lf_columns(0, end % LF_SIDE);
++    }
++    lf_dirty = 1;
++}
++
++static void lf_new_token(void)
++{
++    lf_token = ((lf_token + 1u) * 2654435761u ^ fm1_ticks()) & 0x1FFFFFu;
++    if (!lf_token) lf_token = 1;
++}
++
++static void lf_send(const uint8_t *body, uint32_t n)
++{
++#ifndef DINGHY_HOST
++    uint8_t m[16] = {0xF0, 0x7D, 0x56, 0x4C};
++    for (uint32_t i = 0; i < n; i++) m[4 + i] = body[i];
++    m[4 + n] = 0xF7;
++    ota_wire_send(m, 5u + n);
++#else
++    (void)body; (void)n;
++#endif
++}
++
++static void lf_hello(void)
++{
++    const uint32_t cap = LS_N - 256u;
++    if (!lf_token) lf_new_token();
++    const uint8_t m[] = {0x09, LF_VERSION, (uint8_t)(cap >> 14 & 127u), (uint8_t)(cap >> 7 & 127u), (uint8_t)(cap & 127u),
++                         (uint8_t)(lf_token >> 14), (uint8_t)(lf_token >> 7 & 127u), (uint8_t)(lf_token & 127u),
++                         (uint8_t)(lf_seq >> 7 & 127u), (uint8_t)(lf_seq & 127u)};
++    lf_synced = 1;
++    lf_send(m, sizeof m);
++}
++
++static void lf_answer(uint32_t seq, uint32_t refused)
++{
++    const uint8_t m[] = {0x0B, (uint8_t)(seq >> 7 & 127u), (uint8_t)(seq & 127u), (uint8_t)refused};
++    lf_send(m, sizeof m);
++}
++
++static void lf_shown(uint32_t seq)
++{
++    const uint8_t m[] = {0x0D, (uint8_t)(seq >> 7 & 127u), (uint8_t)(seq & 127u)};
++    lf_send(m, sizeof m);
++}
++
++static uint32_t lf_crc(const uint8_t *p, uint32_t n)
++{
++    uint32_t crc = 0xFFFFu;
++    for (uint32_t i = 0; i < n; i++) {
++        crc ^= (uint32_t)p[i] << 8;
++        for (uint32_t b = 0; b < 8u; b++) crc = (crc << 1 ^ (crc & 0x8000u ? 0x1021u : 0)) & 0xFFFFu;
++    }
++    return crc;
++}
++
++static uint32_t lf_unpack(const uint8_t *p, uint32_t n, uint8_t *out)
++{
++    uint32_t w = 0;
++    for (uint32_t i = 0; i < n; i += 8u) {
++        uint32_t top = p[i];
++        for (uint32_t k = 1; k < 8u && i + k < n; k++) out[w++] = (uint8_t)(p[i + k] | (top >> (k - 1u) & 1u) << 7);
++    }
++    return w;
++}
++
++static int lf_decode(const uint8_t *p, uint32_t n, uint32_t pos)
++{
++    uint32_t i = 0, last = 0;
++    for (uint32_t k = 0; k < 64u; k++) lf_slot[k] = 0;
++    while (i < n) {
++        uint32_t op = p[i++], len, kind;
++        if (op < 0xC0u && op >= 0x80u) {
++            if (pos >= LF_PIXELS) return 0;
++            last = lf_slot[op & 63u];
++            lf_fb[pos] = (uint16_t)last;
++            lf_mark(pos++, 1);
++            continue;
++        }
++        if (op >= 0xE0u && op < 0xF0u) {
++            len = (op & 15u) + 1u;
++            if (i + 2u * len > n || pos + len > LF_PIXELS) return 0;
++            for (uint32_t k = 0; k < len; k++, i += 2u) {
++                uint32_t c = p[i] | (uint32_t)p[i + 1u] << 8;
++                last = lf_swap(c);
++                lf_slot[lf_hash(c)] = (uint16_t)last;
++                lf_fb[pos + k] = (uint16_t)last;
++            }
++            lf_mark(pos, len);
++            pos += len;
++            continue;
++        }
++        if (op >= 0xF0u) {
++            if (op > 0xF2u || i + 2u > n) return 0;
++            len = ((uint32_t)p[i] << 8 | p[i + 1u]) + 1u;
++            i += 2u;
++            kind = op - 0xF0u;
++        } else if (op < 0x40u) {
++            len = op + 1u;
++            kind = 0;
++        } else if (op < 0x80u) {
++            len = (op & 63u) + 1u;
++            kind = 1;
++        } else {
++            len = (op & 31u) + 1u;
++            kind = 2;
++        }
++        if (pos + len > LF_PIXELS) return 0;
++        if (kind == 1) {
++            for (uint32_t k = 0; k < len; k++) lf_fb[pos + k] = (uint16_t)last;
++            lf_mark(pos, len);
++        } else if (kind == 2) {
++            if (pos < LF_SIDE) return 0;
++            for (uint32_t k = 0; k < len; k++) lf_fb[pos + k] = lf_fb[pos + k - LF_SIDE];
++            lf_mark(pos, len);
++        }
++        pos += len;
++    }
++    return 1;
++}
++
++static void lf_refuse(uint32_t seq)
++{
++    lf_synced = 0;
++    lf_new_token();
++    lf_answer(seq, 1);
++}
++
++static void lf_update(const uint8_t *b, uint32_t n)
++{
++    uint32_t seq, pos, crc, w;
++    if (n < 10u) return;
++    seq = (uint32_t)b[1] << 7 | b[2];
++    if (!lf_synced) { lf_answer(seq, 1); return; }
++    crc = (uint32_t)b[n - 3u] << 14 | (uint32_t)b[n - 2u] << 7 | b[n - 1u];
++    pos = (uint32_t)b[4] << 14 | (uint32_t)b[5] << 7 | b[6];
++    if (crc != lf_crc(b, n - 3u) || seq != ((lf_seq + 1u) & 0x3FFFu) || pos > LF_PIXELS) { lf_refuse(seq); return; }
++    w = lf_unpack(b + 7, n - 10u, lf_data);
++    if (!lf_decode(lf_data, w, pos)) { lf_refuse(seq); return; }
++    lf_seq = seq;
++    lf_last_ms = fm1_ms;
++    m_on = 1;
++    m_ms = fm1_ms;
++    if (b[3] & 1u) {
++        lf_show = 1;
++        lf_shown_seq = seq;
++    }
++    lf_answer(seq, 0);
++}
++
++static void lf_take(const uint8_t *b, uint32_t n)
++{
++    if (b[0] == 0x08u) lf_hello();
++    else if (b[0] == 0x0Au) lf_update(b, n);
++    else if (b[0] == 0x0Cu && n == 2u && b[1] >= 1u && b[1] <= 8u) { lcd_sync(); fm1_lcd_baud(b[1]); }
++}
++
++/* complete messages from the ring (usb.c), in the main loop and while the LCD's DMA runs */
++static void lf_pump(void)
++{
++    static uint8_t busy;
++    if (busy) return;
++    busy = 1;
++    for (uint32_t guard = 0; guard < 8u; guard++) {
++        uint32_t r = ls_r, w = ls_w, end, n;
++        RING_PUBLISH();
++        while (r != w && ls_ring[r % LS_N] != 0xF0u) r++;
++        if (r != ls_r) { ls_r = r; lf_scan = 0; }
++        if (r == w) break;
++        for (end = r + 1u + lf_scan; end != w && ls_ring[end % LS_N] < 0x80u; end++)
++            ;
++        if (end == w) { lf_scan = end - r - 1u; break; }
++        n = end - r - 1u;
++        if (ls_ring[end % LS_N] == 0xF7u && n && n <= LF_MSG) {
++            for (uint32_t k = 0; k < n; k++) lf_msg[k] = ls_ring[(r + 1u + k) % LS_N];
++            RING_PUBLISH();
++            ls_r = end + 1u;
++            lf_scan = 0;
++            lf_take(lf_msg, n);
++        } else {
++            RING_PUBLISH();
++            ls_r = end + 1u;
++            lf_scan = 0;
++        }
++    }
++    busy = 0;
++}
++
++/* the dirty 8-pixel columns to the LCD: rows that share a column pattern go out together, one window per
++ * run of columns (a one-column gap is sent rather than paying for another window); full rows in one DMA */
++static uint32_t lf_bridged(uint32_t m) { return (m | (m << 1 & m >> 1)) & LF_FULL; }
++
++static void lf_present(void)
++{
++    uint32_t y = 0, seq = lf_shown_seq, told = lf_show;
++    lf_show = 0;
++    lf_dirty = 0;
++    while (y < LF_SIDE) {
++        uint32_t y0 = y, m = lf_bridged(lf_mask[y]);
++        if (!m) { y++; continue; }
++        while (y < LF_SIDE && lf_bridged(lf_mask[y]) == m) lf_mask[y++] = 0;
++        if (m == LF_FULL) {
++            lcd_window(0, y0, LF_SIDE - 1u, y - 1u);
++            for (uint32_t r = y0; r < y; r += 16u) {
++                uint32_t rows = y - r < 16u ? y - r : 16u;
++                lcd_data(lf_fb + r * LF_SIDE, rows * LF_SIDE * 2u);
++            }
++            continue;
++        }
++        for (uint32_t c = 0; c < LF_SIDE / LF_COLUMN;) {
++            uint32_t c0 = c, x0, w;
++            if (!(m >> c & 1u)) { c++; continue; }
++            while (c < LF_SIDE / LF_COLUMN && (m >> c & 1u)) c++;
++            x0 = c0 * LF_COLUMN;
++            w = (c - c0) * LF_COLUMN;
++            lcd_window(x0, y0, x0 + w - 1u, y - 1u);
++            for (uint32_t r = y0; r < y; r++) lcd_data(lf_fb + r * LF_SIDE + x0, w * 2u);
++        }
++    }
++    lcd_sync();
++    if (told) lf_shown(seq);
++}
++
++static int lf_due(void) { return lf_show || (lf_dirty && fm1_ms - lf_last_ms > 100u); }
++
++/* (0.4) the stock picture (F0 7D 56 4C 02): into the framebuffer too, on the screen before the answer */
++static void lf_legacy(const unsigned char *b, unsigned int n)
++{
++    uint32_t i, k = 7, pos;
++    if (n < 7u || (pos = (uint32_t)b[4] << 14 | (uint32_t)b[5] << 7 | b[6]) >= LF_PIXELS) return;
++    while (k < n && pos < LF_PIXELS) {
++        uint32_t t = b[k++], cnt = t < 64u ? t + 1u : t - 63u;
++        uint16_t c = 0;
++        if (t < 64u) { if (k + 3u > n) break; c = m_col(b + k); k += 3u; }
++        for (i = 0; i < cnt && pos < LF_PIXELS; i++) {
++            if (t >= 64u) { if (k + 3u > n) break; c = m_col(b + k); k += 3u; }
++            lf_fb[pos] = c;
++            lf_mark(pos++, 1);
++        }
++    }
++    lf_new_token();
++    lf_synced = 0;
++    lf_present();
++}
+diff --git a/firmware/src/platform.c b/firmware/src/platform.c
+index dbd8b68..feaaebe 100644
+--- a/firmware/src/platform.c
++++ b/firmware/src/platform.c
+@@ -314,7 +314,7 @@ static volatile uint8_t in_audio;
+ void fm1_timer5_irq(void)
+ {
+     static uint32_t sub, owed, last, acc;
+-    uint32_t t0 = fm1_ticks(), usb_due = sub % 5u == 0u;
++    uint32_t t0 = fm1_ticks(), usb_due = sub % USB_POLL_DIV == 0u;
+     fm1_timer5_ack();
+     fm1_input_tick();
+     acc += t0 - last;
+diff --git a/firmware/src/usb.c b/firmware/src/usb.c
+index a71a604..183616c 100644
+--- a/firmware/src/usb.c
++++ b/firmware/src/usb.c
+@@ -26,6 +26,9 @@
+ #ifndef FELUCCA_UAC
+ #define FELUCCA_UAC 0
+ #endif
++#ifndef USB_POLL_DIV
++#define USB_POLL_DIV 5u                            /* TIMER5 ticks (10 kHz) per USB poll */
++#endif
+ #ifndef FELUCCA_UAC_48K
+ #define FELUCCA_UAC_48K 1
+ #endif
+@@ -160,6 +163,28 @@ static uint32_t sx_out_q[SXQ];
+ static volatile uint32_t so_w, so_r;
+ #endif
+ 
++#ifdef LINK_STREAM
++/* (VIBE FM Link 0.8) SysEx F0 7D 56 4C 08..0F bypass the one-frame buffer: the ISR appends their bytes to this
++ * ring, F0 and F7 included (F8: the message was cut short), and holds EP1 (NAK) while it has no room, so the host
++ * can stream without waiting for each answer. The main loop takes complete messages (link_frames.h). */
++#define LS_N 16384u
++static uint8_t ls_ring[LS_N] __attribute__((section(".pool")));
++static volatile uint32_t ls_w, ls_r;
++static uint8_t ls_on;
++static void ls_put(uint8_t b)
++{
++    ls_ring[ls_w % LS_N] = b;
++    RING_PUBLISH();
++    ls_w++;
++}
++static void ls_abort(void)
++{
++    if (ls_on)
++        ls_put(0xF8u);
++    ls_on = 0;
++}
++#endif
++
+ /* MIDI rings: 4-byte USB-MIDI event packets */
+ #define MQ 64u
+ static uint32_t midi_in_q[MQ], midi_out_q[MQ];
+@@ -682,6 +707,19 @@ static void sysex_byte(uint8_t b)
+     static const uint8_t UBOOT_KEY[6] = {0xF0, 0x22, 0x24, 0x35, 0x7D, 0xF7};
+     if (b >= 0xF8u)
+         return;                                        /* realtime may occur anywhere in SysEx */
++#ifdef LINK_STREAM
++    if (ls_on) {
++        if (!(b & 0x80u)) {
++            ls_put(b);
++            return;
++        }
++        ls_put(b == 0xF7u ? 0xF7u : 0xF8u);
++        ls_on = 0;
++        usb.sx_on = 0;
++        if (b != 0xF0u)
++            return;
++    }
++#endif
+     if ((b & 0x80u) && b != 0xF0u && b != 0xF7u) {
+         usb.sx_on = 0;
+ #if FELUCCA_OTA
+@@ -709,6 +747,19 @@ static void sysex_byte(uint8_t b)
+ #endif
+     if (usb.sx_len < sizeof usb.sysex)
+         usb.sysex[usb.sx_len++] = b;
++#ifdef LINK_STREAM
++    if (usb.sx_len == 5u && usb.sysex[1] == 0x7Du && usb.sysex[2] == 0x56u && usb.sysex[3] == 0x4Cu &&
++        (usb.sysex[4] & 0x78u) == 0x08u) {
++        ls_put(0xF0u);
++        ls_put(b);
++        ls_on = 1;
++        usb.sx_on = 0;
++#if FELUCCA_OTA
++        sx_collect = 0;
++#endif
++        return;
++    }
++#endif
+     if (b == 0xF7) {
+         uint32_t i, ok = usb.sx_len == 6u;
+         for (i = 0; ok && i < 6u; i++)
+@@ -743,6 +794,9 @@ static void midi_in_event(uint32_t pkt)
+         return;
+     }
+     if (st >= 0x80u && st < 0xF8u) {                   /* channel / system common also ends a SysEx */
++#ifdef LINK_STREAM
++        ls_abort();
++#endif
+         usb.sx_on = 0;
+ #if FELUCCA_OTA
+         sx_collect = 0;
+@@ -781,6 +835,10 @@ static int ep1_take(const uint8_t *b, uint32_t n)
+ #ifndef FELUCCA_LOADER
+     if (MQ - (mi_w - mi_r) < EP1_ROOM)
+         return 0;
++#endif
++#ifdef LINK_STREAM
++    if (LS_N - (ls_w - ls_r) < 64u)
++        return 0;
+ #endif
+     for (i = 0; i + 3u < n; i += 4u)
+         midi_in_event((uint32_t)b[i] | (uint32_t)b[i + 1] << 8 | (uint32_t)b[i + 2] << 16 | (uint32_t)b[i + 3] << 24);
+@@ -1193,7 +1251,7 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
+     }
+     if (usb.config) {                                   /* the frame number only advances with a real host */
+         static uint32_t tick;
+-        if (++tick >= 20u) {                            /* every 20 polls = 10 ms */
++        if (++tick >= 100u / USB_POLL_DIV) {            /* 10 ms */
+             uint16_t f;
+             tick = 0;
+             f = (uint16_t)(sie_rd(S_FRAME1) | (sie_rd(S_FRAME2) & 7u) << 8);
+@@ -1227,6 +1285,9 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
+         usb.config = 0;
+         usb.suspended = 0;
+         mo_r = mo_w;                                    /* nothing stale for the next host */
++#ifdef LINK_STREAM
++        ls_abort();
++#endif
+         usb.sx_on = 0;
+ #if FELUCCA_OTA
+         so_r = so_w;

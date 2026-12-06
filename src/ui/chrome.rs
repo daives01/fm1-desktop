@@ -1,0 +1,234 @@
+use super::{
+    State,
+    finish::{FINISHES, c},
+    library::icon_button,
+    parts::{LOUD, MENU_PADDING, PANEL, QUIET, RADIUS, black, body, caption, strong, white},
+};
+use rune::{El, Key, Shadow, TextStyle, col, el, row, text};
+use std::f32::consts::PI;
+
+const MENU_W: f32 = 248.;
+const SWATCH: f32 = 14.;
+
+fn dots() -> El {
+    let dot = || el().size(3.5, 3.5).radius(1.75).fill(c(QUIET));
+    row().gap(3.).child(dot()).child(dot()).child(dot())
+}
+
+pub fn menu_button(s: &State) -> El {
+    icon_button("menu", "Finish and options", dots())
+        .checked(s.menu_open)
+        .fill(if s.menu_open { white(0.1) } else { white(0.) })
+        .on_press(|s: &mut State| {
+            s.menu_open = !s.menu_open;
+            s.finish_menu = false;
+        })
+}
+
+fn swatch(i: usize, size: f32) -> El {
+    let f = &FINISHES[i];
+    el().size(size, size)
+        .radius(size / 2.)
+        .linear_gradient(
+            PI * 0.75,
+            [
+                (0., c(f.body)),
+                (0.5, c(f.body)),
+                (0.5, c(f.rubber)),
+                (1., c(f.rubber)),
+            ],
+        )
+        .border(1., white(0.16))
+}
+
+fn item(key: String, role: &'static str, label: &str, on: bool) -> El {
+    row()
+        .key(key)
+        .role(role)
+        .label(label.to_string())
+        .checked(on)
+        .focusable(true)
+        .w_full()
+        .h(30.)
+        .px(10.)
+        .gap(10.)
+        .radius(RADIUS)
+        .items_center()
+        .hover_fill(white(0.06))
+        .press_fill(white(0.1))
+        .focus_ring(2., -1., c(LOUD))
+}
+
+fn check(on: bool) -> El {
+    text(if on { "✓" } else { "" })
+        .font(strong())
+        .color(c(LOUD))
+        .w(12.)
+}
+
+fn switch(on: bool) -> El {
+    el().size(28., 16.)
+        .radius(8.)
+        .fill(if on { c(LOUD) } else { white(0.12) })
+        .child(
+            el().absolute(if on { 14. } else { 2. }, 2.)
+                .size(12., 12.)
+                .radius(6.)
+                .fill(if on { c(PANEL) } else { c(LOUD) }),
+        )
+}
+
+fn label(s: &str) -> El {
+    text(s).font(body()).color(c(LOUD))
+}
+
+fn chevron(glyph: &'static str) -> El {
+    text(glyph).font(TextStyle::new(15., 500.)).color(c(QUIET))
+}
+
+fn finishes(s: &State) -> El {
+    let back = item("finish-back".into(), "menuitem", "Back", false)
+        .on_press(|s: &mut State| s.finish_menu = false)
+        .child(chevron("‹").w(SWATCH))
+        .child(text("Finish").font(strong()).color(c(LOUD)).grow(1.));
+    let mut list = col()
+        .w_full()
+        .gap(1.)
+        .child(back)
+        .child(el().w_full().h(1.).my(4.).fill(white(0.06)));
+    for (i, f) in FINISHES.iter().enumerate() {
+        let on = s.finish == i;
+        list = list.child(
+            item(format!("finish-{i}"), "menuitemradio", f.name, on)
+                .on_press(move |s: &mut State| {
+                    s.finish = i;
+                    s.save_look();
+                })
+                .child(swatch(i, SWATCH))
+                .child(label(f.name).grow(1.))
+                .child(check(on)),
+        );
+    }
+    list
+}
+
+fn options(s: &State) -> El {
+    let current = &FINISHES[s.finish];
+    let finish = item(
+        "finish".into(),
+        "menuitem",
+        &format!("Finish: {}", current.name),
+        false,
+    )
+    .on_press(|s: &mut State| s.finish_menu = true)
+    .child(label("Finish").grow(1.))
+    .child(swatch(s.finish, SWATCH))
+    .child(text(current.name).font(body()).color(c(QUIET)))
+    .child(chevron("›"));
+    let link = s.mirror.then(|| link_state(&s.link));
+    let mirror = item(
+        "mirror".into(),
+        "switch",
+        "Mirror to an FM-1 running Link",
+        s.mirror,
+    )
+    .help("Show the screen on an FM-1 connected over USB and running Link")
+    .on_press(|s: &mut State| s.toggle_mirror())
+    .h(if link.is_some() { 44. } else { 30. })
+    .child(
+        col()
+            .grow(1.)
+            .gap(2.)
+            .child(label("Mirror to FM-1 (Link)"))
+            .children(link.map(|state| {
+                text(state)
+                    .key("link-state")
+                    .font(caption())
+                    .color(c(QUIET))
+            })),
+    )
+    .child(switch(s.mirror));
+    let calm = item("reduce-motion".into(), "switch", "Reduce motion", s.calm)
+        .on_press(|s: &mut State| {
+            s.calm = !s.calm;
+            s.save_look();
+        })
+        .child(label("Reduce motion").grow(1.))
+        .child(switch(s.calm));
+    col()
+        .w_full()
+        .gap(1.)
+        .child(finish)
+        .child(el().w_full().h(1.).my(4.).fill(white(0.06)))
+        .child(mirror)
+        .child(calm)
+}
+
+fn link_state(status: &crate::midi::Status) -> String {
+    use crate::link::Protocol;
+    match (&status.link, status.protocol) {
+        (None, _) => "Looking for an FM-1 running Link".into(),
+        (Some(_), Some(Protocol::Stock)) => "Stock Link · update Link for full speed".into(),
+        (Some(_), Some(Protocol::Frames)) => status.stats.last_latency.map_or_else(
+            || "Connected".into(),
+            |latency| {
+                format!(
+                    "Connected · {:.0} ms to screen",
+                    latency.as_secs_f64() * 1000.
+                )
+            },
+        ),
+        (Some(_), _) => "Connecting…".into(),
+    }
+}
+
+pub fn menu(s: &State, at: [f32; 2], window: (f32, f32)) -> El {
+    let panel = col()
+        .key("menu-panel")
+        .role("menu")
+        .label("Finish and options")
+        .absolute(at[0] - MENU_W, at[1])
+        .w(MENU_W)
+        .padding(MENU_PADDING)
+        .radius(RADIUS + MENU_PADDING)
+        .fill(c(PANEL))
+        .border(1., white(0.08))
+        .box_shadow(Shadow {
+            y: 12.,
+            blur: 32.,
+            color: black(0.55),
+            ..Shadow::default()
+        })
+        .on_press(|_: &mut State| ())
+        .child(if s.finish_menu {
+            finishes(s)
+        } else {
+            options(s)
+        });
+    el().key("menu-scrim")
+        .absolute(0., 0.)
+        .size(window.0, window.1)
+        .on_press(|s: &mut State| s.menu_open = false)
+        .on_key(|s: &mut State, k, _| {
+            if !matches!(k.key, Key::Escape) {
+                return false;
+            }
+            if s.finish_menu {
+                s.finish_menu = false;
+            } else {
+                s.menu_open = false;
+            }
+            true
+        })
+        .child(panel)
+}
+
+pub fn status(s: &State) -> El {
+    el().key("status")
+        .role("status")
+        .label(s.status.text.clone())
+        .absolute(0., 0.)
+        .size(1., 1.)
+        .opacity(0.)
+        .child(text(&s.status.text).font(TextStyle::new(1., 400.)))
+}

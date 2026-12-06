@@ -1,15 +1,23 @@
 use crate::{
     catalog,
     firmware::{self, Event, Firmware},
-    session::Session,
+    midi::Midi,
+    session::{Session, Status, Tone},
 };
-use rune::{
-    AppSpec, Color, Cx, El, FileDialogOptions, Key, KeyEvent, Phase, Pixels, TextEdit, Tx, Waker,
-    col, el, row, text, text_input, tok::type_,
-};
+use rune::{App, AppSpec, Cx, El, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, el, prefs::Prefs};
 use std::{path::PathBuf, sync::atomic::Ordering::Relaxed};
 
-struct State {
+mod chrome;
+mod controls;
+mod device;
+mod finish;
+mod gfx;
+mod library;
+mod parts;
+mod scene;
+mod screen;
+
+pub(crate) struct State {
     paths: Vec<catalog::Entry>,
     query: TextEdit,
     selected: Option<usize>,
@@ -19,26 +27,68 @@ struct State {
     parameters: Vec<firmware::Parameter>,
     mode: Mode,
     has_frame: bool,
-    status: String,
+    status: Status,
     wake: Option<Waker>,
     session: Option<Session>,
     retiring: Option<Session>,
+    midi: Option<Midi>,
+    link: crate::midi::Status,
     mirror: bool,
     shift: bool,
     notes: Vec<(f64, i32, i32)>,
     cuts: u64,
     headless: bool,
     fixture: Option<Firmware>,
+    angles: [f32; 7],
+    wheel: [f32; 7],
+    held: Vec<(i32, i32)>,
+    finish: usize,
+    calm: bool,
+    octave: i32,
+    master: u8,
+    f_layer: bool,
+    glo_down: Option<f64>,
+    grab: Option<Grab>,
+    over_slot: bool,
+    last_out: Option<usize>,
+    library: bool,
+    screen_open: bool,
+    menu_open: bool,
+    finish_menu: bool,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Grab {
+    Library(usize),
+    Seated(usize),
+}
+
+impl Grab {
+    pub(crate) fn index(self) -> usize {
+        match self {
+            Grab::Library(i) | Grab::Seated(i) => i,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
-enum Mode {
+pub(crate) enum Mode {
     Display,
     Stage,
     Parameters,
 }
 
+const PREF_FINISH: &str = "finish";
+const PREF_CALM: &str = "reduceMotion";
+const PREF_LIBRARY: &str = "library";
+
+fn prefs_path() -> PathBuf {
+    catalog::root().join("Interface.json")
+}
+
 impl State {
     fn new() -> Self {
+        let prefs = Prefs::at(prefs_path());
         Self {
             paths: catalog::list(),
             query: TextEdit::default(),
@@ -49,64 +99,123 @@ impl State {
             parameters: Vec::new(),
             mode: Mode::Display,
             has_frame: false,
-            status: "Ready".into(),
+            status: Status::new(Tone::Idle, "Ready"),
             wake: None,
             session: None,
             retiring: None,
+            midi: None,
+            link: crate::midi::Status::default(),
             mirror: false,
             shift: false,
             notes: Vec::new(),
             cuts: 0,
             headless: false,
             fixture: None,
+            angles: [0.; 7],
+            wheel: [0.; 7],
+            held: Vec::new(),
+            finish: prefs
+                .get::<String>(PREF_FINISH)
+                .map_or(0, |n| finish::by_name(&n)),
+            calm: prefs.get::<bool>(PREF_CALM).unwrap_or(false),
+            octave: 0,
+            master: 100,
+            f_layer: false,
+            glo_down: None,
+            grab: None,
+            over_slot: false,
+            last_out: None,
+            library: prefs.get::<bool>(PREF_LIBRARY).unwrap_or(true),
+            screen_open: false,
+            menu_open: false,
+            finish_menu: false,
         }
+    }
+    fn save_look(&self) {
+        if self.headless {
+            return;
+        }
+        let name = finish::FINISHES[self.finish].name;
+        let calm = self.calm;
+        let library = self.library;
+        std::thread::spawn(move || {
+            let mut prefs = Prefs::at(prefs_path());
+            let _ = prefs.set(PREF_FINISH, name);
+            let _ = prefs.set(PREF_CALM, &calm);
+            let _ = prefs.set(PREF_LIBRARY, &library);
+        });
+    }
+    fn set_library(&mut self, on: bool) {
+        self.library = on;
+        self.save_look();
+    }
+    fn end_grab(&mut self) {
+        self.grab = None;
+        self.over_slot = false;
     }
     fn stop(&mut self) {
         if let Some(session) = self.session.take() {
             session.cancel();
-            if std::env::var_os("FM1_SESSION_TRACE").is_some() {
-                eprintln!("FM-1 session: stop requested");
-            }
             self.retiring = Some(session);
         }
+        if let Some(midi) = &self.midi {
+            midi.route(None);
+        }
         self.notes.clear();
+        self.held.clear();
         self.fixture = None;
         self.shift = false;
+        self.f_layer = false;
+        self.glo_down = None;
         self.has_frame = false;
         self.stage_size = None;
         self.stage_pixels = Pixels::new();
         self.parameters.clear();
         self.mode = Mode::Display;
         self.cuts = 0;
-        self.status = "Stopped".into();
+        self.status = Status::new(Tone::Idle, "Stopped");
+    }
+    fn eject(&mut self) {
+        self.stop();
+        if self.selected.is_some() {
+            self.last_out = self.selected.take();
+        }
+        self.screen_open = false;
     }
     fn start(&mut self, i: usize) {
+        let keep_display = !self.headless && self.has_frame;
+        if self.selected.is_some_and(|j| j != i) {
+            self.last_out = self.selected;
+        }
         self.stop();
+        self.has_frame = keep_display;
         self.selected = Some(i);
         let Some(path) = self.paths.get(i).map(|entry| entry.path.clone()) else {
             return;
         };
-        self.status = "Starting firmware…".into();
+        self.status = Status::new(Tone::Busy, "Starting firmware…");
         if self.headless {
             match catalog::bytes(&path)
                 .and_then(|bytes| Firmware::boot(&bytes, &PathBuf::new(), 48000))
             {
                 Ok(fw) => {
                     self.fixture = Some(fw);
-                    self.status = "Firmware loaded".into();
+                    self.status = Status::new(Tone::Running, "Firmware loaded");
                     if let Err(error) = self.refresh_fixture() {
-                        self.status = format!("{error:#}");
+                        self.status = Status::fault(&error);
                     }
                 }
-                Err(error) => self.status = format!("{error:#}"),
+                Err(error) => self.status = Status::fault(&error),
             }
-        } else if let Some(wake) = self.wake.clone() {
-            self.session = Some(Session::start(
+        } else if let (Some(wake), Some(midi)) = (self.wake.clone(), &self.midi) {
+            let session = Session::start(
                 path,
-                self.mirror,
                 self.retiring.take(),
+                Box::new(midi.display_sink()),
                 move || wake(),
-            ));
+            );
+            midi.route(Some(session.controls()));
+            self.session = Some(session);
         }
     }
     fn mode(&mut self, mode: Mode) {
@@ -129,7 +238,7 @@ impl State {
         for file in files {
             match catalog::import(&file) {
                 Ok(path) => last = Some(path),
-                Err(e) => error = Some(format!("{e:#}")),
+                Err(e) => error = Some(Status::fault(&e)),
             }
         }
         self.paths = catalog::list();
@@ -164,7 +273,7 @@ impl State {
         if let Some(fw) = &mut self.fixture {
             let result = fw.event(e).and_then(|_| self.refresh_fixture());
             if let Err(error) = result {
-                self.status = format!("{error:#}");
+                self.status = Status::fault(&error);
             }
         }
     }
@@ -175,12 +284,46 @@ impl State {
         self.notes.push((due, kind, id));
         tx.wake_at(due);
     }
+    fn hold(&mut self, kind: i32, id: i32, down: bool) {
+        let velocity = if down && kind != 3 { 0.8 } else { 0. };
+        self.event(Event(kind, id, i32::from(down), velocity, 0));
+        self.held.retain(|&h| h != (kind, id));
+        if down {
+            self.held.push((kind, id));
+        }
+    }
+    fn lit(&self, kind: i32, id: i32) -> bool {
+        self.held.contains(&(kind, id)) || self.notes.iter().any(|&(_, k, i)| (k, i) == (kind, id))
+    }
+    fn turn(&mut self, id: usize, steps: i32) {
+        if steps == 0 {
+            return;
+        }
+        self.angles[id] += steps as f32 * std::f32::consts::TAU / 24.;
+        self.event(Event(4, id as i32, 0, steps as f32, 0));
+    }
+    fn toggle_mirror(&mut self) {
+        self.mirror = !self.mirror;
+        if let Some(midi) = &self.midi {
+            midi.mirror(self.mirror);
+        }
+    }
+    fn toggle_shift(&mut self) {
+        self.shift = !self.shift;
+        self.event(Event(3, 6, i32::from(self.shift), 0., 0));
+    }
 }
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut next = Vec::new();
+    let mut released = false;
     for (at, kind, id) in std::mem::take(&mut s.notes) {
         if at <= now {
-            s.event(Event(kind, id, 0, 0., 0));
+            s.event(if kind == controls::MIDI_NOTE {
+                controls::note_off(id)
+            } else {
+                Event(kind, id, 0, 0., 0)
+            });
+            released = true;
         } else {
             next.push((at, kind, id));
         }
@@ -189,8 +332,16 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(due) = s.notes.iter().map(|e| e.0).min_by(f64::total_cmp) {
         tx.wake_at(due);
     }
+    if let Some(midi) = &s.midi {
+        let link = midi.status();
+        released |= link != s.link;
+        s.link = link;
+        if s.menu_open && s.mirror {
+            tx.wake_at(now + 0.5);
+        }
+    }
     let Some(session) = &s.session else {
-        return false;
+        return released;
     };
     let (pixels, status, stage_size, stage, params) = {
         let mut u = session.updates.lock().unwrap();
@@ -203,7 +354,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         )
     };
     let cuts = session.underruns.load(Relaxed);
-    let mut changed = cuts != s.cuts || s.stage_size != stage_size;
+    let mut changed = released || cuts != s.cuts || s.stage_size != stage_size;
     s.stage_size = stage_size;
     if let (Some((w, h)), Some(rgba)) = (stage_size, stage) {
         s.stage_pixels.set(w, h, rgba);
@@ -223,414 +374,188 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed
 }
-fn c(hex: &str) -> Color {
-    let channel = |at| {
-        let value = f32::from(u8::from_str_radix(&hex[at..at + 2], 16).unwrap()) / 255.;
-        if value <= 0.04045 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    Color {
-        r: channel(1),
-        g: channel(3),
-        b: channel(5),
-        a: 1.,
+fn over_slot(desk: &scene::Desk, at: [f32; 2]) -> bool {
+    let [x, y] = desk.unproject(at, 0.);
+    (x - scene::slot_x()).abs() < scene::CART_W * 0.85 && (-60. ..24.).contains(&y)
+}
+
+fn view(s: &State, cx: &mut Cx<State>) -> El {
+    if s.calm {
+        cx.reduced_motion(true);
     }
-}
-fn button(key: impl Into<String>, name: &str, active: bool) -> El {
-    el().key(key.into())
-        .role("button")
-        .label(name)
-        .focusable(true)
-        .h(32.)
-        .center()
-        .px(11.)
-        .radius(7.)
-        .fill(c(if active { "#b8efcd" } else { "#26333a" }))
-        .hover(c(if active { "#c8ffdc" } else { "#34464d" }))
-        .child(text(name).font(type_::LABEL).truncate().color(c(if active {
-            "#10261e"
-        } else {
-            "#e5efea"
-        })))
-}
-fn heading(s: &str) -> El {
-    text(s).font(type_::LABEL).color(c("#96b4ad"))
-}
-fn panel_button(name: &str, id: i32) -> El {
-    let button = button(format!("panel-{id}"), name, false);
-    if matches!(id, 9 | 17 | 24) {
-        button
-            .on_drag(move |s: &mut State, d, _| match d.phase {
-                Phase::Down => s.event(Event(3, id, 1, 0., 0)),
-                Phase::Up => s.event(Event(3, id, 0, 0., 0)),
-                _ => (),
-            })
-            .on_key(move |s: &mut State, key, tx| {
-                if matches!(key.key, Key::Enter) {
-                    s.pulse(3, id, tx);
-                    true
-                } else {
-                    false
-                }
-            })
+    let f = &finish::FINISHES[s.finish];
+    let window = cx.window_size();
+    let side = if s.library { library::WIDTH } else { 0. };
+    let desk = scene::Desk::fit([side, 0., (window.0 - side).max(1.), window.1]);
+    let [dx, dy, dw, dh] = desk.rect;
+    let insets = cx.chrome_insets();
+    let band = library::BAND;
+    let mut root = el()
+        .key("root")
+        .size(window.0, window.1)
+        .fill(finish::c(parts::DESK))
+        .child(
+            rune::effect(gfx::DESK)
+                .key("desk")
+                .effect_data([desk.origin[0], desk.origin[1], desk.ppm, 0.])
+                .absolute(dx, dy)
+                .size(dw, dh),
+        )
+        .child(device::print(s, f, &desk, window))
+        .child(device::labels(s))
+        .child(el().absolute(dx, 0.).size(dw, band).window_drag())
+        .children(device::controls(s, &desk))
+        .child(chrome::status(s));
+    if s.library {
+        root = root.child(library::library(s, window.1));
+    }
+    let toggle_x = if s.library {
+        library::WIDTH - library::INSET - library::TOGGLE
+    } else if insets.leading > 0. {
+        insets.leading + library::INSET
     } else {
-        button.on_press_tx(move |s: &mut State, tx| s.pulse(3, id, tx))
-    }
-}
-fn note(id: i32) -> El {
-    let label = format!(
-        "{}{}",
-        [
-            "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "B♭", "B"
-        ][(id % 12) as usize],
-        3 + id / 12
-    );
-    let accent = [1, 3, 6, 8, 10].contains(&(id % 12));
-    button(format!("note-{id}"), &label, accent)
-        .grow(1.)
-        .on_drag(move |s: &mut State, d, _| match d.phase {
-            Phase::Down => s.event(Event(2, id, 1, 0.8, 0)),
-            Phase::Up => s.event(Event(2, id, 0, 0., 0)),
-            _ => (),
-        })
-        .on_key(move |s: &mut State, k, tx| {
-            if matches!(k.key, Key::Enter) {
-                s.pulse(2, id, tx);
-                true
-            } else {
-                false
-            }
-        })
-}
-fn screen(s: &State) -> El {
-    let surface = el()
-        .size(480., 320.)
-        .key("display")
-        .fill(c("#0a1114"))
-        .radius(4.)
-        .center();
-    if !s.has_frame {
-        return surface.child(heading("Select firmware to start"));
-    }
-    match s.mode {
-        Mode::Display => surface
-            .pixels(&s.pixels)
-            .image_filter(rune::ImageFilter::Nearest)
-            .on_drag(|s: &mut State, d, _| {
-                let x = (d.x / d.w * 480.).clamp(0., 479.) as i32;
-                let y = (d.y / d.h * 320.).clamp(0., 319.) as i32;
-                let phase = match d.phase {
-                    Phase::Down => 0,
-                    Phase::Move => 1,
-                    Phase::Up => 2,
-                };
-                s.event(Event(
-                    16,
-                    phase,
-                    i32::from(phase != 2),
-                    (y * 512 + x) as f32,
-                    0,
-                ));
-            }),
-        Mode::Stage => {
-            let (w, h) = s.stage_size.unwrap_or((480, 320));
-            let scale = (480. / w as f32).min(320. / h as f32);
-            surface.child(
-                el().size(w as f32 * scale, h as f32 * scale)
-                    .pixels(&s.stage_pixels)
-                    .on_drag(move |s: &mut State, d, _| {
-                        let x = (d.x / scale).clamp(0., (w - 1) as f32) as i32;
-                        let y = (d.y / scale).clamp(0., (h - 1) as f32) as i32;
-                        let phase = match d.phase {
-                            Phase::Down => 0,
-                            Phase::Move => 1,
-                            Phase::Up => 2,
-                        };
-                        s.event(Event(
-                            19,
-                            phase,
-                            i32::from(phase != 2),
-                            (y * 4096 + x) as f32,
-                            0,
-                        ));
-                    }),
+        library::INSET
+    };
+    root = root
+        .child(
+            el().absolute(toggle_x, (band - parts::BUTTON_H) / 2.)
+                .child(library::toggle(s.library)),
+        )
+        .child(
+            el().absolute(
+                dx + dw - library::TOGGLE - library::INSET - insets.trailing,
+                (band - parts::BUTTON_H) / 2.,
             )
-        }
-        Mode::Parameters => {
-            let mut list = col().gap(4.).padding(10.).w_full();
-            for p in &s.parameters {
-                let (i, value, min, max) = (p.index, p.value, p.min, p.max);
-                let step = if min.fract() == 0. && max.fract() == 0. && max - min > 4. {
-                    1.
-                } else {
-                    (max - min) / 100.
-                };
-                list = list.child(
-                    row()
-                        .w_full()
-                        .gap(5.)
-                        .child(heading(&p.name).w(220.).truncate())
-                        .child(button(format!("param-{i}-minus"), "−", false).on_press(
-                            move |s: &mut State| s.event(Event(10, i, 0, value - step, 0)),
-                        ))
-                        .child(heading(&format!("{value:.3}")).w(80.))
-                        .child(button(format!("param-{i}-plus"), "+", false).on_press(
-                            move |s: &mut State| s.event(Event(10, i, 0, value + step, 0)),
-                        )),
-                );
+            .child(chrome::menu_button(s)),
+        );
+    if s.menu_open {
+        root = root.child(chrome::menu(
+            s,
+            [dx + dw - library::INSET - insets.trailing, band - 4.],
+            window,
+        ));
+    }
+    if s.screen_open {
+        root = root.child(screen::screen(s, window));
+    }
+    root.on_drop_files(|s: &mut State, files, _| s.import(files.to_vec()))
+        .on_payload_hover(move |s: &mut State, hover, _| {
+            let over = hover.over()
+                && hover
+                    .point()
+                    .is_some_and(|p| over_slot(&desk, [p.window_x, p.window_y]));
+            s.over_slot = over;
+        })
+        .on_payload_drop_as(move |s: &mut State, grab: &Grab, p, _| {
+            let into = over_slot(&desk, [p.window_x, p.window_y]);
+            match *grab {
+                Grab::Library(i) if into => s.start(i),
+                Grab::Seated(_) if !into => s.eject(),
+                _ => (),
             }
-            surface.scroll(Default::default()).child(list)
-        }
-    }
-}
-fn modes(s: &State) -> El {
-    let mut tabs = row().gap(6.);
-    for (key, label, mode) in [
-        ("panel", "Display", Mode::Display),
-        ("stage", "Stage", Mode::Stage),
-        ("parameters", "Parameters", Mode::Parameters),
-    ] {
-        if (mode == Mode::Display
-            || (mode == Mode::Stage && s.stage_size.is_some())
-            || (mode == Mode::Parameters && !s.parameters.is_empty()))
-            && s.has_frame
-        {
-            tabs = tabs.child(
-                button(key, label, s.mode == mode).on_press(move |s: &mut State| s.mode(mode)),
-            );
-        }
-    }
-    tabs
-}
-fn view(s: &State, _: &mut Cx<State>) -> El {
-    let mut list = col().gap(5.).w_full();
-    let query = s.query.text.trim().to_lowercase();
-    let mut matches = 0;
-    for (i, entry) in s
-        .paths
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| entry.search.contains(&query))
-    {
-        matches += 1;
-        list = list.child(
-            button(format!("firmware-{i}"), &entry.name, s.selected == Some(i))
-                .w_full()
-                .on_press(move |s: &mut State| s.start(i)),
-        );
-    }
-    if matches == 0 {
-        list = list.child(heading(if s.paths.is_empty() {
-            "Drop a .wasm here"
-        } else {
-            "No matching firmware"
-        }));
-    }
-    let search = text_input(&s.query, type_::LABEL.lh(24.))
-        .key("firmware-search")
-        .label("Search firmware")
-        .single_line()
-        .color(c("#e5efea"))
-        .placeholder("Search firmware", c("#96b4ad"))
-        .w_full()
-        .px(8.)
-        .radius(6.)
-        .fill(c("#26333a"))
-        .on_edit(|s: &mut State| &mut s.query);
-    let library = col()
-        .w(200.)
-        .gap(12.)
-        .padding(14.)
-        .radius(10.)
-        .fill(c("#172329"))
-        .child(heading("Firmware library"))
-        .child(search)
-        .child(el().h(245.).w_full().scroll(Default::default()).child(list))
-        .child(
-            button("import", "Import firmware…", false).on_press_tx(|_: &mut State, tx| {
-                tx.open_files(
-                    FileDialogOptions {
-                        title: "Import VIBE firmware".into(),
-                        filters: vec![("VIBE firmware".into(), vec!["wasm".into()])],
-                        ..Default::default()
-                    },
-                    |s: &mut State, result, _| match result {
-                        Ok(Some(files)) => s.import(files),
-                        Ok(None) => (),
-                        Err(e) => s.status = e.to_string(),
-                    },
-                );
-            }),
-        )
-        .child(
-            button(
-                "mirror",
-                if s.mirror {
-                    "Link mirror on"
-                } else {
-                    "Link mirror off"
-                },
-                s.mirror,
-            )
-            .on_press(|s: &mut State| {
-                s.mirror = !s.mirror;
-                if let Some(session) = &s.session {
-                    session.mirror_on.store(s.mirror, Relaxed);
-                }
-            }),
-        );
-    let screen = screen(s);
-    let mut soft = row().gap(5.);
-    for (i, name) in ["F1", "F2", "F3", "F4", "F5", "F6", "←", "Menu", "→"]
-        .into_iter()
-        .enumerate()
-    {
-        soft = soft.child(panel_button(name, [0, 1, 2, 3, 4, 5, 18, 19, 20][i]).grow(1.));
-    }
-    let mut pads = row().gap(4.);
-    for i in 0..16 {
-        pads = pads.child(
-            button(format!("pad-{i}"), &(i + 1).to_string(), false)
-                .px(4.)
-                .grow(1.)
-                .on_press_tx(move |s: &mut State, tx| s.pulse(1, i, tx)),
-        );
-    }
-    let mut knobs = row().gap(4.);
-    for (id, label) in ["1", "2", "3", "4", "A", "B", "Data"]
-        .into_iter()
-        .enumerate()
-    {
-        knobs = knobs.child(
-            col().grow(1.).center().gap(3.).child(heading(label)).child(
-                row()
-                    .gap(2.)
-                    .child(
-                        button(format!("enc-{id}-minus"), "−", false)
-                            .px(6.)
-                            .on_press(move |s: &mut State| s.event(Event(4, id as i32, 0, -1., 0))),
-                    )
-                    .child(
-                        button(format!("enc-{id}-plus"), "+", false)
-                            .px(6.)
-                            .on_press(move |s: &mut State| s.event(Event(4, id as i32, 0, 1., 0))),
-                    ),
-            ),
-        );
-    }
-    let mut keys = row().gap(4.);
-    for i in 0..13 {
-        keys = keys.child(note(i));
-    }
-    let mut upper_keys = row().gap(4.);
-    for i in 13..25 {
-        upper_keys = upper_keys.child(note(i));
-    }
-    let mut extra = row()
-        .gap(5.)
-        .child(button("shift", "Shift", s.shift).on_press(|s: &mut State| {
-            s.shift = !s.shift;
-            s.event(Event(3, 6, i32::from(s.shift), 0., 0));
-        }));
-    for (name, id) in [
-        ("K1", 10),
-        ("K2", 11),
-        ("K3", 12),
-        ("K4", 13),
-        ("K5", 14),
-        ("K6", 15),
-        ("Return", 16),
-        ("Data", 24),
-    ] {
-        extra = extra.child(panel_button(name, id));
-    }
-    let mut transport = row().gap(5.);
-    for (name, id) in [
-        ("Play", 23),
-        ("Stop", 22),
-        ("Rec", 21),
-        ("Home", 17),
-        ("Enter", 9),
-        ("Oct−", 7),
-        ("Oct+", 8),
-    ] {
-        transport = transport.child(panel_button(name, id));
-    }
-    col()
-        .w_full()
-        .h_full()
-        .padding(18.)
-        .gap(12.)
-        .fill(c("#10191d"))
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .child(text("FM-1 Desktop").font(type_::TITLE).color(c("#e7f6ef")))
-                .child(modes(s))
-                .child(
-                    button("stop-session", "Stop firmware", false)
-                        .on_press(|s: &mut State| s.stop()),
-                ),
-        )
-        .child(
-            row().gap(14.).child(library).child(
-                col()
-                    .w(480.)
-                    .gap(6.)
-                    .child(screen)
-                    .child(soft)
-                    .child(knobs)
-                    .child(transport)
-                    .child(extra),
-            ),
-        )
-        .child(pads)
-        .child(keys)
-        .child(upper_keys)
-        .child(
-            row()
-                .gap(12.)
-                .justify_between()
-                .child(heading(&s.status))
-                .child(heading(&format!("Audio underruns  {}", s.cuts))),
-        )
-        .on_drop_files(|s: &mut State, files, _| s.import(files.to_vec()))
+            s.end_grab();
+        })
 }
 fn keys(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     if key.mods.cmd || key.mods.ctrl || key.mods.alt {
         return false;
     }
+    if matches!(key.key, Key::Escape) && (s.screen_open || s.menu_open) {
+        if s.menu_open && s.finish_menu {
+            s.finish_menu = false;
+        } else {
+            s.screen_open = false;
+            s.menu_open = false;
+        }
+        return true;
+    }
     let Key::Text(ch) = &key.key else {
         return false;
     };
-    let Some(i) = [
-        "a", "w", "s", "e", "d", "f", "t", "g", "y", "h", "u", "j", "k",
-    ]
-    .iter()
-    .position(|k| *k == ch) else {
+    let Some(i) = parts::LETTERS.iter().position(|k| *k == ch) else {
         return false;
     };
-    s.pulse(2, i as i32, tx);
+    s.tap_key(parts::FIRST_LETTER_KEY + i as i32, tx);
     true
 }
 pub fn run() {
-    rune::run(AppSpec {
-        min_size: Some((770., 730.)),
+    let spec = AppSpec {
+        min_size: Some((900., 600.)),
         setup: Some(|s: &mut State, w| {
             s.wake = Some(w);
+            s.midi = Some(Midi::start());
         }),
         poll: Some(poll),
         on_key: Some(keys),
-        scenes: &[("fixture", |s| {
-            s.headless = true;
-            if !s.paths.is_empty() {
-                s.start(0);
-            }
-        })],
-        ..AppSpec::new("FM-1 Desktop", (780., 752.), State::new, view)
-    });
+        scenes: &[
+            ("fixture", |s| {
+                s.headless = true;
+                if !s.paths.is_empty() {
+                    s.start(0);
+                }
+            }),
+            ("calm", |s| {
+                s.headless = true;
+                s.calm = true;
+                if !s.paths.is_empty() {
+                    s.start(0);
+                }
+            }),
+            ("empty", |s| {
+                s.headless = true;
+            }),
+            ("white-blue", |s| {
+                s.headless = true;
+                s.finish = 1;
+                if s.paths.len() > 2 {
+                    s.start(2);
+                }
+            }),
+            ("parameters", |s| {
+                s.headless = true;
+                if let Some(i) = (0..s.paths.len().min(40)).find(|&i| {
+                    s.start(i);
+                    !s.parameters.is_empty()
+                }) {
+                    s.start(i);
+                    s.mode(Mode::Parameters);
+                    s.screen_open = true;
+                }
+            }),
+            ("screen", |s| {
+                s.headless = true;
+                if !s.paths.is_empty() {
+                    s.start(0);
+                }
+                s.screen_open = true;
+            }),
+            ("menu", |s| {
+                s.headless = true;
+                if !s.paths.is_empty() {
+                    s.start(0);
+                }
+                s.menu_open = true;
+            }),
+            ("finishes", |s| {
+                s.headless = true;
+                if !s.paths.is_empty() {
+                    s.start(0);
+                }
+                s.menu_open = true;
+                s.finish_menu = true;
+            }),
+            ("folded", |s| {
+                s.headless = true;
+                s.library = false;
+                if !s.paths.is_empty() {
+                    s.start(0);
+                }
+            }),
+        ],
+        ..AppSpec::new("FM-1 Desktop", (1280., 800.), State::new, view)
+    };
+    App::new(spec)
+        .titlebar(rune::Titlebar::new(library::BAND))
+        .compositor(gfx::DeskGfx::default())
+        .run();
 }

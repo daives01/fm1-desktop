@@ -1,0 +1,252 @@
+use super::{
+    Grab, State,
+    finish::c,
+    parts::{BUTTON_H, LOUD, PANEL, QUIET, RADIUS, RUNNING, black, body, strong, white},
+};
+use crate::session::{Status, Tone};
+use rune::{El, FileDialogOptions, Key, TextStyle, col, el, row, text, text_input};
+
+pub const WIDTH: f32 = 260.;
+pub const BAND: f32 = 48.;
+pub const GUTTER: f32 = 12.;
+pub const TOGGLE: f32 = 30.;
+const ICON_W: f32 = 18.;
+pub const INSET: f32 = GUTTER - (TOGGLE - ICON_W) / 2.;
+const CONTROL_H: f32 = 30.;
+const SEARCH: f32 = CONTROL_H + GUTTER - 4.;
+const FOOTER: f32 = CONTROL_H + 2. * GUTTER + 1.;
+
+const STRIPES: [&str; 7] = [
+    "#e2542b", "#3f7ad6", "#2f9e6e", "#c9a227", "#8a5cd1", "#d0457a", "#4aa3b5",
+];
+
+pub fn stripe(name: &str) -> &'static str {
+    let hash = name.bytes().fold(2166136261u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(16777619)
+    });
+    STRIPES[hash as usize % STRIPES.len()]
+}
+
+pub fn import(tx: &mut rune::Tx) {
+    tx.open_files(
+        FileDialogOptions {
+            title: "Import VIBE firmware".into(),
+            filters: vec![("VIBE firmware".into(), vec!["wasm".into()])],
+            ..Default::default()
+        },
+        |s: &mut State, result, _| match result {
+            Ok(Some(files)) => s.import(files),
+            Ok(None) => (),
+            Err(e) => s.status = Status::new(Tone::Fault, e.to_string()),
+        },
+    );
+}
+
+pub fn sidebar_icon(color: rune::Color) -> El {
+    let (w, h, line) = (ICON_W, 14., 1.25);
+    let pane = 7.;
+    let rule = |y: f32| {
+        el().absolute(2.5, y)
+            .size(pane - 4.5, 1.)
+            .radius(0.5)
+            .fill(color)
+    };
+    el().size(w, h)
+        .radius(3.5)
+        .border(line, color)
+        .child(el().absolute(pane, 0.).size(line, h).fill(color))
+        .child(rule(3.5))
+        .child(rule(6.))
+        .child(rule(8.5))
+}
+
+pub fn icon_button(key: &'static str, label: &'static str, icon: El) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .help(label)
+        .focusable(true)
+        .size(TOGGLE, BUTTON_H)
+        .radius(RADIUS)
+        .center()
+        .hover_fill(white(0.07))
+        .press_fill(white(0.12))
+        .focus_ring(2., 2., c(LOUD))
+        .child(icon)
+}
+
+pub fn toggle(open: bool) -> El {
+    icon_button(
+        "library-toggle",
+        if open { "Hide library" } else { "Show library" },
+        sidebar_icon(c(QUIET)),
+    )
+    .on_press_tx(move |s: &mut State, tx| {
+        tx.instant();
+        s.set_library(!open);
+    })
+}
+
+fn row_for(s: &State, i: usize) -> El {
+    let entry = &s.paths[i];
+    let inserted = s.selected == Some(i);
+    let lifted = s.grab.is_some_and(|g| g.index() == i);
+    let mut line = row()
+        .key(format!("firmware-{i}"))
+        .role("button")
+        .label(if inserted {
+            format!("{}, in the FM-1. Click to restart.", entry.name)
+        } else {
+            format!("Insert {}", entry.name)
+        })
+        .focusable(true)
+        .w_full()
+        .h(CONTROL_H)
+        .px(10.)
+        .gap(10.)
+        .radius(RADIUS)
+        .items_center()
+        .fill(if inserted { white(0.07) } else { white(0.) })
+        .hover_fill(white(if inserted { 0.09 } else { 0.05 }))
+        .press_fill(white(0.11))
+        .focus_ring(2., -1., c(LOUD))
+        .opacity(if lifted { 0.45 } else { 1. })
+        .on_press(move |s: &mut State| s.start(i))
+        .drag_payload(Grab::Library(i))
+        .drag_preview_opacity(0.)
+        .on_payload_drag_start(move |s: &mut State, _, _| s.grab = Some(Grab::Library(i)))
+        .on_payload_drag_end(|s: &mut State, _, _| s.end_grab())
+        .child(el().size(8., 8.).radius(2.).fill(c(stripe(&entry.name))))
+        .child(
+            text(&entry.name)
+                .font(if inserted { strong() } else { body() })
+                .color(c(if inserted { LOUD } else { "#cfc9c4" }))
+                .truncate()
+                .grow(1.),
+        );
+    if inserted {
+        line = line.child(
+            el().size(6., 6.)
+                .radius(3.)
+                .fill(c(RUNNING))
+                .help("In the FM-1"),
+        );
+    }
+    line
+}
+
+pub fn library(s: &State, height: f32) -> El {
+    let query = s.query.text.trim().to_lowercase();
+    let mut list = col().w_full().gap(1.).px(GUTTER).py(4.);
+    let mut matches = 0;
+    for (i, entry) in s.paths.iter().enumerate() {
+        if entry.search.contains(&query) {
+            matches += 1;
+            list = list.child(row_for(s, i));
+        }
+    }
+    if matches == 0 {
+        let hint = if s.paths.is_empty() {
+            "No firmware yet. Import a .wasm file, or drop one anywhere.".to_string()
+        } else {
+            format!("Nothing matches “{}”.", s.query.text.trim())
+        };
+        list = list.child(
+            text(hint)
+                .font(body())
+                .color(c(QUIET))
+                .wrap()
+                .px(10.)
+                .py(8.),
+        );
+    }
+    let search = text_input(&s.query, body().lh(CONTROL_H - 2.))
+        .key("firmware-search")
+        .label("Search firmware")
+        .single_line()
+        .color(c(LOUD))
+        .placeholder(format!("Search {} cartridges", s.paths.len()), c(QUIET))
+        .w_full()
+        .h(CONTROL_H)
+        .px(10.)
+        .py(0.)
+        .radius(RADIUS)
+        .fill(black(0.3))
+        .border(1., white(0.06))
+        .focus_ring(2., 0., c(LOUD))
+        .on_key(|s: &mut State, k, _| {
+            if matches!(k.key, Key::Escape) && !s.query.text.is_empty() {
+                s.query = Default::default();
+                true
+            } else {
+                false
+            }
+        })
+        .on_edit(|s: &mut State| &mut s.query);
+    let import = el()
+        .key("import")
+        .role("button")
+        .label("Import firmware…")
+        .focusable(true)
+        .w_full()
+        .h(CONTROL_H)
+        .radius(RADIUS)
+        .center()
+        .border(1., white(0.1))
+        .hover_fill(white(0.05))
+        .press_fill(white(0.09))
+        .focus_ring(2., 2., c(LOUD))
+        .help("Or drop .wasm files anywhere on the window")
+        .on_press_tx(|_: &mut State, tx| import(tx))
+        .child(text("Import firmware…").font(strong()).color(c(LOUD)));
+    let list_h = (height - BAND - SEARCH - FOOTER).max(60.);
+    col()
+        .key("library")
+        .role("navigation")
+        .label("Library")
+        .absolute(0., 0.)
+        .size(WIDTH, height)
+        .fill(c(PANEL))
+        .border_sides([0., 1., 0., 0.], white(0.05))
+        .child(el().w_full().h(BAND).window_drag())
+        .child(
+            el().w_full()
+                .h(SEARCH)
+                .px(GUTTER)
+                .pb(GUTTER - 4.)
+                .child(search),
+        )
+        .child(
+            col()
+                .key("library-list")
+                .w_full()
+                .h(list_h)
+                .scroll(Default::default())
+                .child(list),
+        )
+        .child(
+            el().w_full()
+                .h(FOOTER)
+                .px(GUTTER)
+                .py(GUTTER)
+                .border_sides([1., 0., 0., 0.], white(0.05))
+                .child(import),
+        )
+}
+
+pub fn label(name: &str, w: f32, h: f32) -> El {
+    row()
+        .size(w, h)
+        .fill(c("#ebe5d8"))
+        .radius(h * 0.06)
+        .items_center()
+        .child(el().w(w * 0.07).h_full().fill(c(stripe(name))))
+        .child(
+            text(name)
+                .font(TextStyle::new(h * 0.34, 750.))
+                .color(c("#1d1b19"))
+                .truncate()
+                .grow(1.)
+                .px(w * 0.05),
+        )
+}

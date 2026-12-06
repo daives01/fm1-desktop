@@ -55,7 +55,6 @@ pub fn list() -> Vec<Entry> {
         })
         .unwrap_or_default();
     let mut paths = BTreeMap::new();
-    // Keep a reference to the resolved snapshot so a sync cannot invalidate an open library.
     for directory in std::iter::once(home.join("Firmware")).chain(hub) {
         for entry in fs::read_dir(directory)
             .into_iter()

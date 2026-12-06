@@ -1,287 +1,388 @@
 use crate::{
     firmware::Event,
-    mirror::{ACK, Sender},
+    link::{Display, Frame, Protocol, Stats, wire},
+    session_log,
 };
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{SyncSender, sync_channel},
+        mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel},
     },
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
-fn is_link(name: &str) -> bool {
+const SCAN_EVERY: Duration = Duration::from_millis(600);
+const MOST_INPUTS: usize = 32;
+
+pub fn is_link(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name.contains("vibe fm link") || name.contains("felucca")
 }
 
-fn map(bytes: &[u8], link: bool) -> Option<Event> {
+fn relative(value: u8) -> f32 {
+    f32::from(if value >= 64 {
+        i16::from(value) - 128
+    } else {
+        i16::from(value)
+    })
+}
+
+fn link_button(cc: u8) -> Option<i32> {
+    Some(match cc {
+        42 => 14,
+        43 => 9,
+        44 => 11,
+        45 => 12,
+        46 => 10,
+        47 => 19,
+        48 => 17,
+        49 => 6,
+        50 => 13,
+        51 => 15,
+        52 => 23,
+        53 => 21,
+        54 => 22,
+        56 => 18,
+        57 => 20,
+        60..=65 => i32::from(cc - 60),
+        _ => return None,
+    })
+}
+
+pub fn translate(bytes: &[u8], from_link: bool) -> Option<Event> {
     if bytes.first().is_none_or(|b| *b == 0xf0) {
         return None;
     }
     if let [status, cc, value] = *bytes
-        && link
+        && from_link
         && status & 0xf0 == 0xb0
     {
-        let id = match cc {
-            20..=26 => {
-                return Some(Event(
-                    4,
-                    [0, 1, 2, 3, 6, 4, 5][(cc - 20) as usize],
-                    0,
-                    (if value >= 64 {
-                        i16::from(value) - 128
-                    } else {
-                        i16::from(value)
-                    }) as f32,
-                    0,
-                ));
-            }
-            42 => 14,
-            43 => 9,
-            44 => 11,
-            45 => 12,
-            46 => 10,
-            47 => 19,
-            48 => 17,
-            49 => 6,
-            50 => 13,
-            51 => 15,
-            52 => 23,
-            53 => 21,
-            54 => 22,
-            56 => 18,
-            57 => 20,
-            60..=65 => i32::from(cc - 60),
-            _ => return Some(Event::midi(bytes)),
-        };
-        return Some(Event(3, id, i32::from(value >= 64), 0., 0));
+        if let 20..=26 = cc {
+            let encoder = [0, 1, 2, 3, 6, 4, 5][usize::from(cc - 20)];
+            return Some(Event(4, encoder, 0, relative(value), 0));
+        }
+        if let Some(button) = link_button(cc) {
+            return Some(Event(3, button, i32::from(value >= 64), 0., 0));
+        }
     }
     Some(Event::midi(bytes))
 }
 
-pub fn run(
-    events: SyncSender<Event>,
-    picture: Arc<Mutex<Option<Arc<Vec<u16>>>>>,
-    stop: Arc<AtomicBool>,
-    mirror_on: Arc<AtomicBool>,
-    overflow: Arc<AtomicBool>,
-    preferred: Option<String>,
-) {
-    let (ack_tx, ack_rx) = sync_channel(16);
-    let mut inputs: Vec<(String, String, MidiInputConnection<()>)> = Vec::new();
-    struct Output {
-        id: String,
-        name: String,
-        connection: MidiOutputConnection,
-        sender: Sender,
-        latest: Option<Arc<Vec<u16>>>,
-        sent: Option<Instant>,
-    }
-    let mut output: Option<Output> = None;
-    let trace = std::env::var_os("FM1_LINK_TRACE").is_some();
-    let mut scan = Instant::now();
-    while !stop.load(Ordering::Relaxed) {
-        let now = Instant::now();
-        if now >= scan {
-            scan = now + Duration::from_millis(600);
-            if let Ok(input) = MidiInput::new("FM-1 Desktop discovery") {
-                let ports = input.ports();
-                let prior = inputs.len();
-                inputs.retain(|(id, _, _)| ports.iter().any(|p| p.id() == *id));
-                if prior != inputs.len() {
-                    overflow.store(true, Ordering::Relaxed);
-                }
-                for port in ports.into_iter().take(32) {
-                    let name = input.port_name(&port).unwrap_or_default();
-                    let endpoint = Arc::new(name.clone());
-                    let link = is_link(&name);
-                    let id = port.id();
-                    if inputs.iter().any(|(old, _, _)| *old == id) {
-                        continue;
-                    }
-                    let Ok(mut client) = MidiInput::new("FM-1 Desktop") else {
-                        continue;
-                    };
-                    client.ignore(Ignore::None);
-                    let tx = events.clone();
-                    let ack = ack_tx.clone();
-                    let overload = overflow.clone();
-                    if let Ok(conn) = client.connect(
-                        &port,
-                        "Firmware input",
-                        move |_, bytes, _| {
-                            if link && bytes == ACK {
-                                let _ = ack.try_send(endpoint.clone());
-                            } else if let Some(ev) = map(bytes, link)
-                                && tx.try_send(ev).is_err()
-                            {
-                                overload.store(true, Ordering::Relaxed);
-                            }
-                        },
-                        (),
-                    ) {
-                        inputs.push((id, name, conn));
-                    }
-                }
-            }
-            if mirror_on.load(Ordering::Relaxed)
-                && let Ok(client) = MidiOutput::new("FM-1 Desktop")
-            {
-                let ports = client.ports();
-                if output.as_ref().is_some_and(|out| {
-                    !ports.iter().any(|p| p.id() == out.id)
-                        || inputs
-                            .iter()
-                            .filter(|(_, name, _)| name == &out.name)
-                            .count()
-                            != 1
-                }) {
-                    output = None;
-                }
-                if output.is_none() {
-                    let candidate = ports.into_iter().find_map(|port| {
-                        let name = client.port_name(&port).ok()?;
-                        (is_link(&name)
-                            && preferred
-                                .as_ref()
-                                .is_none_or(|preferred| preferred == &name)
-                            && inputs.iter().filter(|(_, input, _)| input == &name).count() == 1)
-                            .then_some((port, name))
-                    });
-                    if let Some((port, name)) = candidate {
-                        let id = port.id();
-                        if let Ok(connection) = client.connect(&port, "Link display") {
-                            while ack_rx.try_recv().is_ok() {}
-                            if trace {
-                                eprintln!("Link connected: {name}");
-                            }
-                            output = Some(Output {
-                                id,
-                                name,
-                                connection,
-                                sender: Sender::new(now, true),
-                                latest: None,
-                                sent: None,
-                            });
-                        }
-                    }
-                }
-            }
+pub struct Controls {
+    pub events: SyncSender<Event>,
+    pub panic: Arc<AtomicBool>,
+}
+
+impl Controls {
+    fn deliver(&self, event: Event) {
+        if self.events.try_send(event).is_err() {
+            self.panic.store(true, Ordering::Relaxed);
         }
-        if !mirror_on.load(Ordering::Relaxed) {
-            output = None;
-        }
-        if let Some(out) = &mut output {
-            while let Ok(source) = ack_rx.try_recv() {
-                if *source == out.name && out.sender.acknowledge(now) {
-                    if let Some(sent) = out.sent.take()
-                        && trace
-                    {
-                        eprintln!(
-                            "Link ACK {:.3} ms",
-                            now.duration_since(sent).as_secs_f64() * 1000.
-                        );
-                    }
-                }
-            }
-            if let Some(newest) = picture.lock().unwrap().as_ref().cloned()
-                && out
-                    .latest
-                    .as_ref()
-                    .is_none_or(|old| !Arc::ptr_eq(old, &newest))
-            {
-                out.sender
-                    .update(out.latest.as_ref().map(|pixels| pixels.as_slice()), &newest);
-                out.latest = Some(newest);
-            }
-            if let Some(frame) = &out.latest
-                && out.sender.wants_poll(now)
-                && let Some(packet) = out.sender.next(frame, now)
-            {
-                if trace {
-                    if out.sent.is_some() {
-                        eprintln!("Link resumed after ACK timeout");
-                    }
-                    eprintln!("Link send {} bytes", packet.len());
-                }
-                out.sent = Some(now);
-                if out.connection.send(&packet).is_err() {
-                    output = None;
-                }
-            }
-        } else {
-            while ack_rx.try_recv().is_ok() {}
-        }
-        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::*;
-    use midir::os::unix::{VirtualInput, VirtualOutput};
+type Route = Arc<Mutex<Option<Controls>>>;
 
-    #[test]
-    #[ignore = "requires CoreMIDI access in a macOS desktop session"]
-    fn virtual_coremidi_controls_stay_live_while_display_waits_for_ack() -> anyhow::Result<()> {
-        let name = format!("VIBE FM Link Virtual {}", std::process::id());
-        let (packets, received) = sync_channel(8);
-        let mut input = MidiInput::new(&name)?;
-        input.ignore(Ignore::None);
-        let _display = input
-            .create_virtual(
-                &name,
-                move |_, data, _| {
-                    let _ = packets.try_send(data.to_vec());
-                },
-                (),
-            )
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
-        let mut control = MidiOutput::new(&name)?
-            .create_virtual(&name)
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
-        let (events, input_events) = sync_channel(16);
-        let picture = Arc::new(Mutex::new(Some(Arc::new(vec![
-            0xf800;
-            crate::mirror::PIXELS
-        ]))));
-        let stop = Arc::new(AtomicBool::new(false));
-        let mirroring = Arc::new(AtomicBool::new(true));
-        let overflow = Arc::new(AtomicBool::new(false));
+enum Command {
+    Frame(Frame),
+    Mirror(bool),
+    Reply(Arc<str>, wire::Reply),
+    Stop,
+}
 
-        std::thread::scope(|scope| {
-            let worker_stop = stop.clone();
-            scope.spawn(move || {
-                run(
-                    events,
-                    picture,
-                    worker_stop,
-                    mirroring,
-                    overflow,
-                    Some(name),
-                )
-            });
-            struct Stop(Arc<AtomicBool>);
-            impl Drop for Stop {
-                fn drop(&mut self) {
-                    self.0.store(true, Ordering::Relaxed);
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Status {
+    pub link: Option<String>,
+    pub protocol: Option<Protocol>,
+    pub stats: Stats,
+}
+
+pub struct Midi {
+    commands: Sender<Command>,
+    route: Route,
+    status: Arc<Mutex<Status>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Midi {
+    pub fn start() -> Self {
+        let (commands, received) = channel();
+        let route = Route::default();
+        let status = Arc::new(Mutex::new(Status::default()));
+        let mut hub = Hub {
+            commands: commands.clone(),
+            route: route.clone(),
+            status: status.clone(),
+            inputs: Vec::new(),
+            output: None,
+            display: Display::default(),
+            mirror: false,
+            reported: None,
+        };
+        let worker = std::thread::Builder::new()
+            .name("midi".into())
+            .spawn(move || hub.run(&received))
+            .expect("the MIDI thread starts");
+        Self {
+            commands,
+            route,
+            status,
+            worker: Some(worker),
+        }
+    }
+
+    pub fn route(&self, controls: Option<Controls>) {
+        *self.route.lock().unwrap() = controls;
+    }
+
+    pub fn mirror(&self, on: bool) {
+        let _ = self.commands.send(Command::Mirror(on));
+    }
+
+    pub fn status(&self) -> Status {
+        self.status.lock().unwrap().clone()
+    }
+
+    pub fn display_sink(&self) -> impl Fn(Frame) + Send + 'static {
+        let commands = self.commands.clone();
+        move |frame| {
+            let _ = commands.send(Command::Frame(frame));
+        }
+    }
+}
+
+impl Drop for Midi {
+    fn drop(&mut self) {
+        let _ = self.commands.send(Command::Stop);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+struct Input {
+    id: String,
+    name: Arc<str>,
+    _connection: MidiInputConnection<()>,
+}
+
+struct Output {
+    id: String,
+    name: Arc<str>,
+    connection: MidiOutputConnection,
+}
+
+struct Hub {
+    commands: Sender<Command>,
+    route: Route,
+    status: Arc<Mutex<Status>>,
+    inputs: Vec<Input>,
+    output: Option<Output>,
+    display: Display,
+    mirror: bool,
+    reported: Option<Protocol>,
+}
+
+impl Hub {
+    fn run(&mut self, commands: &Receiver<Command>) {
+        let discovery_in = MidiInput::new("FM-1 Desktop discovery").ok();
+        let discovery_out = MidiOutput::new("FM-1 Desktop discovery").ok();
+        let mut scan_at = Instant::now();
+        loop {
+            let now = Instant::now();
+            let wake = self
+                .output
+                .as_ref()
+                .and(self.display.deadline())
+                .map_or(scan_at, |deadline| deadline.min(scan_at));
+            match commands.recv_timeout(wake.saturating_duration_since(now)) {
+                Ok(command) => {
+                    if !self.handle(command) {
+                        return;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            while let Ok(command) = commands.try_recv() {
+                if !self.handle(command) {
+                    return;
                 }
             }
-            let _stop = Stop(stop);
-            let packet = received.recv_timeout(Duration::from_secs(3))?;
-            assert!(packet.starts_with(&[0xf0, 0x7d, 0x56, 0x4c, 0x02]));
-            assert!(packet.len() <= crate::mirror::CAP);
-            control.send(&[0xb0, 20, 127])?;
-            let event = input_events.recv_timeout(Duration::from_millis(200))?;
-            assert!(matches!(event, Event(4, 0, 0, -1.0, 0)));
-            assert!(received.try_recv().is_err());
-            control.send(ACK)?;
-            let next = received.recv_timeout(Duration::from_millis(200))?;
-            assert_ne!(packet, next);
-            Ok(())
-        })
+            let now = Instant::now();
+            if now >= scan_at {
+                scan_at = now + SCAN_EVERY;
+                if let Some(discovery) = &discovery_in {
+                    self.scan_inputs(discovery);
+                }
+                if let Some(discovery) = &discovery_out {
+                    self.scan_output(discovery);
+                }
+            }
+            self.send(now);
+            self.publish();
+        }
+    }
+
+    fn handle(&mut self, command: Command) -> bool {
+        let now = Instant::now();
+        match command {
+            Command::Frame(frame) => self.display.frame(frame, now),
+            Command::Mirror(on) => {
+                self.mirror = on;
+                if !on {
+                    self.output = None;
+                }
+            }
+            Command::Reply(source, reply) => {
+                if self.output.as_ref().is_some_and(|out| out.name == source) {
+                    self.display.receive(reply, now);
+                }
+            }
+            Command::Stop => return false,
+        }
+        true
+    }
+
+    fn send(&mut self, now: Instant) {
+        let Some(output) = &mut self.output else {
+            return;
+        };
+        while let Some(message) = self.display.poll(now) {
+            if output.connection.send(&message).is_err() {
+                session_log::write(format_args!("Link output closed: {}", output.name));
+                self.output = None;
+                return;
+            }
+        }
+    }
+
+    fn publish(&mut self) {
+        let protocol = self.output.as_ref().map(|_| self.display.protocol());
+        if protocol != self.reported && protocol != Some(Protocol::Probing) {
+            if let Some(protocol) = protocol {
+                session_log::write(format_args!("Link display protocol: {protocol:?}"));
+            }
+            self.reported = protocol;
+        }
+        *self.status.lock().unwrap() = Status {
+            link: self.output.as_ref().map(|out| out.name.to_string()),
+            protocol,
+            stats: self.display.stats(),
+        };
+    }
+
+    fn scan_inputs(&mut self, discovery: &MidiInput) {
+        let ports = discovery.ports();
+        let before = self.inputs.len();
+        self.inputs
+            .retain(|input| ports.iter().any(|port| port.id() == input.id));
+        if self.inputs.len() != before
+            && let Some(controls) = self.route.lock().unwrap().as_ref()
+        {
+            controls.panic.store(true, Ordering::Relaxed);
+        }
+        for port in ports.into_iter().take(MOST_INPUTS) {
+            let id = port.id();
+            if self.inputs.iter().any(|input| input.id == id) {
+                continue;
+            }
+            let Ok(mut client) = MidiInput::new("FM-1 Desktop") else {
+                continue;
+            };
+            client.ignore(Ignore::None);
+            let name: Arc<str> = discovery.port_name(&port).unwrap_or_default().into();
+            let link = is_link(&name);
+            let source = name.clone();
+            let commands = self.commands.clone();
+            let route = self.route.clone();
+            let received = move |_: u64, bytes: &[u8], _: &mut ()| {
+                if link && let Some(reply) = wire::parse(bytes) {
+                    let _ = commands.send(Command::Reply(source.clone(), reply));
+                } else if let Some(event) = translate(bytes, link)
+                    && let Some(controls) = route.lock().unwrap().as_ref()
+                {
+                    controls.deliver(event);
+                }
+            };
+            if let Ok(connection) = client.connect(&port, "Firmware input", received, ()) {
+                self.inputs.push(Input {
+                    id,
+                    name,
+                    _connection: connection,
+                });
+            }
+        }
+    }
+
+    fn scan_output(&mut self, discovery: &MidiOutput) {
+        let ports = discovery.ports();
+        let listened = |name: &str| {
+            self.inputs
+                .iter()
+                .filter(|input| &*input.name == name)
+                .count()
+                == 1
+        };
+        if self.output.as_ref().is_some_and(|out| {
+            !ports.iter().any(|port| port.id() == out.id) || !listened(&out.name)
+        }) {
+            self.output = None;
+        }
+        if !self.mirror || self.output.is_some() {
+            return;
+        }
+        let Some((port, name)) = ports.into_iter().find_map(|port| {
+            let name = discovery.port_name(&port).ok()?;
+            (is_link(&name) && listened(&name)).then_some((port, name))
+        }) else {
+            return;
+        };
+        let Ok(client) = MidiOutput::new("FM-1 Desktop") else {
+            return;
+        };
+        if let Ok(connection) = client.connect(&port, "Link display") {
+            session_log::write(format_args!("Link connected: {name}"));
+            self.display.reconnect();
+            self.output = Some(Output {
+                id: port.id(),
+                name: name.into(),
+                connection,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_controls_become_firmware_controls() {
+        assert!(matches!(
+            translate(&[0xb0, 20, 127], true),
+            Some(Event(4, 0, 0, -1.0, 0))
+        ));
+        assert!(matches!(
+            translate(&[0xb0, 24, 3], true),
+            Some(Event(4, 6, 0, 3.0, 0))
+        ));
+        assert!(matches!(
+            translate(&[0xb0, 52, 127], true),
+            Some(Event(3, 23, 1, _, 0))
+        ));
+        assert!(matches!(
+            translate(&[0xb0, 61, 0], true),
+            Some(Event(3, 1, 0, _, 0))
+        ));
+        assert!(matches!(
+            translate(&[0xb0, 20, 1], false),
+            Some(Event(5, 0, 0, _, _))
+        ));
+        assert!(translate(&[0xf0, 0x7d, 0xf7], true).is_none());
+        assert!(translate(&[], false).is_none());
     }
 }

@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, VecDeque},
     fs,
+    hash::{Hash, Hasher},
     ops::Range,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
@@ -67,10 +68,7 @@ impl GuestMemory {
             Self::Shared(memory) => {
                 let source = memory.data().get(at..at.checked_add(out.len())?)?;
                 for (to, from) in out.iter_mut().zip(source) {
-                    // SharedMemory requires atomic byte access. Each cell is one live,
-                    // properly aligned byte, and the slice keeps its allocation alive.
-                    *to = unsafe { std::sync::atomic::AtomicU8::from_ptr(from.get()) }
-                        .load(std::sync::atomic::Ordering::Relaxed);
+                    *to = shared_byte(from).load(std::sync::atomic::Ordering::Relaxed);
                 }
                 Some(())
             }
@@ -83,14 +81,18 @@ impl GuestMemory {
             Self::Shared(memory) => {
                 let dest = memory.data().get(at..at.checked_add(bytes.len())?)?;
                 for (to, from) in dest.iter().zip(bytes) {
-                    // Same allocation and alignment guarantee as read.
-                    unsafe { std::sync::atomic::AtomicU8::from_ptr(to.get()) }
-                        .store(*from, std::sync::atomic::Ordering::Relaxed);
+                    shared_byte(to).store(*from, std::sync::atomic::Ordering::Relaxed);
                 }
                 Some(())
             }
         }
     }
+}
+
+fn shared_byte(cell: &std::cell::UnsafeCell<u8>) -> &std::sync::atomic::AtomicU8 {
+    // SAFETY: wasm shared memory is only accessed atomically; each cell is a live, aligned byte
+    // that the borrowed slice keeps allocated.
+    unsafe { std::sync::atomic::AtomicU8::from_ptr(cell.get()) }
 }
 struct Host {
     limits: StoreLimits,
@@ -306,7 +308,7 @@ fn compile(bytes: &[u8]) -> Result<(Engine, Module)> {
             return Ok((engine, module));
         }
     }
-    let module = Module::new(&engine, bytes).context("Invalid WebAssembly module")?;
+    let module = load_or_compile(&engine, &key, bytes)?;
     for export in module.exports() {
         if let ExternType::Memory(mem) = export.ty() {
             let max_pages = (MEMORY_LIMIT / 65536) as u64;
@@ -323,6 +325,43 @@ fn compile(bytes: &[u8]) -> Result<(Engine, Module)> {
     }
     cache.push_back((key, module.clone()));
     Ok((engine, module))
+}
+
+fn compiled_path(engine: &Engine, key: &[u8; 32]) -> PathBuf {
+    let mut engine_hash = std::hash::DefaultHasher::new();
+    engine
+        .precompile_compatibility_hash()
+        .hash(&mut engine_hash);
+    let name: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    crate::catalog::root()
+        .join("Compiled")
+        .join(format!("{name}-{:016x}.cwasm", engine_hash.finish()))
+}
+
+fn load_or_compile(engine: &Engine, key: &[u8; 32], bytes: &[u8]) -> Result<Module> {
+    let path = compiled_path(engine, key);
+    if path.is_file() {
+        // SAFETY: only `Module::serialize` for an engine with this compatibility hash writes this path.
+        match unsafe { Module::deserialize_file(engine, &path) } {
+            Ok(module) => return Ok(module),
+            Err(_) => drop(fs::remove_file(&path)),
+        }
+    }
+    let module = Module::new(engine, bytes).context("Invalid WebAssembly module")?;
+    if let Ok(compiled) = module.serialize() {
+        std::thread::spawn(move || {
+            let staging = path.with_extension("partial");
+            let written = path
+                .parent()
+                .is_some_and(|dir| fs::create_dir_all(dir).is_ok())
+                && fs::write(&staging, compiled).is_ok()
+                && fs::rename(&staging, &path).is_ok();
+            if !written {
+                let _ = fs::remove_file(staging);
+            }
+        });
+    }
+    Ok(module)
 }
 
 fn read_string(memory: &GuestMemory, store: &Store<Host>, ptr: u32) -> Option<String> {
@@ -630,8 +669,10 @@ impl Firmware {
             )
             .context("Framebuffer exceeds memory")?;
         Ok(data
-            .chunks_exact(2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
             .collect())
     }
     pub fn stage_size(&self) -> Option<(u32, u32)> {

@@ -8,7 +8,7 @@ Open `dist/FM-1 Desktop.app` after packaging. Import a `.wasm` using **Import fi
 
 - Play the on-screen keys, use **A W S E D F T G Y H U J K** for short notes, or connect a CoreMIDI controller. The on-screen transport controls send events to the firmware. **Stop firmware** controls the desktop session.
 - Use the **Stage** tab on firmware that declares a stage. **Parameters** shows and edits values exposed through the VIBE parameter ABI.
-- With Link running on the FM-1, connect it via USB and enable **Link mirror**. The app uses the converted firmware's 240 × 240 image when it has one and letterboxes a VIBE display otherwise. Mirroring starts disabled each launch. Stock sends are limited to 128 bytes with one packet in flight.
+- With Link running on the FM-1, connect it via USB and enable **Link mirror**. The app uses the converted firmware's 240 × 240 image when it has one and letterboxes a VIBE display otherwise. Mirroring starts disabled each launch. Link 0.8 receives whole frames over the [Link frames protocol](docs/COMPATIBILITY.md#link-frames-receiver-08). Older Link versions fall back to the stock 128-byte packets.
 - Put songs or samples in `~/Library/Application Support/FM-1 Desktop/Media` and restart the firmware. Firmware with the SDK media API sees a read-only “Local media” source. The app loads up to 128 MiB and 2,048 entries at boot. `FM1_MEDIA` can point to a different read-only folder when launching from a shell.
 - The offline library and saved files are in `~/Library/Application Support/FM-1 Desktop`. Set `FM1_HOME` before launch to use a separate library and state. State is isolated by firmware content, so a firmware update begins with its own state.
 
@@ -68,8 +68,8 @@ FM1_CHECK_AUDIO=1 VIBE_SDK=/absolute/path/to/vibe-fm-sdk \
   FM1_ACCEPT_DIR=/tmp/fm1-accept ./scripts/accept.sh
 ```
 
-The first command runs tests, two real firmware replays, the mirror model, a Rune UI script and a Metal snapshot. The second also plays one second per firmware over the default CoreAudio output. Use a macOS desktop session that can see Metal and CoreAudio. [Timed virtual Link acceptance](docs/COMPATIBILITY.md#verification) uses the published Link package and the native emulator.
+The first command runs tests, two real firmware replays, the Link byte comparison, a Rune UI script and a Metal snapshot. The second also plays one second per firmware over the default CoreAudio output. Use a macOS desktop session that can see Metal and CoreAudio. [Timed virtual Link acceptance](docs/COMPATIBILITY.md#verification) uses the published Link package and the native emulator.
 
 ## Physical validation
 
-Start with a device already running stock Link. Play keys and turn knobs before enabling the mirror. Enable it, switch between JIANT and Felucca, then stress controls during a whole-screen repaint. Watch for a missing lower screen, intermittent corruption, input lag and partial updates after reconnect. Launch the bundle binary from a terminal with `FM1_LINK_TRACE=1` to log host send and ACK times. Record the Link firmware revision and FM-1 hardware variant with any results.
+Flash the 0.8 receiver, then run `fm1-desktop link-check /path/to/Firmware.wasm` with the FM-1 connected. It reports the handshake, a full-screen test card, small-change latency and animation rate as acknowledged by the device. Then enable the mirror in the app, switch between firmware and play while the screen repaints. The menu shows the protocol and the latest time to screen. Record the Link revision and FM-1 hardware variant with any results.
