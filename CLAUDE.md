@@ -1,6 +1,6 @@
 # FM-1 Desktop
 
-A native Rust macOS app (Rune UI on wgpu/Metal, Wasmtime, cpal, midir) that runs VIBE FM firmware (WebAssembly) and mirrors its screen to an FM-1 over USB-MIDI ("Link"). Start with README.md, docs/COMPATIBILITY.md and docs/DEBUGGING.md.
+A native Rust macOS app (Rune UI on wgpu/Metal, Wasmtime, cpal, midir) that runs VIBE FM firmware (WebAssembly) and mirrors its screen to an FM-1 over USB-MIDI. On the FM-1 runs the FM-1 Desktop Connector, our patch of Link (`firmware/link-frames.patch`); stock Link also works. Start with README.md, docs/COMPATIBILITY.md and docs/DEBUGGING.md.
 
 ## Layout
 
