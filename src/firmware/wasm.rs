@@ -19,7 +19,7 @@ use std::{
 };
 use wasmtime::{
     Caller, Config, Engine, Extern, ExternType, Func, Linker, Memory, Module, SharedMemory, Store,
-    StoreLimits, StoreLimitsBuilder, ValType,
+    StoreLimits, StoreLimitsBuilder, Trap, ValType, WasmBacktrace,
 };
 
 const TICK: Duration = Duration::from_millis(5);
@@ -178,7 +178,8 @@ impl Guest for Wasm {
         let mut result = [wasmtime::Val::I32(0)];
         let returns = usize::from(export.signature().1.is_some());
         let params = params.get(..args.len()).context("Too many arguments")?;
-        func.call(&mut self.store, params, &mut result[..returns])?;
+        func.call(&mut self.store, params, &mut result[..returns])
+            .with_context(|| format!("{} failed", export.name()))?;
         Ok((returns == 1).then(|| match result[0] {
             wasmtime::Val::F32(bits) => Val::F32(f32::from_bits(bits)),
             ref other => Val::I32(other.unwrap_i32()),
@@ -201,6 +202,45 @@ impl Guest for Wasm {
 
     fn host(&mut self) -> &mut Host {
         &mut self.store.data_mut().host
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fault {
+    pub message: String,
+    pub trap: Option<String>,
+    pub backtrace: Vec<String>,
+}
+
+impl Fault {
+    pub fn of(error: &anyhow::Error) -> Self {
+        let backtrace = error
+            .downcast_ref::<WasmBacktrace>()
+            .map(|trace| {
+                trace
+                    .frames()
+                    .iter()
+                    .map(|frame| {
+                        let name = frame.func_name().unwrap_or("?");
+                        match frame.module_offset() {
+                            Some(at) => format!("{name} @ {at:#x}"),
+                            None => format!("{name} #{}", frame.func_index()),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let message = error
+            .chain()
+            .map(ToString::to_string)
+            .filter(|cause| !cause.contains("wasm backtrace:"))
+            .collect::<Vec<_>>()
+            .join(": ");
+        Self {
+            message,
+            trap: error.downcast_ref::<Trap>().map(|trap| format!("{trap:?}")),
+            backtrace,
+        }
     }
 }
 

@@ -1,11 +1,13 @@
 mod catalog;
 mod cli;
+mod diag;
 mod firmware;
 mod link;
 mod link_tools;
 mod media;
 mod midi;
 mod paths;
+mod run;
 mod session;
 mod session_log;
 mod ui;

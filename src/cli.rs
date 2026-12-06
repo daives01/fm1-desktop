@@ -1,5 +1,6 @@
 use crate::{
     catalog,
+    diag::{Diag, Target},
     firmware::{BLOCK, Firmware, Host, Input},
     paths,
     session::Session,
@@ -15,6 +16,7 @@ use std::{
 pub fn dispatch(args: &[String]) -> Option<Result<()>> {
     match args.first()?.as_str() {
         "probe" => Some(probe(&args[1..])),
+        "run" => Some(crate::run::main(&args[1..])),
         "link-bench" => Some(crate::link_tools::bench(&args[1..])),
         "link-trace" => Some(crate::link_tools::trace(&args[1..])),
         "link-check" => Some(crate::link_tools::check(&args[1..])),
@@ -35,7 +37,7 @@ pub fn dispatch(args: &[String]) -> Option<Result<()>> {
 fn probe(args: &[String]) -> Result<()> {
     ensure!(args.len() == 1, "Usage: fm1-desktop probe FILE.wasm");
     let bytes = catalog::bytes(Path::new(&args[0]))?;
-    let host = Host::detached().with_log(Box::new(|line| eprintln!("log: {line}")));
+    let host = Host::detached().with_diag(Diag::new(Target::Stderr, true)?);
     let mut fw = Firmware::boot(&bytes, host, 48000)?;
     let picture = fw.picture()?;
     let mut audio = [[0.; 2]; BLOCK];
@@ -165,7 +167,13 @@ fn live(paths: &[String]) -> Result<()> {
     ensure!(paths.len() >= 2, "Provide two or more firmware files");
     for path in paths {
         let start = Instant::now();
-        let mut s = Session::start(path.into(), None, Box::new(|_| {}), Arc::new(|| {}));
+        let mut s = Session::start(
+            path.into(),
+            None,
+            Box::new(|_| {}),
+            Arc::new(|| {}),
+            Diag::default(),
+        );
         let meters = s.meters();
         while meters.rendered.load(Relaxed) == 0 && start.elapsed() < Duration::from_secs(45) {
             thread::sleep(Duration::from_millis(5));

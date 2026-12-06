@@ -1,5 +1,6 @@
 use super::{Shared, Status, Tone};
 use crate::{
+    diag::{self, Event, Watch},
     firmware::{self, BLOCK, Firmware, Input, Parameter},
     link::{self, Frame},
 };
@@ -48,6 +49,9 @@ pub struct Engine {
     display: Display,
     ready: Option<(Status, Option<Instant>)>,
     clock: Option<Instant>,
+    muted: bool,
+    origin: Instant,
+    watch: Watch,
     tick: Duration,
     ahead: usize,
     draw_at: Instant,
@@ -65,6 +69,9 @@ impl Engine {
         Self {
             fw,
             clock: sink.queued().is_none().then_some(now),
+            muted: false,
+            origin: now,
+            watch: Watch::new(Duration::ZERO, shared.meters.underruns.load(Relaxed)),
             sink,
             shared,
             display: Box::new(|_| {}),
@@ -91,10 +98,20 @@ impl Engine {
     }
 
     pub fn input(&mut self, input: Input) -> Result<()> {
+        if !matches!(input, Input::Midi([0xf8 | 0xfe, ..])) {
+            self.shared.diag.emit(Event::Input(input));
+        }
         self.fw.input(input)
     }
 
+    pub fn at(&self, now: Instant) {
+        self.shared
+            .diag
+            .clock(now.saturating_duration_since(self.origin));
+    }
+
     pub fn panic(&mut self) -> Result<()> {
+        self.shared.diag.emit(Event::Panic);
         for note in 0..128 {
             self.fw.input(Input::midi(&[0x80, note, 0]))?;
         }
@@ -122,8 +139,10 @@ impl Engine {
     }
 
     pub fn step(&mut self, now: Instant) -> Result<Instant> {
+        self.at(now);
         if self.clock.is_none() && self.sink.failed() {
             self.clock = Some(now);
+            self.muted = true;
             self.shared.status(Status::new(
                 Tone::Fault,
                 "Silent · audio device disconnected. Restart firmware to reopen it.",
@@ -137,27 +156,51 @@ impl Engine {
             self.save_at = now + SAVE_EVERY;
             self.fw.flush()?;
         }
+        if self.watch.due(now.saturating_duration_since(self.origin)) {
+            self.report(now);
+        }
         Ok(audio.min(self.draw_at).min(self.save_at))
+    }
+
+    pub fn report(&mut self, now: Instant) {
+        let underruns = self.shared.meters.underruns.load(Relaxed);
+        if let Some(window) = self
+            .watch
+            .take(now.saturating_duration_since(self.origin), underruns)
+        {
+            self.shared.diag.emit(Event::Stats(&window));
+        }
+    }
+
+    fn render(&mut self, block: &mut [[f32; 2]; BLOCK], watching: bool) -> Result<()> {
+        let began = watching.then(Instant::now);
+        self.fw.audio(block)?;
+        if let Some(began) = began {
+            self.watch.block(began.elapsed(), block);
+        }
+        Ok(())
     }
 
     fn audio(&mut self, now: Instant) -> Result<Instant> {
         let mut blocks = [[[0.; 2]; BLOCK]; BLOCKS_PER_TURN];
         let mut rendered = 0;
         let began = Instant::now();
-        let next = if let Some(clock) = &mut self.clock {
-            while now >= *clock && rendered < BLOCKS_PER_TURN {
-                self.fw.audio(&mut blocks[rendered])?;
+        let watching = self.shared.diag.on();
+        let next = if let Some(mut clock) = self.clock {
+            while now >= clock && rendered < BLOCKS_PER_TURN {
+                self.render(&mut blocks[rendered], watching)?;
                 rendered += 1;
-                *clock += self.tick;
-                if now.saturating_duration_since(*clock) > LONGEST_CATCH_UP {
-                    *clock = now;
+                clock += self.tick;
+                if now.saturating_duration_since(clock) > LONGEST_CATCH_UP {
+                    clock = now;
                 }
             }
-            *clock
+            self.clock = Some(clock);
+            clock
         } else {
             let mut queued = self.sink.queued().unwrap_or(0);
             while queued + BLOCK <= self.ahead && rendered < BLOCKS_PER_TURN {
-                self.fw.audio(&mut blocks[rendered])?;
+                self.render(&mut blocks[rendered], watching)?;
                 rendered += 1;
                 queued += BLOCK;
             }
@@ -165,7 +208,7 @@ impl Engine {
             now + self.tick * spare as u32 / BLOCK as u32
         };
         if rendered > 0 {
-            if self.clock.is_none() {
+            if !self.muted {
                 self.sink.push(blocks[..rendered].as_flattened());
             }
             let meters = &self.shared.meters;
@@ -191,6 +234,9 @@ impl Engine {
         }
         let stage = pic.stage.filter(|stage| *stage != self.stage);
         let params_changed = params != self.params;
+        if self.shared.diag.on() {
+            self.trace(changed, &pic.screen, &params);
+        }
         {
             let mut updates = self.shared.updates();
             if let Some(stage) = stage.as_ref() {
@@ -216,12 +262,13 @@ impl Engine {
         self.shared.meters.rendered.fetch_add(1, Relaxed);
         self.shared.meters.add_draw_time(began.elapsed());
         if let Some((status, since)) = self.ready.take() {
-            let text = match since {
-                Some(since) => format!(
-                    "{} · first frame {:.0} ms",
-                    status.text,
-                    since.elapsed().as_secs_f64() * 1000.
-                ),
+            let ms = since.map(|since| since.elapsed().as_secs_f64() * 1000.);
+            self.shared.diag.emit(Event::Boot {
+                phase: "first_frame",
+                ms: ms.unwrap_or(0.),
+            });
+            let text = match ms {
+                Some(ms) => format!("{} · first frame {ms:.0} ms", status.text),
                 None => status.text,
             };
             self.shared.status(Status::new(status.tone, text));
@@ -229,6 +276,23 @@ impl Engine {
             (self.shared.wake)();
         }
         Ok(())
+    }
+
+    fn trace(&mut self, changed: bool, screen: &[u16], params: &[Parameter]) {
+        let draws = self.watch.draw(changed);
+        if changed {
+            self.shared.diag.emit(Event::Frame {
+                hash: diag::fnv(screen),
+                draws,
+            });
+        }
+        for p in params.iter().filter(|p| !self.params.contains(p)) {
+            self.shared.diag.emit(Event::Param(p));
+        }
+    }
+
+    pub fn screen(&self) -> &[u16] {
+        &self.screen
     }
 
     pub fn save(&mut self) -> Result<()> {
@@ -252,6 +316,7 @@ pub fn letterbox(screen: &[u16]) -> Frame {
 mod tests {
     use super::*;
     use crate::{
+        diag::Diag,
         firmware::{Files, Host, fixtures},
         media::Media,
     };
@@ -301,9 +366,12 @@ mod tests {
             }));
             let wakes = Arc::new(AtomicUsize::new(0));
             let counter = wakes.clone();
-            let shared = Shared::new(Arc::new(move || {
-                counter.fetch_add(1, Relaxed);
-            }));
+            let shared = Shared::new(
+                Arc::new(move || {
+                    counter.fetch_add(1, Relaxed);
+                }),
+                Diag::default(),
+            );
             let fw = Firmware::boot(fixtures::SYNTH, host, 48000).unwrap();
             let t0 = Instant::now();
             let engine = Engine::new(fw, Box::new(Fake(device.clone())), shared.clone(), t0);

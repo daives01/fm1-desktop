@@ -1,4 +1,7 @@
-use crate::media::{Media, Stat};
+use crate::{
+    diag::{Diag, Event},
+    media::{Media, Stat},
+};
 use anyhow::{Context, Result};
 use std::{
     collections::BTreeMap,
@@ -40,12 +43,10 @@ impl<T: GuestMemory + ?Sized> GuestMemory for &mut T {
     }
 }
 
-pub type Log = Box<dyn FnMut(&str) + Send>;
-
 pub struct Host {
     files: Files,
     media: Media,
-    log: Option<Log>,
+    diag: Diag,
 }
 
 impl Host {
@@ -53,7 +54,7 @@ impl Host {
         Self {
             files,
             media,
-            log: None,
+            diag: Diag::default(),
         }
     }
 
@@ -61,21 +62,26 @@ impl Host {
         Self::new(Files::default(), Media::default())
     }
 
-    pub fn with_log(mut self, log: Log) -> Self {
-        self.log = Some(log);
+    pub fn with_diag(mut self, diag: Diag) -> Self {
+        self.diag = diag;
         self
     }
 
+    pub fn diag(&self) -> &Diag {
+        &self.diag
+    }
+
     pub fn log(&mut self, memory: &(impl GuestMemory + ?Sized), ptr: i32, len: i32) {
-        let Some(log) = &mut self.log else {
+        if !self.diag.on() {
             return;
-        };
+        }
         let len = usize::try_from(len).unwrap_or(0).min(LOG_LIMIT);
         let mut bytes = vec![0; len];
         if let Some(at) = range(ptr, len)
             && memory.read(at.start, &mut bytes).is_some()
         {
-            log(&String::from_utf8_lossy(&bytes));
+            let text = String::from_utf8_lossy(&bytes);
+            self.diag.emit(Event::Log(text.trim_end()));
         }
     }
 
@@ -91,7 +97,36 @@ impl Host {
         } else {
             self.files_op(memory, op, name, data)
         };
-        result.unwrap_or(-1)
+        let result = result.unwrap_or(-1);
+        if self.diag.on() && matches!(op, 1 | 3) {
+            self.report(memory, op, name, data.1, result);
+        }
+        result
+    }
+
+    fn report(
+        &self,
+        memory: &(impl GuestMemory + ?Sized),
+        op: i32,
+        (np, nl): (i32, i32),
+        len: i32,
+        result: i32,
+    ) {
+        let mut name = vec![0; usize::try_from(nl).unwrap_or(0).min(120)];
+        if range(np, name.len()).is_none_or(|at| memory.read(at.start, &mut name).is_none()) {
+            name.clear();
+        }
+        let (op, bytes) = match (op, result) {
+            (1, 0) => ("write", len),
+            (1, _) => ("write_refused", len),
+            (_, 0) => ("delete", 0),
+            _ => ("delete_missing", 0),
+        };
+        self.diag.emit(Event::Store {
+            op,
+            name: &String::from_utf8_lossy(&name),
+            bytes: usize::try_from(bytes).unwrap_or(0),
+        });
     }
 
     pub fn flush(&mut self) -> Result<()> {

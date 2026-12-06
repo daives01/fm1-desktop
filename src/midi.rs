@@ -1,4 +1,5 @@
 use crate::{
+    diag::{Diag, Event},
     firmware,
     link::{Display, Frame, Protocol, Stats, wire},
     session_log,
@@ -16,6 +17,7 @@ use std::{
 
 const SCAN_EVERY: Duration = Duration::from_millis(600);
 const MOST_INPUTS: usize = 32;
+const LINK_EVERY: Duration = Duration::from_secs(1);
 
 pub fn is_link(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
@@ -156,7 +158,7 @@ pub struct Midi {
 }
 
 impl Midi {
-    pub fn start() -> Self {
+    pub fn start(diag: Diag) -> Self {
         let (commands, received) = channel();
         let route = Route::default();
         let status = Arc::new(Mutex::new(Status::default()));
@@ -171,6 +173,8 @@ impl Midi {
             display: Display::default(),
             mirror: false,
             reported: None,
+            diag,
+            traced: None,
         };
         let worker = std::thread::Builder::new()
             .name("midi".into())
@@ -244,6 +248,8 @@ struct Hub {
     display: Display,
     mirror: bool,
     reported: Option<Protocol>,
+    diag: Diag,
+    traced: Option<(Instant, Status)>,
 }
 
 impl Hub {
@@ -328,11 +334,32 @@ impl Hub {
             }
             self.reported = protocol;
         }
-        *self.status.lock().unwrap() = Status {
+        let status = Status {
             link: self.output.as_ref().map(|out| out.name.to_string()),
             protocol,
             stats: self.display.stats(),
         };
+        if self.diag.on() {
+            self.trace(&status);
+        }
+        *self.status.lock().unwrap() = status;
+    }
+
+    fn trace(&mut self, status: &Status) {
+        let now = Instant::now();
+        let due = self.traced.as_ref().is_none_or(|(at, last)| {
+            last.link != status.link
+                || last.protocol != status.protocol
+                || (last.stats != status.stats && now >= *at + LINK_EVERY)
+        });
+        if due {
+            self.diag.emit(Event::Link {
+                device: status.link.as_deref(),
+                protocol: status.protocol,
+                stats: &status.stats,
+            });
+            self.traced = Some((now, status.clone()));
+        }
     }
 
     fn scan_inputs(&mut self, discovery: &MidiInput) {

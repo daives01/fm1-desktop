@@ -1,5 +1,6 @@
 use crate::{
     catalog,
+    diag::Diag,
     firmware::{self, Input},
     midi::{Echo, Midi},
     paths,
@@ -10,6 +11,7 @@ use std::{path::PathBuf, sync::atomic::Ordering::Relaxed};
 
 mod chrome;
 mod controls;
+mod dev;
 mod device;
 mod finish;
 mod gfx;
@@ -25,6 +27,12 @@ pub(crate) struct State {
     link: Link,
     look: Look,
     overlay: Overlay,
+    dev: Dev,
+}
+
+struct Dev {
+    diag: Diag,
+    seen: u64,
 }
 
 #[derive(Default)]
@@ -205,6 +213,10 @@ impl State {
                 sidebar: prefs.get::<bool>(PREF_LIBRARY).unwrap_or(true),
             },
             overlay: Overlay::default(),
+            dev: Dev {
+                diag: dev::diag(),
+                seen: 0,
+            },
         }
     }
     fn save_look(&self) {
@@ -260,7 +272,7 @@ impl State {
         };
         self.player.status = Status::new(Tone::Busy, "Starting firmware…");
         if self.player.headless {
-            match Session::inline(&path) {
+            match Session::inline(&path, self.dev.diag.clone()) {
                 Ok(session) => self.player.session = Some(session),
                 Err(error) => self.player.status = Status::fault(&error),
             }
@@ -271,6 +283,7 @@ impl State {
                 self.player.retiring.take(),
                 Box::new(midi.display_sink()),
                 wake,
+                self.dev.diag.clone(),
             );
             midi.route(session.controls());
             self.player.session = Some(session);
@@ -367,6 +380,15 @@ impl State {
             midi.mirror(self.link.mirror);
         }
     }
+    fn toggle_dev(&mut self) {
+        let on = !self.dev.diag.on();
+        if let Err(error) = self.dev.diag.set(on) {
+            self.player.status = Status::new(
+                Tone::Fault,
+                format!("Developer mode could not open its event file: {error}"),
+            );
+        }
+    }
     fn toggle_shift(&mut self) {
         self.panel.shift = !self.panel.shift;
         self.event(Input::Button {
@@ -403,6 +425,12 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             tx.wake_at(now + 0.5);
         }
     }
+    if s.dev.diag.on() {
+        let serial = s.dev.diag.digest().serial;
+        released |= serial != s.dev.seen;
+        s.dev.seen = serial;
+        tx.wake_at(now + 0.5);
+    }
     s.player.absorb() || released
 }
 fn over_slot(desk: &scene::Desk, at: [f32; 2]) -> bool {
@@ -437,6 +465,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(el().absolute(dx, 0.).size(dw, band).window_drag())
         .children(device::controls(s, &desk))
         .child(chrome::status(s));
+    if s.dev.diag.on() {
+        root = root.child(dev::panel(
+            s,
+            dx + library::GUTTER,
+            window.1 - library::GUTTER,
+        ));
+    }
     if s.look.sidebar {
         root = root.child(library::library(s, window.1));
     }
@@ -566,7 +601,7 @@ pub fn run() {
     let spec = AppSpec {
         min_size: Some((900., 600.)),
         setup: Some(|s: &mut State, w| {
-            let midi = Midi::start();
+            let midi = Midi::start(s.dev.diag.clone());
             let wake = w.clone();
             midi.on_echo(move || wake());
             s.player.wake = Some(w);

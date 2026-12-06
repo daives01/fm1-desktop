@@ -19,8 +19,10 @@
   (func (export "vibe_wasm_io") (result i32) i32.const 1024)
   (func $mark (param $at i32) (param $on i32)
     local.get $at local.get $on i32.const 0 i32.ne i32.store8)
+  (func $crash unreachable)
   (func (export "vibe_wasm_event") (param $kind i32) (param $id i32) (param $down i32) (param f32) (param $midi i32)
     (local $status i32)
+    local.get $kind i32.const 3 i32.eq local.get $id i32.const 31 i32.eq i32.and if call $crash end
     local.get $kind i32.const 18 i32.eq
     local.get $kind i32.const 3 i32.eq local.get $id i32.const 21 i32.eq i32.and local.get $down i32.and
     i32.or if
