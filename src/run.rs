@@ -46,7 +46,7 @@ impl fmt::Display for TimedOut {
 impl std::error::Error for TimedOut {}
 
 pub fn main(args: &[String]) -> Result<()> {
-    let options = Options::parse(args).with_context(|| USAGE)?;
+    let options = Options::parse(args).map_err(|e| anyhow!("{e:#}\n{USAGE}"))?;
     let diag = Diag::new(options.events.clone(), true).context("Open the event stream")?;
     let scratch = options.state.is_none().then(|| {
         let nanos = std::time::SystemTime::now()

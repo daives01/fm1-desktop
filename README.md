@@ -70,6 +70,10 @@ FM1_CHECK_AUDIO=1 VIBE_SDK=/absolute/path/to/vibe-fm-sdk \
 
 The first command runs tests, two real firmware replays, the Link byte comparison, a Rune UI script and a Metal snapshot. Headless scenes (`--list-scenes`, `--scene NAME`) run two test firmwares built from `fixtures/` in a fresh temporary data folder, so their snapshots do not depend on the local library or preferences. The second also plays one second per firmware over the default CoreAudio output. Use a macOS desktop session that can see Metal and CoreAudio. [Timed virtual Link acceptance](docs/COMPATIBILITY.md#verification) uses the published Link package and the native emulator.
 
+## Debugging
+
+`fm1-desktop run FIRMWARE.wasm --script play.json --for 3 --out /tmp/run` boots firmware headlessly on a virtual clock, plays scripted input and writes an NDJSON event stream, a WAV and screen PNGs. **Developer mode** in the options menu (or `FM1_DEV=1`) writes the same stream while you play. See [Debugging](docs/DEBUGGING.md) for the event schema and recipes.
+
 ## Physical validation
 
 Flash the 0.8 receiver, then run `fm1-desktop link-check /path/to/Firmware.wasm` with the FM-1 connected. It reports the handshake, a full-screen test card, small-change latency and animation rate as acknowledged by the device. Then enable the mirror in the app, switch between firmware and play while the screen repaints. The menu shows the protocol and the latest time to screen. Record the Link revision and FM-1 hardware variant with any results.
