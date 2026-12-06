@@ -34,7 +34,8 @@ pub fn dispatch(args: &[String]) -> Option<Result<()>> {
     }
 }
 
-const HUB_USAGE: &str = "Usage: fm1-desktop hub list [QUERY] | get ID... | update | refresh";
+const HUB_USAGE: &str =
+    "Usage: fm1-desktop hub list [QUERY] | get ID... | remove ID... | update | refresh";
 
 fn hub_command(args: &[String]) -> Result<()> {
     let home = paths::home();
@@ -62,8 +63,15 @@ fn hub_command(args: &[String]) -> Result<()> {
                     Some(_) => "installed",
                 };
                 println!(
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                    item.id, item.version, item.installs, item.kind, item.author, status, item.name
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    item.id,
+                    item.source().name(),
+                    item.version,
+                    item.installs,
+                    item.kind,
+                    item.author,
+                    status,
+                    item.name
                 );
             }
         }
@@ -74,6 +82,16 @@ fn hub_command(args: &[String]) -> Result<()> {
                     .find(id)
                     .with_context(|| format!("No firmware {id} in the Hub"))?;
                 println!("{}", hub::get(home, item, &diag)?.display());
+            }
+        }
+        "remove" => {
+            ensure!(!rest.is_empty(), HUB_USAGE);
+            for id in rest {
+                hub::remove(home, id)?;
+                let mut favorites = catalog::favorites(home);
+                if favorites.remove(id) {
+                    catalog::save_favorites(home, &favorites)?;
+                }
             }
         }
         "update" => {

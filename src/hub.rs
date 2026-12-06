@@ -14,10 +14,53 @@ use std::{
 };
 
 pub const SITE: &str = "https://thefirmwarehub.com";
+const PLAYER: &str = "https://play.thefirmwarehub.com";
 const CATALOG_LIMIT: u64 = 16 * 1024 * 1024;
 const PACKAGE_LIMIT: u64 = 64 * 1024 * 1024;
 const FM1: &str = "m-vave-fm-1";
 const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Wasm,
+    Native,
+}
+
+impl Source {
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::Wasm => "wasm",
+            Source::Native => "native",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Source::Wasm => "wasm",
+            Source::Native => "fwsc",
+        }
+    }
+
+    fn other(self) -> Self {
+        match self {
+            Source::Wasm => Source::Native,
+            Source::Native => Source::Wasm,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Native {
+    pub pkg: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wasm {
+    pub path: String,
+    pub stamp: String,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
@@ -26,9 +69,8 @@ pub struct Item {
     pub author: String,
     pub kind: String,
     pub version: String,
-    pub pkg: String,
-    pub sha256: String,
-    pub size: u64,
+    pub native: Option<Native>,
+    pub wasm: Option<Wasm>,
     pub installs: u64,
     pub beta: bool,
 }
@@ -41,16 +83,18 @@ pub struct Catalog {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Installed {
+    pub source: Source,
     pub version: String,
     pub sha256: String,
+    pub stamp: String,
 }
 
 pub fn dir(home: &Path) -> PathBuf {
     home.join("Hub")
 }
 
-pub fn package(home: &Path, id: &str) -> PathBuf {
-    dir(home).join(format!("{id}.fwsc"))
+pub fn file(home: &Path, id: &str, source: Source) -> PathBuf {
+    dir(home).join(format!("{id}.{}", source.extension()))
 }
 
 fn safe_id(id: &str) -> bool {
@@ -60,43 +104,137 @@ fn safe_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn safe_pkg(pkg: &str) -> bool {
-    pkg.ends_with(".fwsc")
-        && pkg.split('/').all(|part| !part.is_empty() && part != "..")
-        && pkg
+fn safe_path(path: &str, prefix: &str, extension: &str) -> bool {
+    path.starts_with(prefix)
+        && path.ends_with(extension)
+        && path.split('/').all(|part| !part.is_empty() && part != "..")
+        && path
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
 }
 
-impl Item {
+fn normal(name: &str) -> String {
+    name.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn text(entry: &Value, key: &str) -> Option<String> {
+    entry[key].as_str().map(str::to_owned)
+}
+
+struct Listed {
+    item: Item,
+    play: String,
+}
+
+impl Listed {
     fn read(entry: &Value) -> Option<Self> {
-        let text = |key: &str| entry[key].as_str().map(str::to_owned);
         let devices = entry["devices"].as_array()?;
-        let item = Self {
-            id: text("id")?,
-            name: text("name")?,
-            author: text("author").unwrap_or_default(),
-            kind: text("kind")
+        let native = Native {
+            pkg: text(entry, "pkg")?,
+            sha256: text(entry, "sha256")?.to_lowercase(),
+            size: entry["size"].as_u64()?,
+        };
+        let play = entry["play"]
+            .as_str()
+            .and_then(|url| url.split_once("fw="))
+            .map(|(_, id)| id.split('&').next().unwrap_or_default().to_owned())
+            .unwrap_or_default();
+        let item = Item {
+            id: text(entry, "id")?,
+            name: text(entry, "name")?,
+            author: text(entry, "author").unwrap_or_default(),
+            kind: text(entry, "kind")
                 .or_else(|| entry["kind"][0].as_str().map(str::to_owned))
                 .unwrap_or_default(),
-            version: text("version")?,
-            pkg: text("pkg")?,
-            sha256: text("sha256")?.to_lowercase(),
-            size: entry["size"].as_u64()?,
+            version: text(entry, "version")?,
             installs: entry["installs"].as_u64().unwrap_or(0),
             beta: entry["beta"].as_bool().unwrap_or(false),
+            wasm: None,
+            native: Some(native.clone()),
         };
         (devices.iter().any(|d| d == FM1)
             && safe_id(&item.id)
-            && safe_pkg(&item.pkg)
-            && item.size <= PACKAGE_LIMIT
-            && item.sha256.len() == 64
-            && item.sha256.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then_some(item)
+            && safe_path(&native.pkg, "", ".fwsc")
+            && native.size <= PACKAGE_LIMIT
+            && native.sha256.len() == 64
+            && native.sha256.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some(Self { item, play })
+    }
+}
+
+fn read_web(entry: &Value) -> Option<Item> {
+    let file = entry["file"].as_str()?;
+    let (path, query) = file.split_once('?').unwrap_or((file, ""));
+    let stamp = query.strip_prefix("v=").unwrap_or_default();
+    let item = Item {
+        id: text(entry, "id")?,
+        name: text(entry, "name")?,
+        author: text(entry, "author").unwrap_or_default(),
+        kind: text(entry, "kind").unwrap_or_default(),
+        version: text(entry, "version").unwrap_or_default(),
+        installs: entry["installs"].as_u64().unwrap_or(0),
+        beta: false,
+        native: None,
+        wasm: Some(Wasm {
+            path: path.to_owned(),
+            stamp: stamp.to_owned(),
+        }),
+    };
+    (safe_id(&item.id)
+        && safe_path(path, "firmware/", ".wasm")
+        && stamp.bytes().all(|b| b.is_ascii_digit()))
+    .then_some(item)
+}
+
+fn merge(mut listed: Vec<Listed>, web: &[u8]) -> Vec<Item> {
+    let entries: Vec<Value> = serde_json::from_slice(web).unwrap_or_default();
+    let mut alone = Vec::new();
+    for web in entries.iter().filter_map(read_web) {
+        let stem = web
+            .id
+            .strip_suffix("-vibe")
+            .or_else(|| web.id.strip_suffix("-native"))
+            .unwrap_or(&web.id);
+        let rules: [&dyn Fn(&Listed) -> bool; 3] =
+            [&|l| l.play == web.id, &|l| l.item.id == stem, &|l| {
+                normal(&l.item.name) == normal(&web.name)
+            }];
+        let at = rules
+            .iter()
+            .find_map(|rule| listed.iter().position(|l| l.item.wasm.is_none() && rule(l)));
+        match at {
+            Some(i) => {
+                let item = &mut listed[i].item;
+                item.wasm = web.wasm;
+                if !web.version.is_empty() {
+                    item.version = web.version;
+                }
+            }
+            None => alone.push(web),
+        }
+    }
+    listed.into_iter().map(|l| l.item).chain(alone).collect()
+}
+
+impl Item {
+    pub fn source(&self) -> Source {
+        if self.wasm.is_some() {
+            Source::Wasm
+        } else {
+            Source::Native
+        }
     }
 
     pub fn url(&self) -> String {
-        format!("{SITE}/{}", self.pkg)
+        match (&self.wasm, &self.native) {
+            (Some(wasm), _) if wasm.stamp.is_empty() => format!("{PLAYER}/{}", wasm.path),
+            (Some(wasm), _) => format!("{PLAYER}/{}?v={}", wasm.path, wasm.stamp),
+            (None, Some(native)) => format!("{SITE}/{}", native.pkg),
+            (None, None) => String::new(),
+        }
     }
 
     pub fn search(&self) -> String {
@@ -104,17 +242,24 @@ impl Item {
     }
 
     pub fn is_update(&self, installed: &Installed) -> bool {
-        installed.version != self.version || installed.sha256 != self.sha256
+        installed.source != self.source()
+            || installed.version != self.version
+            || match (&self.wasm, &self.native) {
+                (Some(wasm), _) => installed.stamp != wasm.stamp,
+                (None, Some(native)) => installed.sha256 != native.sha256,
+                (None, None) => false,
+            }
     }
 }
 
 impl Catalog {
-    pub fn parse(bytes: &[u8]) -> Result<Self> {
+    pub fn parse(bytes: &[u8], web: &[u8]) -> Result<Self> {
         let value: Value = serde_json::from_slice(bytes).context("Read the Hub catalog")?;
         let entries = value["firmwares"]
             .as_array()
             .context("The Hub catalog has no firmwares")?;
-        let mut items: Vec<Item> = entries.iter().filter_map(Item::read).collect();
+        let listed = entries.iter().filter_map(Listed::read).collect();
+        let mut items = merge(listed, web);
         items.sort_by(|a, b| {
             b.installs
                 .cmp(&a.installs)
@@ -144,9 +289,10 @@ impl Catalog {
 }
 
 pub fn load(home: &Path) -> Catalog {
+    let web = fs::read(dir(home).join("web.json")).unwrap_or_default();
     fs::read(dir(home).join("catalog.json"))
         .ok()
-        .and_then(|bytes| Catalog::parse(&bytes).ok())
+        .and_then(|bytes| Catalog::parse(&bytes, &web).ok())
         .unwrap_or_default()
 }
 
@@ -171,26 +317,29 @@ pub fn installed(home: &Path) -> BTreeMap<String, Installed> {
             Some((
                 id.clone(),
                 Installed {
+                    source: match entry["kind"].as_str() {
+                        Some("wasm") => Source::Wasm,
+                        _ => Source::Native,
+                    },
                     version: entry["version"].as_str()?.to_owned(),
                     sha256: entry["sha256"].as_str()?.to_owned(),
+                    stamp: entry["stamp"].as_str().unwrap_or_default().to_owned(),
                 },
             ))
         })
         .collect()
 }
 
-fn record(home: &Path, item: &Item) -> Result<()> {
-    let mut all = installed(home);
-    all.insert(
-        item.id.clone(),
-        Installed {
-            version: item.version.clone(),
-            sha256: item.sha256.clone(),
-        },
-    );
+fn save_installed(home: &Path, all: BTreeMap<String, Installed>) -> Result<()> {
     let map: serde_json::Map<String, Value> = all
         .into_iter()
-        .map(|(id, i)| (id, json!({ "version": i.version, "sha256": i.sha256 })))
+        .map(|(id, i)| {
+            let entry = json!({
+                "kind": i.source.name(), "version": i.version,
+                "sha256": i.sha256, "stamp": i.stamp,
+            });
+            (id, entry)
+        })
         .collect();
     write(
         &dir(home).join("installed.json"),
@@ -198,7 +347,7 @@ fn record(home: &Path, item: &Item) -> Result<()> {
     )
 }
 
-fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     let name = path
         .file_name()
         .context("Missing file name")?
@@ -239,38 +388,96 @@ fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
 
 pub fn refresh(home: &Path) -> Result<()> {
     let bytes = fetch(&format!("{SITE}/catalog.json"), CATALOG_LIMIT)?;
-    Catalog::parse(&bytes)?;
+    Catalog::parse(&bytes, b"")?;
+    if let Ok(web) = fetch(&format!("{PLAYER}/firmware/index.json"), CATALOG_LIMIT)
+        && serde_json::from_slice::<Vec<Value>>(&web).is_ok()
+    {
+        write(&dir(home).join("web.json"), &web)?;
+    }
     write(&dir(home).join("catalog.json"), &bytes)
 }
 
-pub fn install(home: &Path, item: &Item, bytes: &[u8]) -> Result<PathBuf> {
+fn verify(item: &Item, bytes: &[u8]) -> Result<()> {
     ensure!(
-        bytes.len() as u64 == item.size,
-        "{}: expected {} bytes, got {}",
-        item.id,
-        item.size,
-        bytes.len()
-    );
-    ensure!(
-        format!("{:x}", Sha256::digest(bytes)) == item.sha256,
-        "{}: the download does not match the catalog's SHA-256",
+        bytes.len() as u64 <= PACKAGE_LIMIT,
+        "{}: the download is over 64 MiB",
         item.id
     );
-    catalog::check(bytes).with_context(|| format!("{} is not a usable package", item.id))?;
-    let path = package(home, &item.id);
+    if item.wasm.is_some() {
+        ensure!(
+            bytes.starts_with(b"\0asm"),
+            "{}: the download is not a WASM module",
+            item.id
+        );
+    } else if let Some(native) = &item.native {
+        ensure!(
+            bytes.len() as u64 == native.size,
+            "{}: expected {} bytes, got {}",
+            item.id,
+            native.size,
+            bytes.len()
+        );
+        ensure!(
+            format!("{:x}", Sha256::digest(bytes)) == native.sha256,
+            "{}: the download does not match the catalog's SHA-256",
+            item.id
+        );
+    }
+    catalog::check(bytes).with_context(|| format!("{} is not a usable package", item.id))
+}
+
+pub fn install(home: &Path, item: &Item, bytes: &[u8]) -> Result<PathBuf> {
+    verify(item, bytes)?;
+    let source = item.source();
+    let path = file(home, &item.id, source);
     write(&path, bytes)?;
-    record(home, item)?;
+    let _ = fs::remove_file(file(home, &item.id, source.other()));
+    let mut all = installed(home);
+    all.insert(
+        item.id.clone(),
+        Installed {
+            source,
+            version: item.version.clone(),
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+            stamp: item
+                .wasm
+                .as_ref()
+                .map(|w| w.stamp.clone())
+                .unwrap_or_default(),
+        },
+    );
+    save_installed(home, all)?;
     Ok(path)
+}
+
+pub fn remove(home: &Path, id: &str) -> Result<()> {
+    ensure!(safe_id(id), "{id} is not a firmware ID");
+    for source in [Source::Wasm, Source::Native] {
+        let path = file(home, id, source);
+        if path.exists() {
+            fs::remove_file(&path).with_context(|| format!("Remove {}", path.display()))?;
+        }
+    }
+    let mut all = installed(home);
+    if all.remove(id).is_some() {
+        save_installed(home, all)?;
+    }
+    Ok(())
 }
 
 pub fn get(home: &Path, item: &Item, diag: &Diag) -> Result<PathBuf> {
     let began = Instant::now();
-    let result = fetch(&item.url(), item.size).and_then(|bytes| install(home, item, &bytes));
+    let mut bytes = 0;
+    let result = fetch(&item.url(), PACKAGE_LIMIT).and_then(|data| {
+        bytes = data.len() as u64;
+        install(home, item, &data)
+    });
     let error = result.as_ref().err().map(|e| format!("{e:#}"));
     diag.emit(Event::Hub {
         id: &item.id,
+        source: item.source().name(),
         version: &item.version,
-        bytes: item.size,
+        bytes,
         ms: began.elapsed().as_secs_f64() * 1000.,
         error: error.as_deref(),
     });
@@ -282,38 +489,84 @@ mod tests {
     use super::*;
     use crate::firmware::fixtures;
 
-    fn catalog_of(version: &str, bytes: &[u8]) -> Catalog {
-        let entry = json!({
-            "id": "synth", "name": "Test Synth", "author": "x", "kind": "synth",
-            "version": version, "pkg": "fw/synth.fwsc", "devices": [FM1],
+    fn entry(id: &str, name: &str, play: &str, version: &str, bytes: &[u8]) -> Value {
+        json!({
+            "id": id, "name": name, "author": "x", "kind": "synth", "play": play,
+            "version": version, "pkg": format!("fw/{id}.fwsc"), "devices": [FM1],
             "size": bytes.len(), "installs": 3,
             "sha256": format!("{:x}", Sha256::digest(bytes)),
-        });
-        let value = json!({ "license": {"attribution": "Hub"}, "firmwares": [entry] });
-        Catalog::parse(value.to_string().as_bytes()).unwrap()
+        })
+    }
+
+    fn catalog_of(entries: Vec<Value>, web: Value) -> Catalog {
+        let value = json!({ "license": {"attribution": "Hub"}, "firmwares": entries });
+        Catalog::parse(value.to_string().as_bytes(), web.to_string().as_bytes()).unwrap()
+    }
+
+    fn web(id: &str, name: &str, stamp: &str) -> Value {
+        json!({
+            "id": id, "name": name, "version": "9", "installs": 1,
+            "file": format!("firmware/{id}.wasm?v={stamp}"),
+        })
     }
 
     #[test]
-    fn install_verifies_then_updates_in_place_and_keeps_state() {
+    fn web_builds_match_hub_entries_and_the_install_switches_source() {
         let home = std::env::temp_dir().join(format!("fm1-hub-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         let (v1, v2) = (fixtures::SYNTH, fixtures::PLAIN);
-        let first = catalog_of("1", v1);
-        let item = first.find("synth").unwrap();
 
+        let native_only = catalog_of(vec![entry("synth", "Test Synth", "", "1", v1)], json!([]));
+        let item = native_only.find("synth").unwrap();
+        assert_eq!(item.source(), Source::Native);
         assert!(install(&home, item, v2).is_err());
-        assert!(!package(&home, "synth").exists());
-
+        assert!(!file(&home, "synth", Source::Native).exists());
         let path = install(&home, item, v1).unwrap();
         let state = catalog::state(&home, &path, v1);
-        assert!(first.updates(&installed(&home)).is_empty());
+        assert!(native_only.updates(&installed(&home)).is_empty());
 
-        let second = catalog_of("2", v2);
-        assert_eq!(second.updates(&installed(&home)).len(), 1);
-        install(&home, second.find("synth").unwrap(), v2).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), v2);
+        let entries = vec![
+            entry("synth", "Test Synth", "", "1", v1),
+            entry(
+                "drums",
+                "Drum Box",
+                "https://play.example/?fw=drumz",
+                "1",
+                v1,
+            ),
+            entry("pad", "Pad", "", "1", v1),
+        ];
+        let merged = catalog_of(
+            entries,
+            json!([
+                web("synth-vibe", "Other Name", "1"),
+                web("drumz", "Unrelated", "1"),
+                web("pad-two", "P.A.D.", "1"),
+                web("solo", "Solo", "1"),
+            ]),
+        );
+        let has = |id: &str| merged.find(id).map(|i| (i.source(), i.native.is_some()));
+        for id in ["synth", "drums", "pad"] {
+            assert_eq!(has(id), Some((Source::Wasm, true)), "{id}");
+        }
+        assert_eq!(has("solo"), Some((Source::Wasm, false)));
+        assert_eq!(merged.items.len(), 4);
+
+        assert_eq!(merged.updates(&installed(&home)).len(), 1);
+        let path = install(&home, merged.find("synth").unwrap(), v2).unwrap();
+        assert_eq!(path, file(&home, "synth", Source::Wasm));
+        assert!(!file(&home, "synth", Source::Native).exists());
         assert_eq!(catalog::state(&home, &path, v2), state);
-        assert!(second.updates(&installed(&home)).is_empty());
+        assert!(merged.updates(&installed(&home)).is_empty());
+
+        let restamped = catalog_of(
+            vec![entry("synth", "Test Synth", "", "1", v1)],
+            json!([web("synth-vibe", "Test Synth", "2")]),
+        );
+        assert_eq!(restamped.updates(&installed(&home)).len(), 1);
+
+        remove(&home, "synth").unwrap();
+        assert!(!path.exists() && installed(&home).is_empty());
         fs::remove_dir_all(home).unwrap();
     }
 }

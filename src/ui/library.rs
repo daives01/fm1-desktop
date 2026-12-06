@@ -1,10 +1,17 @@
 use super::{
     Grab, State, browse,
     finish::c,
-    parts::{BUSY, BUTTON_H, LOUD, PANEL, QUIET, RADIUS, RUNNING, black, body, strong, white},
+    parts::{
+        BUSY, BUTTON_H, FAULT, LOUD, PANEL, QUIET, RADIUS, RUNNING, black, body, strong, white,
+    },
 };
-use crate::session::{Status, Tone};
-use rune::{El, FileDialogOptions, Key, TextEdit, TextStyle, col, el, row, text, text_input};
+use crate::{
+    catalog,
+    session::{Status, Tone},
+};
+use rune::{
+    El, FileDialogOptions, Key, LineCap, Shape, TextEdit, TextStyle, col, el, row, text, text_input,
+};
 
 pub const WIDTH: f32 = 260.;
 pub const BAND: f32 = 48.;
@@ -88,8 +95,126 @@ pub fn toggle(open: bool) -> El {
     })
 }
 
+const MINI: f32 = 20.;
+
+fn mini_button(
+    key: String,
+    label: String,
+    shape: Shape,
+    press: impl Fn(&mut State) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label.clone())
+        .help(label)
+        .focusable(true)
+        .size(MINI, MINI)
+        .radius(5.)
+        .hover_fill(white(0.1))
+        .press_fill(white(0.16))
+        .focus_ring(2., 1., c(LOUD))
+        .shape(shape)
+        .on_press(press)
+}
+
+pub fn star(key: String, name: &str, on: bool, press: impl Fn(&mut State) + 'static) -> El {
+    let points: Vec<[f32; 2]> = (0..10)
+        .map(|i| {
+            let radius = if i % 2 == 0 { 7.5 } else { 3.3 };
+            let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.;
+            [
+                MINI / 2. + radius * angle.cos(),
+                MINI / 2. + 0.5 + radius * angle.sin(),
+            ]
+        })
+        .collect();
+    let shape = if on {
+        Shape::new().fill(points, c(BUSY))
+    } else {
+        Shape::new().stroke_with(points, true, 1.1, LineCap::Round, c(QUIET))
+    };
+    let label = if on {
+        format!("Unfavorite {name}")
+    } else {
+        format!("Favorite {name}")
+    };
+    mini_button(key, label, shape, press)
+}
+
+fn cross(key: String, name: &str, press: impl Fn(&mut State) + 'static) -> El {
+    let (lo, hi) = (MINI / 2. - 3.5, MINI / 2. + 3.5);
+    let shape = Shape::new()
+        .line([lo, lo], [hi, hi], 1.4, LineCap::Round, c(QUIET))
+        .line([hi, lo], [lo, hi], 1.4, LineCap::Round, c(QUIET));
+    mini_button(key, format!("Delete {name}"), shape, press)
+}
+
+pub fn hover_row(row: El, key: String) -> El {
+    row.on_hover_change(move |s: &mut State, on, _| {
+        if on {
+            s.library.hover = Some(key.clone());
+        } else if s.library.hover.as_deref() == Some(key.as_str()) {
+            s.library.hover = None;
+        }
+    })
+}
+
+fn confirm_button(key: String, label: &'static str, name: &str, tone: &str) -> El {
+    el().key(key)
+        .role("button")
+        .label(format!("{label} {name}"))
+        .focusable(true)
+        .h(22.)
+        .px(8.)
+        .radius(RADIUS)
+        .center()
+        .border(1., white(0.14))
+        .hover_fill(white(0.06))
+        .press_fill(white(0.1))
+        .focus_ring(2., 1., c(LOUD))
+        .child(text(label).font(strong()).color(c(tone)))
+}
+
+fn confirm_row(entry: &catalog::Entry, i: usize) -> El {
+    let (gone, kept) = (entry.key.clone(), entry.key.clone());
+    row()
+        .key(format!("firmware-{i}"))
+        .w_full()
+        .h(CONTROL_H)
+        .px(10.)
+        .gap(6.)
+        .radius(RADIUS)
+        .items_center()
+        .fill(white(0.05))
+        .child(
+            text(format!("Delete {}?", entry.name))
+                .font(body())
+                .color(c(LOUD))
+                .truncate()
+                .grow(1.)
+                .shrink(),
+        )
+        .child(
+            confirm_button(format!("delete-yes-{i}"), "Delete", &entry.name, FAULT)
+                .on_press(move |s: &mut State| s.remove(&gone)),
+        )
+        .child(
+            confirm_button(format!("delete-no-{i}"), "Cancel", &entry.name, LOUD).on_press(
+                move |s: &mut State| {
+                    if s.library.confirm.as_deref() == Some(kept.as_str()) {
+                        s.library.confirm = None;
+                    }
+                },
+            ),
+        )
+}
+
 fn row_for(s: &State, i: usize) -> El {
     let entry = &s.library.entries[i];
+    if s.library.confirm.as_deref() == Some(entry.key.as_str()) {
+        return confirm_row(entry, i);
+    }
+    let hovered = s.library.hover.as_deref() == Some(entry.key.as_str());
     let inserted = s.library.selected == Some(i);
     let lifted = s.library.grab.is_some_and(|g| g.index() == i);
     let mut line = row()
@@ -123,7 +248,8 @@ fn row_for(s: &State, i: usize) -> El {
                 .font(if inserted { strong() } else { body() })
                 .color(c(if inserted { LOUD } else { "#cfc9c4" }))
                 .truncate()
-                .grow(1.),
+                .grow(1.)
+                .shrink(),
         );
     if entry.update {
         line = line.child(
@@ -141,7 +267,22 @@ fn row_for(s: &State, i: usize) -> El {
                 .help("In the FM-1"),
         );
     }
-    line
+    if hovered || entry.favorite {
+        let key = entry.key.clone();
+        line = line.child(star(
+            format!("star-{i}"),
+            &entry.name,
+            entry.favorite,
+            move |s| s.favorite(&key),
+        ));
+    }
+    if hovered {
+        let key = entry.key.clone();
+        line = line.child(cross(format!("delete-{i}"), &entry.name, move |s| {
+            s.library.confirm = Some(key.clone())
+        }));
+    }
+    hover_row(line, entry.key.clone())
 }
 
 fn search_box(

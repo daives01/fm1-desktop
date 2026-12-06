@@ -22,7 +22,7 @@ target/debug/fm1-desktop --scene fixture --snap /tmp/scene.png   # UI, headless
 target/debug/fm1-desktop link-bench                               # Link encoder, offline
 ```
 
-Build right before running `target/debug/fm1-desktop`. Look at the PNGs you produce and read the stream (docs/DEBUGGING.md has the schema and recipes). Real firmware lives in `~/Library/Application Support/FM-1 Desktop/HubFirmware/*.wasm`; read it, never modify it, and run with `FM1_HOME` set to a scratch folder when the app's data must stay untouched (`run` already isolates firmware saves).
+Build right before running `target/debug/fm1-desktop`. Look at the PNGs you produce and read the stream (docs/DEBUGGING.md has the schema and recipes). Real firmware lives in `$FM1_HOME/Hub/` (`~/Library/Application Support/FM-1 Desktop/Hub/`; get it with `fm1-desktop hub get ID`); read it, never modify it, and run with `FM1_HOME` set to a scratch folder when the app's data must stay untouched (`run` already isolates firmware saves).
 
 ## Rules
 

@@ -73,6 +73,7 @@ pub enum Event<'a> {
     },
     Hub {
         id: &'a str,
+        source: &'a str,
         version: &'a str,
         bytes: u64,
         ms: f64,
@@ -350,12 +351,14 @@ impl Event<'_> {
             Event::Screen { path, hash } => json!({ "path": path, "hash": hex(*hash) }),
             Event::Hub {
                 id,
+                source,
                 version,
                 bytes,
                 ms,
                 error,
             } => json!({
                 "id": id,
+                "source": source,
                 "version": version,
                 "bytes": bytes,
                 "ms": round(*ms),

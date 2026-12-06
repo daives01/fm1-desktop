@@ -8,7 +8,7 @@ use crate::{
     session::{Session, Status, Tone},
 };
 use rune::{App, AppSpec, Cx, El, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, el, prefs::Prefs};
-use std::{path::PathBuf, sync::atomic::Ordering::Relaxed};
+use std::{collections::BTreeSet, path::PathBuf, sync::atomic::Ordering::Relaxed};
 
 mod browse;
 mod chrome;
@@ -46,6 +46,9 @@ struct Library {
     last_out: Option<usize>,
     grab: Option<Grab>,
     over_slot: bool,
+    favorites: BTreeSet<String>,
+    hover: Option<String>,
+    confirm: Option<String>,
 }
 
 struct Player {
@@ -176,9 +179,11 @@ const PREF_LIBRARY: &str = "library";
 impl State {
     fn new() -> Self {
         let prefs = Prefs::at(paths::interface());
+        let favorites = catalog::favorites(paths::home());
         Self {
             library: Library {
-                entries: catalog::list(paths::home()),
+                entries: catalog::list(paths::home(), &favorites),
+                favorites,
                 ..Library::default()
             },
             browse: browse::Browse::load(),
@@ -292,6 +297,37 @@ impl State {
             midi.route(session.controls());
             self.player.session = Some(session);
         }
+    }
+    fn favorite(&mut self, key: &str) {
+        if !self.library.favorites.remove(key) {
+            self.library.favorites.insert(key.to_owned());
+        }
+        self.save_favorites();
+        self.relist();
+    }
+    fn save_favorites(&mut self) {
+        if let Err(e) = catalog::save_favorites(paths::home(), &self.library.favorites) {
+            self.player.status = Status::fault(&e);
+        }
+    }
+    fn remove(&mut self, key: &str) {
+        self.library.confirm = None;
+        let Some(i) = self.library.entries.iter().position(|e| e.key == key) else {
+            return;
+        };
+        if self.library.selected == Some(i) {
+            self.eject();
+        }
+        match catalog::remove(paths::home(), &self.library.entries[i]) {
+            Ok(()) => {
+                if self.library.favorites.remove(key) {
+                    self.save_favorites();
+                }
+                self.browse.reload();
+            }
+            Err(e) => self.player.status = Status::fault(&e),
+        }
+        self.relist();
     }
     fn mode(&mut self, mode: Mode) {
         if self.player.mode == mode {
@@ -655,7 +691,15 @@ pub fn run() {
                 s.overlay.menu = true;
                 s.overlay.finishes = true;
             }),
+            ("library", |s| {
+                s.library.favorites.insert("Test Synth.wasm".into());
+                s.relist();
+                s.library.hover = Some("Test Synth.wasm".into());
+                s.library.confirm = Some("Checkerboard.wasm".into());
+                scene(s, Some(0));
+            }),
             ("hub", |s| {
+                s.library.favorites.insert("zp12".into());
                 s.browse = browse::Browse::demo();
                 scene(s, None);
             }),

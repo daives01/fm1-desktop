@@ -1,7 +1,7 @@
 use super::{
     State,
     finish::c,
-    library::{CONTROL_H, GUTTER, outline_button},
+    library::{self, CONTROL_H, GUTTER, outline_button},
     parts::{BUSY, FAULT, LOUD, QUIET, RADIUS, body, caption, strong, white},
 };
 use crate::{catalog, hub, paths};
@@ -56,21 +56,47 @@ impl Browse {
                 entry("pad-garden", "Pad Garden", "ola", "ambient", "0.3", 41),
             ],
         });
-        let installed = |version: &str| hub::Installed {
+        let web = |id: &str, name: &str, version: &str, kind: &str| {
+            serde_json::json!({
+                "id": id, "name": name, "version": version, "kind": kind, "author": "web",
+                "installs": 200, "file": format!("firmware/{id}.wasm?v=20261203125136"),
+            })
+        };
+        let web = serde_json::json!([
+            web("felucca-vibe", "Felucca", "1.8.4", "synth"),
+            web("atek303", "ATEK-303", "1.6.1", "bass"),
+            web("echofield-vibe", "ECHOFIELD", "1.0.0", "synth"),
+        ]);
+        let installed = |source, version: &str, stamp: &str| hub::Installed {
+            source,
             version: version.into(),
             sha256: "0".repeat(64),
+            stamp: stamp.into(),
         };
         Self {
             open: true,
-            catalog: hub::Catalog::parse(value.to_string().as_bytes()).unwrap_or_default(),
+            catalog: hub::Catalog::parse(value.to_string().as_bytes(), web.to_string().as_bytes())
+                .unwrap_or_default(),
             installed: BTreeMap::from([
-                ("felucca".into(), installed("1.8.0")),
-                ("zp12".into(), installed("3.0")),
+                (
+                    "felucca".into(),
+                    installed(hub::Source::Wasm, "1.8.0", "20261101000000"),
+                ),
+                ("zp12".into(), installed(hub::Source::Native, "3.0", "")),
+                (
+                    "atek303".into(),
+                    installed(hub::Source::Wasm, "1.6.1", "20261203125136"),
+                ),
             ]),
             queued: vec!["jiant".into()],
             working: true,
             ..Self::default()
         }
+    }
+
+    pub fn reload(&mut self) {
+        self.catalog = hub::load(paths::home());
+        self.installed = hub::installed(paths::home());
     }
 
     pub fn catalog_len(&self) -> usize {
@@ -141,14 +167,15 @@ impl State {
         self.browse.working = false;
         self.browse.queued.clear();
         self.browse.note = result.err();
-        self.browse.catalog = hub::load(paths::home());
-        self.browse.installed = hub::installed(paths::home());
+        self.browse.reload();
         self.relist();
         true
     }
 
     pub fn set_browse(&mut self, on: bool) {
         self.browse.open = on;
+        self.library.hover = None;
+        self.library.confirm = None;
     }
 
     pub fn relist(&mut self) {
@@ -160,7 +187,7 @@ impl State {
             path(self, self.library.selected),
             path(self, self.library.last_out),
         );
-        self.library.entries = catalog::list(paths::home());
+        self.library.entries = catalog::list(paths::home(), &self.library.favorites);
         let find = |s: &Self, path: Option<std::path::PathBuf>| {
             path.and_then(|path| s.library.entries.iter().position(|e| e.path == path))
         };
@@ -218,12 +245,17 @@ fn item_row(s: &State, item: &hub::Item) -> El {
         item.kind.clone(),
         format!("v{}", item.version),
     ];
-    meta.push(format!("{} installs", count(item.installs)));
     if item.beta {
-        meta.insert(2, "beta".into());
+        meta.push("beta".into());
     }
+    if item.source() == hub::Source::Wasm {
+        meta.push("wasm".into());
+    }
+    meta.push(format!("{} installs", count(item.installs)));
     meta.retain(|part| !part.is_empty());
-    row()
+    let favorite = s.library.favorites.contains(&item.id);
+    let hovered = s.library.hover.as_deref() == Some(item.id.as_str());
+    let line = row()
         .key(format!("hub-{}", item.id))
         .w_full()
         .h(ROW_H)
@@ -250,7 +282,14 @@ fn item_row(s: &State, item: &hub::Item) -> El {
                         .truncate(),
                 ),
         )
-        .child(action(s, item))
+        .children((favorite || hovered).then(|| {
+            let id = item.id.clone();
+            library::star(format!("hub-star-{id}"), &item.name, favorite, move |s| {
+                s.favorite(&id)
+            })
+        }))
+        .child(action(s, item));
+    library::hover_row(line, item.id.clone())
 }
 
 pub fn list(s: &State) -> El {
@@ -291,11 +330,16 @@ pub fn list(s: &State) -> El {
         );
     }
     let mut matches = 0;
-    for item in &s.browse.catalog.items {
-        if item.search().contains(&query) {
-            matches += 1;
-            list = list.child(item_row(s, item));
-        }
+    let (starred, others): (Vec<_>, Vec<_>) = s
+        .browse
+        .catalog
+        .items
+        .iter()
+        .filter(|item| item.search().contains(&query))
+        .partition(|item| s.library.favorites.contains(&item.id));
+    for item in starred.into_iter().chain(others) {
+        matches += 1;
+        list = list.child(item_row(s, item));
     }
     if matches == 0 {
         let hint = if !s.browse.catalog.items.is_empty() {

@@ -95,7 +95,7 @@ Every line has `t` (seconds on the session clock: virtual in `run`, since the en
 | `panic` | | Held notes and controls are released (unplug, queue overflow) |
 | `link` | `device`, `protocol` (`probing`, `frames`, `stock`), `shown`, `bytes`, `resyncs`, `latency_ms`, `receiver` (0.9 counters) | The Link mirror connects, changes protocol, or at most once a second while its counters move |
 | `screen` | `path`, `hash` | `run` wrote a PNG |
-| `hub` | `id`, `version`, `bytes`, `ms`, `ok`, `error` | A Firmware Hub package download finished (the app, or `fm1-desktop hub get` and `hub update` with `FM1_DEV` set). `error` says which check failed: curl, size, SHA-256 or package |
+| `hub` | `id`, `source`, `version`, `bytes`, `ms`, `ok`, `error` | A Firmware Hub download finished (the app, or `fm1-desktop hub get` and `hub update` with `FM1_DEV` set). `source` is `wasm` (Web Player build) or `native` (`.fwsc`). `error` says which check failed: curl, size, SHA-256 or module/package validation |
 | `exit` | `ok`, `reason` (`done`, `trap`, `timeout`, `error`), `message`, `blocks`, `peak`, `frames`, `logs`, `inputs`, `stores`, `errors` | `run` ends. Always the last line |
 
 `t`, frames, inputs, parameters, stores and logs are deterministic in `run`. `wall`, boot milliseconds and block timings measure the machine.
@@ -167,7 +167,7 @@ Compare `stats` `p95_ms` for performance, and the WAVs or PNGs for output.
 ## How this relates to the other tools
 
 - `run` covers firmware behavior: boot, audio, screen, inputs, saves, logs and traps.
-- `probe` boots once, draws one frame and renders one block. `scripts/probe-hub.py` sweeps the library with it. `replay` and `audio-check` are the acceptance checks in `scripts/accept.sh`; `audio-check` plays through CoreAudio.
+- `probe` boots once, draws one frame and renders one block. `replay` and `audio-check` are the acceptance checks in `scripts/accept.sh`; `audio-check` plays through CoreAudio.
 - `link-bench`, `link-trace` and `link-check` cover the Link wire protocol and the FM-1 itself (see [Verification](COMPATIBILITY.md#verification)). `link-check` talks to a connected device; developer mode adds the app's own view of the mirror as `link` events.
 - Headless scenes cover the window: `fm1-desktop --list-scenes`, then `--scene NAME --snap out.png`, `--tree tree.json` and `--script` for scripted clicks and keys (`--help` lists Rune's flags). Scenes run the built-in fixture firmware in a temporary data folder, and `FM1_DEV=1` adds the developer panel to them.
 

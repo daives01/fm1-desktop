@@ -2,16 +2,19 @@ use crate::{firmware, hub};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
 
 pub struct Entry {
     pub path: PathBuf,
+    pub key: String,
     pub name: String,
     pub search: String,
     pub update: bool,
+    pub hub: bool,
+    pub favorite: bool,
 }
 
 fn title(path: &Path) -> String {
@@ -26,78 +29,85 @@ fn title(path: &Path) -> String {
     }
 }
 
-pub fn list(home: &Path) -> Vec<Entry> {
-    let hub = home.join("HubFirmware").canonicalize().ok();
-    let names: BTreeMap<String, String> = hub
-        .as_ref()
-        .and_then(|path| fs::read(path.join("catalog.json")).ok())
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|catalog| {
-            catalog["firmware"].as_array().map(|entries| {
-                entries
-                    .iter()
-                    .filter_map(|entry| {
-                        let id = entry["id"].as_str()?;
-                        let hash = entry["sha256"].as_str()?.get(..12)?;
-                        let name = entry["name"].as_str()?;
-                        Some((format!("{id}-{hash}.wasm"), name.to_owned()))
-                    })
-                    .collect()
-            })
-        })
-        .unwrap_or_default();
-    let mut paths = BTreeMap::new();
-    for directory in std::iter::once(home.join("Firmware")).chain(hub) {
-        for entry in fs::read_dir(directory)
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-        {
-            let path = entry.path();
-            if path.extension().is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("wasm") || ext.eq_ignore_ascii_case("fwsc")
-            }) && path.is_file()
-            {
-                paths.insert(entry.file_name(), path);
-            }
-        }
-    }
-    paths
+pub fn favorites(home: &Path) -> BTreeSet<String> {
+    fs::read(home.join("Favorites.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_favorites(home: &Path, keys: &BTreeSet<String>) -> Result<()> {
+    hub::write(
+        &home.join("Favorites.json"),
+        &serde_json::to_vec_pretty(keys)?,
+    )
+}
+
+pub fn list(home: &Path, favorites: &BTreeSet<String>) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = fs::read_dir(home.join("Firmware"))
         .into_iter()
-        .map(|(file, path)| {
-            let id = title(&path);
-            let name = names
-                .get(file.to_string_lossy().as_ref())
-                .cloned()
-                .unwrap_or_else(|| id.clone());
-            let search = format!("{name} {id}").to_lowercase();
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path.extension().is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("wasm") || ext.eq_ignore_ascii_case("fwsc")
+                })
+        })
+        .map(|path| {
+            let name = title(&path);
             Entry {
-                path,
+                key: path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into(),
+                search: name.to_lowercase(),
                 name,
-                search,
+                path,
                 update: false,
+                hub: false,
+                favorite: false,
             }
         })
-        .chain(installed_from_hub(home))
-        .collect()
+        .collect();
+    entries.sort_by(|a, b| a.key.cmp(&b.key));
+    entries.extend(installed_from_hub(home));
+    for entry in &mut entries {
+        entry.favorite = favorites.contains(&entry.key);
+    }
+    entries.sort_by_key(|entry| !entry.favorite);
+    entries
 }
 
 fn installed_from_hub(home: &Path) -> Vec<Entry> {
     let catalog = hub::load(home);
     hub::installed(home)
         .into_iter()
-        .filter(|(id, _)| hub::package(home, id).is_file())
-        .map(|(id, installed)| {
+        .filter_map(|(id, installed)| {
+            let path = hub::file(home, &id, installed.source);
             let item = catalog.find(&id);
             let name = item.map_or_else(|| id.clone(), |item| item.name.clone());
-            Entry {
-                path: hub::package(home, &id),
+            path.is_file().then(|| Entry {
+                path,
                 search: format!("{name} {id}").to_lowercase(),
                 name,
                 update: item.is_some_and(|item| item.is_update(&installed)),
-            }
+                key: id,
+                hub: true,
+                favorite: false,
+            })
         })
         .collect()
+}
+
+pub fn remove(home: &Path, entry: &Entry) -> Result<()> {
+    if entry.hub {
+        hub::remove(home, &entry.key)
+    } else {
+        fs::remove_file(&entry.path).with_context(|| format!("Remove {}", entry.path.display()))
+    }
 }
 
 pub fn check(bytes: &[u8]) -> Result<()> {
@@ -156,32 +166,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn library_names_hub_firmware_and_imports_each_build_once() -> Result<()> {
+    fn imports_each_build_once_and_favorites_lead_the_library() -> Result<()> {
         let home = std::env::temp_dir().join(format!("fm1-catalog-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
-        let hub = home.join("HubFirmware");
-        fs::create_dir_all(&hub)?;
-        let wasm = b"\0asm\x01\0\0\0";
-        let digest = format!("{:x}", Sha256::digest(wasm));
-        fs::write(hub.join(format!("jiant-{}.wasm", &digest[..12])), wasm)?;
-        fs::write(
-            hub.join("catalog.json"),
-            serde_json::json!({"firmware": [{"id": "jiant", "sha256": digest, "name": "JIANT FM"}]})
-                .to_string(),
-        )?;
+        fs::create_dir_all(&home)?;
         let source = home.join("My Synth.wasm");
-        fs::write(&source, wasm)?;
+        fs::write(&source, b"\0asm\x01\0\0\0")?;
         let imported = import(&home, &source)?;
         assert_eq!(import(&home, &source)?, imported);
+        fs::write(&source, b"\0asm\x01\0\0\0\0")?;
+        let other = import(&home, &source)?;
+        assert_ne!(other, imported);
         fs::write(home.join("raw.fwsc"), [0x5a; 4096])?;
         assert!(import(&home, &home.join("raw.fwsc")).is_err());
         fs::write(home.join("text.wasm"), b"not wasm")?;
         assert!(import(&home, &home.join("text.wasm")).is_err());
 
-        let library = list(&home);
-        let names: Vec<_> = library.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, ["My Synth", "JIANT FM"]);
-        assert_eq!(library[1].search, "jiant fm jiant");
+        let none = BTreeSet::new();
+        let plain = list(&home, &none);
+        assert_eq!(plain.len(), 2);
+        let last = plain[1].key.clone();
+        save_favorites(&home, &BTreeSet::from([last.clone()]))?;
+        let library = list(&home, &favorites(&home));
+        assert_eq!(library[0].key, last);
+        assert!(library[0].favorite && !library[1].favorite);
+        remove(&home, &library[0])?;
+        assert_eq!(list(&home, &none).len(), 1);
         fs::remove_dir_all(home)?;
         Ok(())
     }

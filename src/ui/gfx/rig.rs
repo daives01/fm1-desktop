@@ -393,8 +393,11 @@ mod tests {
             .map(|i| Entry {
                 path: format!("{i}.wasm").into(),
                 name: i.to_string(),
+                key: i.to_string(),
                 search: String::new(),
                 update: false,
+                hub: false,
+                favorite: false,
             })
             .collect();
         let mut rig = Rig::default();

@@ -12,7 +12,7 @@ The SDK emulator and the served Player were inspected separately on 2026-12-05. 
 
 | Area | Desktop support | Remaining |
 | --- | --- | --- |
-| Browse / add firmware | Searchable offline library (`.wasm` and `.fwsc`), drag/drop and file picker. Full Web Player catalog sync by live index or pinned source and digest. In-app Firmware Hub (`https://thefirmwarehub.com/catalog.json`): search, get and update `.fwsc` packages, verified against the catalog's size and SHA-256 and saved in `Hub/`. Hub firmware keeps its saves in `State/hub-<id>` across updates. | Browser favorites, ZIP or custom editor bundles. |
+| Browse / add firmware | Searchable offline library (`.wasm` and `.fwsc`), drag/drop and file picker. In-app Firmware Hub (`https://thefirmwarehub.com/catalog.json` merged with the Web Player's `firmware/index.json`): search, get and update. The VIBE WASM build is preferred when one exists (https from `play.thefirmwarehub.com`, validated, no published hash); otherwise the `.fwsc` package, verified against the catalog's size and SHA-256. Saved in `Hub/`; saves live in `State/hub-<id>` across updates and source switches. Favorites (`Favorites.json`) and delete on library rows. | ZIP or custom editor bundles. |
 | Boot / switch / sound | VIBE ABI 1–8 including shared memory, CoreAudio stereo, silent clock fallback, stop and fresh switch. Verified against SDK examples and two converted Hub builds. | Audio input and device picker, sample-exact host or DAW transport, broader catalog sweep. |
 | Native FM-1 | `.fwsc` packages run in-process on the embedded fm1-emu emulator (`fm1-core`, `fm1-soc`; pi32v2 JIT), in the same session, `run`, event stream and controls as WASM. The 240×240 LCD mirrors 1:1 to the FM-1 over Link; flash saves live in `State/<sha>/flash.sectors`. Checked headless on 2026-12-06: the 25 most-installed Hub packages (SLOOP, JIANT FM, Skiff, Felucca, AMB, FMini, Obervave, Mutable, X0X, Coralflower, Clipper, Melodee, Frasil, Grimm, Choralroot, Ghoulbox, Loom, Niagara, Dub, Tonitor, Zen, Spampy, H1, Nachtfahrt, Fart, two of them for the old chip) boot and draw for 5 s with scripted keys, PLAY and an encoder; all but Grimm and Choralroot sound from that script. | SMK-37 packages, strict timing mode, USB audio, a catalog-wide sweep, Hub download of native packages. |
 | Controls / MIDI | Screen touch, encoders, keys, pads and transport. CoreMIDI channel messages, stock Link CC profile, endpoint discovery and hotplug. | User mapping editor and profiles, LED feedback, SysEx dumps, MIDI output and tempo/phase recovery. |
@@ -123,14 +123,3 @@ The release build replayed JIANT FM and Felucca, then returned to both with cach
 A separate 48 kHz CoreAudio run on the release bundle delivered 49,152 and 48,640 samples per channel after the converted firmware boots, with **zero underrun callbacks** for both. The two cold boots, playback and teardown took **4.53 s wall time**, **2.05 s user CPU** and **0.09 s system CPU** together. The scripted native Rune window switched the two SDK examples and stopped cleanly. Headless snapshots exercised the framebuffer and SDK stage texture with Metal.
 
 Use `scripts/native-switch.json` with Rune's `--window-script` against a library containing only the two SDK examples to reproduce the native sequence. Set `FM1_SESSION_TRACE=1` for boot and stop timestamps.
-
-### Catalog snapshot
-
-The [tracked Web Player snapshot](../catalog/web-player.lock.json) contains 133 public WASM entries from December 5, 2026, totaling 128,545,825 bytes. The local cache contains the full snapshot, including assets with unresolved license metadata, for private testing. Firmware binaries stay outside Git and are fetched from the original host on each Mac.
-
-```sh
-python3 scripts/hub-sync.py
-python3 scripts/probe-hub.py 'dist/FM-1 Desktop.app/Contents/MacOS/fm1-desktop'
-```
-
-The isolated release probe booted all 133 firmware entries, drew one frame and ran one 128-sample audio block per entry at 48 kHz. Extended playback, media, editor and hardware behavior still depend on the individual firmware. The Hub may change assets behind existing URLs. A locked sync reports that change and a live sync can record the newer assets.
