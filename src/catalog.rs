@@ -17,6 +17,14 @@ pub struct Entry {
     pub favorite: bool,
 }
 
+impl Entry {
+    pub fn native(&self) -> bool {
+        self.path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("fwsc"))
+    }
+}
+
 fn title(path: &Path) -> String {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     if let Some((name, digest)) = stem.rsplit_once('-')

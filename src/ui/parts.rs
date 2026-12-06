@@ -1,6 +1,6 @@
 use super::{
     State,
-    controls::Button,
+    controls::{Button, Profile},
     finish::{Finish, c, ca},
 };
 use crate::session::Tone;
@@ -76,7 +76,7 @@ fn target(key: impl Into<String>, role: &'static str, w: f32, h: f32, radius: f3
         .focus_ring(2., 2., c(LOUD))
 }
 
-pub fn button(b: Button, w: f32, h: f32) -> El {
+pub fn button(b: Button, profile: Profile, w: f32, h: f32) -> El {
     let mut el = target(b.key(), "button", w, h, h * 0.24)
         .label(b.legend().replace('\n', " / "))
         .on_drag(move |s: &mut State, d, tx| match d.phase {
@@ -99,8 +99,8 @@ pub fn button(b: Button, w: f32, h: f32) -> El {
                 false
             }
         });
-    if !b.help().is_empty() {
-        el = el.help(b.help());
+    if !b.help(profile).is_empty() {
+        el = el.help(b.help(profile));
     }
     el
 }
@@ -179,7 +179,7 @@ pub fn master(d: f32, s: &State) -> El {
 
 pub fn key(k: i32, s: &State, w: f32, h: f32) -> El {
     target(format!("note-{k}"), "button", w, h, w / 2.)
-        .label(note_name(s.key_note(k)))
+        .label(note_name(s.key_pitch(k)))
         .checked(s.key_lit(k))
         .on_drag(move |s: &mut State, d, _| match d.phase {
             Phase::Down => {

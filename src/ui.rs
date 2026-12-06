@@ -70,6 +70,7 @@ struct Player {
 }
 
 struct Panel {
+    profile: controls::Profile,
     typing: controls::Typing,
     shift: bool,
     f_layer: bool,
@@ -209,6 +210,7 @@ impl State {
                 notes: Vec::new(),
             },
             panel: Panel {
+                profile: controls::Profile::default(),
                 typing: controls::Typing::default(),
                 shift: false,
                 f_layer: false,
@@ -290,8 +292,14 @@ impl State {
         self.stop();
         self.player.has_frame = keep_display;
         self.library.selected = Some(i);
-        let Some(path) = self.library.entries.get(i).map(|entry| entry.path.clone()) else {
+        let Some(entry) = self.library.entries.get(i) else {
             return;
+        };
+        let path = entry.path.clone();
+        self.panel.profile = if entry.native() {
+            controls::Profile::Native
+        } else {
+            controls::Profile::Vibe
         };
         self.player.status = Status::new(Tone::Busy, "Starting firmware…");
         if self.player.headless {
@@ -426,6 +434,7 @@ impl State {
         }
     }
     fn show(&mut self, echo: Echo) {
+        let native = self.panel.profile == controls::Profile::Native;
         let mut press = |control, down| {
             self.panel.held.retain(|&h| h != control);
             if down {
@@ -433,6 +442,12 @@ impl State {
             }
         };
         match echo {
+            Echo::Note(note, down) if native => {
+                let key = note - controls::KEY0;
+                if (0..27).contains(&key) {
+                    press(controls::Control::Key(key), down);
+                }
+            }
             Echo::Turn(id, steps) => self.spin(id, steps),
             Echo::Button(id, down) => press(controls::Control::Button(id), down),
             Echo::Note(note, down) => press(controls::Control::Note(note), down),
