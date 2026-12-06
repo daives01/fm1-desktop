@@ -1,9 +1,13 @@
 use super::{
-    codec::{self, PIXELS},
-    wire::{self, Reply, SEQUENCES},
+    codec::{self, PIXELS, SIDE},
+    wire::{self, Counters, Reply, SEQUENCES},
 };
+use std::ops::Range;
 
 const LONGEST_SYSEX: usize = 747;
+const COLUMN: usize = 8;
+const ALL_COLUMNS: u32 = (1 << (SIDE / COLUMN)) - 1;
+const FULL_ROWS_PER_TRANSFER: u32 = 16;
 
 pub struct Device {
     pub panel: Vec<u16>,
@@ -12,6 +16,16 @@ pub struct Device {
     pub sequence: u16,
     pub synced: bool,
     pub drop_next: bool,
+    pub counters: Counters,
+    dirty: Vec<u32>,
+}
+
+fn columns(first: usize, last: usize) -> u32 {
+    (2 << (last / COLUMN)) - (1 << (first / COLUMN))
+}
+
+fn bridged(mask: u32) -> u32 {
+    (mask | (mask << 1 & mask >> 1)) & ALL_COLUMNS
 }
 
 impl Device {
@@ -23,6 +37,8 @@ impl Device {
             sequence: 0,
             synced: false,
             drop_next: false,
+            counters: Counters::default(),
+            dirty: vec![0; SIDE],
         }
     }
 
@@ -30,10 +46,14 @@ impl Device {
         if message == wire::hello() {
             self.synced = true;
             return vec![Reply::Welcome {
+                version: 2,
                 capacity: 16_128,
                 token: self.token,
                 sequence: self.sequence,
             }];
+        }
+        if message == wire::stats() {
+            return vec![Reply::Stats(self.counters)];
         }
         if std::mem::take(&mut self.drop_next) {
             return Vec::new();
@@ -41,10 +61,14 @@ impl Device {
         let Some((sequence, show, update)) = wire::read_update(message) else {
             return Vec::new();
         };
+        let dirty = &mut self.dirty;
         if !self.synced
             || message.len() > LONGEST_SYSEX
             || sequence != (self.sequence + 1) % SEQUENCES
-            || codec::decode(&mut self.panel, update.start, &update.data).is_err()
+            || codec::decode(&mut self.panel, update.start, &update.data, |pixels| {
+                mark(dirty, pixels)
+            })
+            .is_err()
         {
             self.synced = false;
             self.token += 1;
@@ -54,14 +78,69 @@ impl Device {
             }];
         }
         self.sequence = sequence;
+        self.counters.updates += 1;
+        self.counters.bytes += message.len() as u32 - 5;
         let mut replies = vec![Reply::Ack {
             sequence,
             refused: false,
         }];
         if show {
-            self.shown.clone_from(&self.panel);
+            self.present();
             replies.push(Reply::Shown { sequence });
         }
         replies
+    }
+
+    fn present(&mut self) {
+        let counters = &mut self.counters;
+        counters.presents += 1;
+        let mut y = 0;
+        while y < SIDE {
+            let mask = bridged(self.dirty[y]);
+            if mask == 0 {
+                y += 1;
+                continue;
+            }
+            let top = y;
+            while y < SIDE && bridged(self.dirty[y]) == mask {
+                self.dirty[y] = 0;
+                y += 1;
+            }
+            let rows = (y - top) as u32;
+            if mask == ALL_COLUMNS {
+                counters.windows += 1;
+                counters.transfers += rows.div_ceil(FULL_ROWS_PER_TRANSFER);
+                counters.pixels += rows * SIDE as u32;
+                continue;
+            }
+            let mut rest = mask;
+            while rest != 0 {
+                let first = rest.trailing_zeros();
+                let width = (rest >> first).trailing_ones();
+                rest &= !(((1 << width) - 1) << first);
+                counters.windows += 1;
+                counters.transfers += rows;
+                counters.pixels += rows * width * COLUMN as u32;
+            }
+        }
+        self.shown.clone_from(&self.panel);
+    }
+}
+
+fn mark(dirty: &mut [u32], pixels: Range<usize>) {
+    let (first, last) = (pixels.start, pixels.end - 1);
+    for (y, row) in dirty
+        .iter_mut()
+        .enumerate()
+        .take(last / SIDE + 1)
+        .skip(first / SIDE)
+    {
+        let from = if y == first / SIDE { first % SIDE } else { 0 };
+        let to = if y == last / SIDE {
+            last % SIDE
+        } else {
+            SIDE - 1
+        };
+        *row |= columns(from, to);
     }
 }

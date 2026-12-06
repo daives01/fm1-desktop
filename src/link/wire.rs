@@ -8,12 +8,15 @@ const UPDATE: u8 = 0x0a;
 const ACK: u8 = 0x0b;
 const LCD_CLOCK: u8 = 0x0c;
 const SHOWN: u8 = 0x0d;
+const STATS: u8 = 0x0e;
+const COUNTERS: usize = 10;
 pub const SEQUENCES: u16 = 1 << 14;
 const ENVELOPE: usize = HEADER.len() + 7 + 3 + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reply {
     Welcome {
+        version: u8,
         capacity: usize,
         token: u32,
         sequence: u16,
@@ -25,11 +28,75 @@ pub enum Reply {
     Shown {
         sequence: u16,
     },
+    Stats(Counters),
     LegacyAck,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counters {
+    pub presents: u32,
+    pub windows: u32,
+    pub transfers: u32,
+    pub pixels: u32,
+    pub updates: u32,
+    pub bytes: u32,
+    pub held_polls: u32,
+    pub present_us: u32,
+    pub decode_us: u32,
+    pub clock_ms: u32,
+}
+
+impl Counters {
+    fn from(values: [u32; COUNTERS]) -> Self {
+        let [
+            presents,
+            windows,
+            transfers,
+            pixels,
+            updates,
+            bytes,
+            held_polls,
+            present_us,
+            decode_us,
+            clock_ms,
+        ] = values;
+        Self {
+            presents,
+            windows,
+            transfers,
+            pixels,
+            updates,
+            bytes,
+            held_polls,
+            present_us,
+            decode_us,
+            clock_ms,
+        }
+    }
+
+    pub fn since(&self, earlier: &Self) -> Self {
+        let d = |now: u32, then: u32| now.wrapping_sub(then);
+        Self {
+            presents: d(self.presents, earlier.presents),
+            windows: d(self.windows, earlier.windows),
+            transfers: d(self.transfers, earlier.transfers),
+            pixels: d(self.pixels, earlier.pixels),
+            updates: d(self.updates, earlier.updates),
+            bytes: d(self.bytes, earlier.bytes),
+            held_polls: d(self.held_polls, earlier.held_polls),
+            present_us: d(self.present_us, earlier.present_us),
+            decode_us: d(self.decode_us, earlier.decode_us),
+            clock_ms: d(self.clock_ms, earlier.clock_ms),
+        }
+    }
 }
 
 pub fn hello() -> Vec<u8> {
     message(HELLO, &[])
+}
+
+pub fn stats() -> Vec<u8> {
+    message(STATS, &[])
 }
 
 pub fn lcd_clock(divider: u8) -> Vec<u8> {
@@ -62,13 +129,21 @@ pub fn parse(bytes: &[u8]) -> Option<Reply> {
             .fold(0u32, |n, &d| n << 7 | u32::from(d & 0x7f))
     };
     match *body {
-        [WELCOME, 1, ref capacity @ .., t2, t1, t0, s1, s0] if capacity.len() == 3 => {
-            Some(Reply::Welcome {
-                capacity: number(capacity) as usize,
-                token: number(&[t2, t1, t0]),
-                sequence: number(&[s1, s0]) as u16,
-            })
-        }
+        [
+            WELCOME,
+            version @ 1..=127,
+            ref capacity @ ..,
+            t2,
+            t1,
+            t0,
+            s1,
+            s0,
+        ] if capacity.len() == 3 => Some(Reply::Welcome {
+            version,
+            capacity: number(capacity) as usize,
+            token: number(&[t2, t1, t0]),
+            sequence: number(&[s1, s0]) as u16,
+        }),
         [ACK, s1, s0, status] => Some(Reply::Ack {
             sequence: number(&[s1, s0]) as u16,
             refused: status != 0,
@@ -76,6 +151,11 @@ pub fn parse(bytes: &[u8]) -> Option<Reply> {
         [SHOWN, s1, s0] => Some(Reply::Shown {
             sequence: number(&[s1, s0]) as u16,
         }),
+        [STATS, ref digits @ ..] if digits.len() == COUNTERS * 5 => {
+            Some(Reply::Stats(Counters::from(std::array::from_fn(|i| {
+                number(&digits[i * 5..][..5])
+            }))))
+        }
         [0x03] => Some(Reply::LegacyAck),
         _ => None,
     }
@@ -186,6 +266,7 @@ mod tests {
                 0xf0, 0x7d, 0x56, 0x4c, 0x09, 1, 0, 0x7e, 0, 1, 2, 3, 0x40, 5, 0xf7
             ]),
             Some(Reply::Welcome {
+                version: 1,
                 capacity: 0x7e << 7,
                 token: 1 << 14 | 2 << 7 | 3,
                 sequence: 0x40 << 7 | 5
@@ -205,6 +286,18 @@ mod tests {
         assert_eq!(
             parse(&[0xf0, 0x7d, 0x56, 0x4c, 3, 0xf7]),
             Some(Reply::LegacyAck)
+        );
+        let mut stats = vec![0xf0, 0x7d, 0x56, 0x4c, 0x0e];
+        for value in [u32::MAX, 1, 2, 3, 4, 5, 6, 7, 8, 0x1234_5678] {
+            stats.extend(seven(value, 5));
+        }
+        stats.push(0xf7);
+        let Some(Reply::Stats(counters)) = parse(&stats) else {
+            panic!("counters did not parse");
+        };
+        assert_eq!(
+            (counters.presents, counters.decode_us, counters.clock_ms),
+            (u32::MAX, 8, 0x1234_5678)
         );
         assert_eq!(parse(&[0xf0, 0x7d, 0x56, 0x4c, 0x0b, 0xf7]), None);
         assert_eq!(parse(&[0x90, 60, 100]), None);

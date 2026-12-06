@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 pub const SIDE: usize = 240;
 pub const PIXELS: usize = SIDE * SIDE;
 const LONGEST: usize = 1 << 16;
@@ -204,7 +206,12 @@ pub fn encode(model: &mut Model, target: &[u16], start: usize, budget: usize) ->
 #[derive(Debug, PartialEq, Eq)]
 pub struct Malformed;
 
-pub fn decode(panel: &mut [u16], mut at: usize, data: &[u8]) -> Result<(), Malformed> {
+pub fn decode(
+    panel: &mut [u16],
+    mut at: usize,
+    data: &[u8],
+    mut written: impl FnMut(Range<usize>),
+) -> Result<(), Malformed> {
     let mut slots = [0u16; SLOTS];
     let mut last = 0u16;
     let mut bytes = data.iter().copied();
@@ -216,6 +223,7 @@ pub fn decode(panel: &mut [u16], mut at: usize, data: &[u8]) -> Result<(), Malfo
             0x80..=0xbf => {
                 last = slots[usize::from(op & 63)];
                 *panel.get_mut(at).ok_or(Malformed)? = last;
+                written(at..at + 1);
                 at += 1;
                 continue;
             }
@@ -229,6 +237,7 @@ pub fn decode(panel: &mut [u16], mut at: usize, data: &[u8]) -> Result<(), Malfo
                     *panel.get_mut(at).ok_or(Malformed)? = color;
                     at += 1;
                 }
+                written(at - len..at);
                 continue;
             }
             LONG_SKIP..=LONG_ABOVE => {
@@ -243,7 +252,10 @@ pub fn decode(panel: &mut [u16], mut at: usize, data: &[u8]) -> Result<(), Malfo
         }
         match kind {
             Repeat::Skip => {}
-            Repeat::Run => panel[at..at + len].fill(last),
+            Repeat::Run => {
+                panel[at..at + len].fill(last);
+                written(at..at + len);
+            }
             Repeat::Above => {
                 if at < SIDE {
                     return Err(Malformed);
@@ -251,6 +263,7 @@ pub fn decode(panel: &mut [u16], mut at: usize, data: &[u8]) -> Result<(), Malfo
                 for i in at..at + len {
                     panel[i] = panel[i - SIDE];
                 }
+                written(at..at + len);
             }
         }
         at += len;
@@ -301,7 +314,7 @@ pub mod tests {
             let update = encode(model, target, start, budget);
             assert!(update.end > update.start);
             assert!(update.data.len() <= budget);
-            decode(panel, update.start, &update.data).unwrap();
+            decode(panel, update.start, &update.data, |_| {}).unwrap();
             bytes += update.data.len();
             cursor = update.end % PIXELS;
         }
@@ -360,7 +373,7 @@ pub mod tests {
             let mut model = vec![None; PIXELS];
             let update = encode(&mut model, &target, start, budget);
             let mut panel = vec![0; PIXELS];
-            decode(&mut panel, update.start, &update.data).unwrap();
+            decode(&mut panel, update.start, &update.data, |_| {}).unwrap();
             assert_eq!(
                 panel[update.start..update.end],
                 target[update.start..update.end]
@@ -372,9 +385,15 @@ pub mod tests {
     #[test]
     fn malformed_updates_are_refused() {
         let mut panel = vec![0; PIXELS];
-        assert_eq!(decode(&mut panel, 0, &[0xc0]), Err(Malformed));
-        assert_eq!(decode(&mut panel, PIXELS - 1, &[0x41]), Err(Malformed));
-        assert_eq!(decode(&mut panel, 0, &[0xe1, 1, 2, 3]), Err(Malformed));
-        assert_eq!(decode(&mut panel, 0, &[0xf3, 0, 0]), Err(Malformed));
+        assert_eq!(decode(&mut panel, 0, &[0xc0], |_| {}), Err(Malformed));
+        assert_eq!(
+            decode(&mut panel, PIXELS - 1, &[0x41], |_| {}),
+            Err(Malformed)
+        );
+        assert_eq!(
+            decode(&mut panel, 0, &[0xe1, 1, 2, 3], |_| {}),
+            Err(Malformed)
+        );
+        assert_eq!(decode(&mut panel, 0, &[0xf3, 0, 0], |_| {}), Err(Malformed));
     }
 }
