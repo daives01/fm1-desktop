@@ -101,7 +101,14 @@ On the emulator, the full-screen test card is shown 45 ms after it is submitted 
 | Ghoulbox animation, one frame at a time | 115 ms median, 9.7 fps, 188 KB/s (alternating workload, see above) |
 | Resyncs | 0 |
 
-A 15 KiB window measured the same as 8 KiB. LCD divider 2 raised JIANT FM to 35 fps; the default stays at 3. One frame at a time, latency is the frame's USB transfer plus its present, back to back; the live replay overlaps the next frame's transfer with the present and is what the app sees. The live replay and the 0.9 counters have not run on an FM-1 yet.
+A 15 KiB window measured the same as 8 KiB. LCD divider 2 raised JIANT FM to 35 fps; the default stays at 3. One frame at a time, latency is the frame's USB transfer plus its present, back to back; the live replay overlaps the next frame's transfer with the present and is what the app sees. Measured on an FM-1 with the 0.9 connector below.
+
+| FM-1 with the 0.9 connector, 15 MHz LCD, `link-check` live (2026-12-06) | Live: firmware → panel fps | Live frame to panel (median, p95) | USB | Receiver per present, busy |
+| --- | --- | --- | --- | --- |
+| JIANT FM | 60.0 → 49.7 | 63.7 ms, 73.8 ms | 350 KB/s | 9.9 ms, 151 windows; LCD 49 %, decoding 21 %, ring never full |
+| Ghoulbox | 34.3 → 34.3 | 16.1 ms, 18.1 ms | 62 KB/s | 7.9 ms, 132 windows; LCD 27 %, decoding 4 %, ring never full |
+
+Handshake 6.0 ms, test card 86.6 ms, 16 × 16 change 1.8 ms median, no resyncs. Ghoulbox reaches the panel at its full rate. JIANT FM is limited by host-to-device USB throughput (about 350 KB/s; the receiver is idle about 30 % of the time and its ring never fills), and because the host finishes each frame before taking the newest, frames queue and reach the panel about 64 ms late.
 
 Frames uses 1.7–3.2× fewer bytes than stock and about two messages per frame instead of about 275 packets. A full-screen repaint is bound by the LCD bus: 61 ms of pixel data at 15 MHz, 31 ms at 30 MHz.
 
