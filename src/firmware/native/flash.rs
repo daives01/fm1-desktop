@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result, anyhow};
 use fm1_soc::machine::Machine;
 use std::{
     fs,
@@ -24,10 +24,7 @@ impl Flash {
         Self { path, saved }
     }
 
-    pub fn restore(&self, machine: &mut Machine) {
-        if !self.saved.len().is_multiple_of(RECORD) {
-            return;
-        }
+    pub fn restore(&self, machine: &mut Machine) -> Result<()> {
         let sectors: Vec<(u32, &[u8])> = self
             .saved
             .as_chunks::<RECORD>()
@@ -38,7 +35,15 @@ impl Flash {
                 (u32::from_le_bytes(at.try_into().unwrap_or_default()), data)
             })
             .collect();
-        let _ = machine.restore_sectors(&sectors);
+        let restored = if self.saved.len().is_multiple_of(RECORD) {
+            machine.restore_sectors(&sectors).map_err(|e| anyhow!(e))
+        } else {
+            Err(anyhow!("{} is not whole sectors", self.saved.len()))
+        };
+        if let (Err(_), Some(path)) = (&restored, &self.path) {
+            fs::rename(path, path.with_extension("unreadable"))?;
+        }
+        restored.context("The saved flash was set aside as flash.unreadable")
     }
 
     pub fn save(&mut self, machine: &Machine) -> Result<()> {

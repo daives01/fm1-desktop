@@ -2,7 +2,10 @@ mod flash;
 mod panel;
 
 use super::{BLOCK, HEIGHT, Host, Input, Picture, WIDTH, abi::LINK_SIDE, ms};
-use crate::diag::{Diag, Event};
+use crate::{
+    diag::{Diag, Event},
+    firmware::Fault,
+};
 use anyhow::{Result, anyhow, bail, ensure};
 use flash::Flash;
 use fm1_soc::{
@@ -60,7 +63,9 @@ impl Native {
         let mut machine = catch_unwind(AssertUnwindSafe(|| Machine::from_stock(stock, &options)))
             .map_err(|_| anyhow!("The emulator failed to start the firmware"))?;
         let flash = Flash::open(host.dir());
-        flash.restore(&mut machine);
+        if let Err(error) = flash.restore(&mut machine) {
+            diag.emit(Event::Error(&Fault::of(&error)));
+        }
         diag.emit(Event::Boot {
             phase: "init",
             ms: ms(began),
