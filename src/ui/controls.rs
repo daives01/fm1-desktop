@@ -189,6 +189,9 @@ impl State {
     }
     pub fn shift_octave(&mut self, up: bool) {
         self.panel.octave = (self.panel.octave + if up { 1 } else { -1 }).clamp(-2, 2);
+        if let Some(midi) = &self.link.midi {
+            midi.octave(self.panel.octave);
+        }
     }
     pub fn button_down(&mut self, b: Button) -> Option<i32> {
         self.panel.pressed = Some(b);

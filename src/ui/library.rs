@@ -1,6 +1,7 @@
 use super::{
     Grab, State, browse,
     finish::c,
+    icons,
     parts::{
         BUSY, BUTTON_H, FAULT, LOUD, PANEL, QUIET, RADIUS, RUNNING, black, body, strong, white,
     },
@@ -22,7 +23,7 @@ pub const INSET: f32 = GUTTER - (TOGGLE - ICON_W) / 2.;
 pub const CONTROL_H: f32 = 30.;
 const SEARCH: f32 = CONTROL_H + GUTTER - 4.;
 const FOOTER: f32 = CONTROL_H + 2. * GUTTER + 1.;
-const HUB_W: f32 = 64.;
+const HALF: f32 = (WIDTH - 2. * GUTTER - 8.) / 2.;
 
 const STRIPES: [&str; 7] = [
     "#e2542b", "#3f7ad6", "#2f9e6e", "#c9a227", "#8a5cd1", "#d0457a", "#4aa3b5",
@@ -317,18 +318,22 @@ fn search_box(
         .on_edit(field)
 }
 
-pub fn outline_button(key: &'static str, label: &'static str) -> El {
-    el().key(key)
+pub fn footer_button(key: &'static str, label: &'static str, icon: &'static rune::Icon) -> El {
+    row()
+        .key(key)
         .role("button")
         .label(label)
         .focusable(true)
         .h(CONTROL_H)
+        .px(8.)
+        .gap(6.)
         .radius(RADIUS)
         .center()
-        .border(1., white(0.1))
-        .hover_fill(white(0.05))
-        .press_fill(white(0.09))
+        .fill(white(0.06))
+        .hover_fill(white(0.1))
+        .press_fill(white(0.14))
         .focus_ring(2., 2., c(LOUD))
+        .child(rune::icon(icon, 14.).color(c(LOUD)))
         .child(text(label).font(strong()).color(c(LOUD)))
 }
 
@@ -361,30 +366,30 @@ fn entries(s: &State) -> El {
 }
 
 fn library_footer(s: &State) -> El {
-    let hub = outline_button("open-hub", "Hub")
-        .w(HUB_W)
-        .help("Browse and get firmware from the Firmware Hub")
-        .on_press(|s: &mut State| s.set_browse(true));
     let updates = s.browse.updates();
     row()
         .w_full()
         .gap(8.)
         .child(
-            outline_button("import", "Import firmware…")
-                .grow(1.)
-                .help("Or drop .wasm or .fwsc files anywhere on the window")
+            footer_button("import", "Import", &icons::PLUS)
+                .w(HALF)
+                .help("Import .wasm or .fwsc files, or drop them anywhere on the window")
                 .on_press_tx(|_: &mut State, tx| import(tx)),
         )
-        .child(if updates > 0 {
-            hub.child(
-                el().absolute(HUB_W - 12., 5.)
-                    .size(6., 6.)
-                    .radius(3.)
-                    .fill(c(BUSY)),
-            )
-        } else {
-            hub
-        })
+        .child(
+            footer_button("open-hub", "Firmware Hub", &icons::HUB)
+                .w(HALF)
+                .help(if updates > 0 {
+                    "Browse the Firmware Hub. Updates are available."
+                } else {
+                    "Browse and get firmware from the Firmware Hub"
+                })
+                .on_press(|s: &mut State| s.set_browse(true))
+                .children(
+                    (updates > 0)
+                        .then(|| el().absolute(6., 6.).size(6., 6.).radius(3.).fill(c(BUSY))),
+                ),
+        )
 }
 
 pub fn library(s: &State, height: f32) -> El {
@@ -407,8 +412,8 @@ pub fn library(s: &State, height: f32) -> El {
         )
     };
     let list_h =
-        (height - BAND - SEARCH - FOOTER - if hub { browse::ATTRIBUTION_H } else { 0. }).max(60.);
-    let mut panel = col()
+        (height - BAND - SEARCH - FOOTER - if hub { browse::TOOLS_H } else { 0. }).max(60.);
+    let panel = col()
         .key("library")
         .role("navigation")
         .label(if hub { "Firmware Hub" } else { "Library" })
@@ -424,6 +429,7 @@ pub fn library(s: &State, height: f32) -> El {
                 .pb(GUTTER - 4.)
                 .child(search),
         )
+        .children(hub.then(|| browse::tools(s)))
         .child(
             col()
                 .key(if hub { "hub-list" } else { "library-list" })
@@ -432,9 +438,6 @@ pub fn library(s: &State, height: f32) -> El {
                 .scroll(Default::default())
                 .child(if hub { browse::list(s) } else { entries(s) }),
         );
-    if hub {
-        panel = panel.child(browse::attribution(s));
-    }
     panel.child(
         el().w_full()
             .h(FOOTER)

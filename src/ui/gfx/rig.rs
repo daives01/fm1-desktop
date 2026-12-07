@@ -3,10 +3,9 @@ use super::{
         State,
         controls::{BLOCK, Button},
         finish::{FINISHES, c, shade},
-        parts::lamp_color,
         scene::{self, mm},
     },
-    mesh::{BEZEL, BODY, BUTTON, CART, DESK, KNOB, LAMP, NATURAL, OCT, SHARP, TRAY},
+    mesh::{BEZEL, BODY, BUTTON, CART, DESK, KNOB, NATURAL, OCT, SHARP, TRAY},
 };
 use std::collections::HashMap;
 
@@ -167,17 +166,6 @@ impl Rig {
             0.,
         ];
         parts.push(bezel);
-        let mut lamp = Part::new(
-            LAMP,
-            [mm(scene::LAMP[0]), mm(scene::LAMP[1]), 0.],
-            0.,
-            c("#1a1b1a"),
-            0.3,
-        );
-        if let Some(color) = lamp_color(s) {
-            lamp.p1 = [color.r, color.g, color.b, 2.2];
-        }
-        parts.push(lamp);
         for (k, &(x, y, _, _, id)) in scene::KNOBS.iter().enumerate() {
             let angle = match id {
                 Some(id) => s.panel.angles[id],

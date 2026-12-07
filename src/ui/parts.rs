@@ -223,12 +223,3 @@ pub fn screen_message(s: &State) -> (String, Color) {
 pub fn in_trouble(s: &State) -> bool {
     s.player.status.tone == Tone::Fault
 }
-
-pub fn lamp_color(s: &State) -> Option<Color> {
-    match s.player.status.tone {
-        Tone::Idle => None,
-        Tone::Busy => Some(c(BUSY)),
-        Tone::Running => Some(c(RUNNING)),
-        Tone::Fault => Some(c(FAULT)),
-    }
-}

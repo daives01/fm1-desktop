@@ -52,7 +52,7 @@ scripts/release.sh 0.1.0
 
 # a draft GitHub release with SLOOP Desktop attached (add SIGN_ID and NOTARY_PROFILE to sign and notarize)
 scripts/build-sloop-desktop.sh "$(mktemp -d)/sloop"
-scripts/release.sh 0.1.0 --publish --asset dist/connector/sloop-desktop-2.8.5-d1.fwsc
+scripts/release.sh 0.1.0 --publish --asset dist/connector/sloop-desktop-2.8.5-d2.fwsc
 ```
 
 1. Bump `version` in `Cargo.toml` (and the workspace crates) and add a `## vX.Y.Z - DATE` section to `CHANGELOG.md`. The script refuses a version that does not match.

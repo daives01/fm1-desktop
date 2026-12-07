@@ -4,13 +4,12 @@ pub const DESK: usize = 0;
 pub const BODY: usize = 1;
 pub const TRAY: usize = 2;
 pub const BEZEL: usize = 5;
-pub const LAMP: usize = 6;
-pub const KNOB: usize = 7;
-pub const BUTTON: usize = 8;
-pub const OCT: usize = 9;
-pub const NATURAL: usize = 10;
-pub const SHARP: usize = 11;
-pub const CART: usize = 12;
+pub const KNOB: usize = 6;
+pub const BUTTON: usize = 7;
+pub const OCT: usize = 8;
+pub const NATURAL: usize = 9;
+pub const SHARP: usize = 10;
+pub const CART: usize = 11;
 
 #[derive(Clone, Copy)]
 pub struct Mesh {
@@ -132,7 +131,6 @@ pub fn build() -> (Geo, Vec<Mesh>) {
         tray(&mut g, scene::TRAYS[1]),
         tray(&mut g, scene::TRAYS[2]),
         g.rounded(mm(bw), mm(bh), mm(br), -0.5, scene::BEZEL_TOP, 0.5),
-        g.rounded(1.5, 1.5, 0.75, -0.2, 0.35, 0.3),
         g.rounded(
             scene::knob_d(),
             scene::knob_d(),

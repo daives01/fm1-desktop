@@ -74,11 +74,13 @@ pub struct Item {
     pub wasm: Option<Wasm>,
     pub installs: u64,
     pub beta: bool,
+    pub what: String,
+    pub link: String,
+    pub added: String,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
-    pub attribution: String,
     pub items: Vec<Item>,
 }
 
@@ -158,6 +160,14 @@ impl Listed {
             version: text(entry, "version")?,
             installs: entry["installs"].as_u64().unwrap_or(0),
             beta: entry["beta"].as_bool().unwrap_or(false),
+            what: text(entry, "what").unwrap_or_default(),
+            link: ["source", "site"]
+                .into_iter()
+                .filter_map(|key| text(entry, key))
+                .chain(text(entry, "repo").map(|repo| format!("https://github.com/{repo}")))
+                .find(|url| url.starts_with("https://"))
+                .unwrap_or_default(),
+            added: text(entry, "added").unwrap_or_default(),
             wasm: None,
             native: Some(native.clone()),
         };
@@ -183,6 +193,9 @@ fn read_web(entry: &Value) -> Option<Item> {
         version: text(entry, "version").unwrap_or_default(),
         installs: entry["installs"].as_u64().unwrap_or(0),
         beta: false,
+        what: text(entry, "description").unwrap_or_default(),
+        link: String::new(),
+        added: String::new(),
         native: None,
         wasm: Some(Wasm {
             path: path.to_owned(),
@@ -215,6 +228,9 @@ fn merge(mut listed: Vec<Listed>, web: &[u8]) -> Vec<Item> {
             Some(i) => {
                 let item = &mut listed[i].item;
                 item.wasm = web.wasm;
+                if item.what.is_empty() {
+                    item.what = web.what;
+                }
                 if !web.version.is_empty() {
                     item.version = web.version;
                 }
@@ -245,7 +261,11 @@ impl Item {
     }
 
     pub fn search(&self) -> String {
-        format!("{} {} {} {}", self.name, self.author, self.kind, self.id).to_lowercase()
+        format!(
+            "{} {} {} {} {}",
+            self.name, self.author, self.kind, self.id, self.what
+        )
+        .to_lowercase()
     }
 
     pub fn is_update(&self, installed: &Installed) -> bool {
@@ -274,13 +294,7 @@ impl Catalog {
                 .then_with(|| a.id.cmp(&b.id))
         });
         items.dedup_by(|b, a| a.id.eq_ignore_ascii_case(&b.id));
-        Ok(Self {
-            attribution: value["license"]["attribution"]
-                .as_str()
-                .unwrap_or("Firmware list: The Firmware Hub")
-                .to_owned(),
-            items,
-        })
+        Ok(Self { items })
     }
 
     pub fn find(&self, id: &str) -> Option<&Item> {

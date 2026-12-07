@@ -32,10 +32,10 @@ index d0c3286..0c6e2dd 100644
              shed_voice();
 diff --git a/firmware/src/desktop.c b/firmware/src/desktop.c
 new file mode 100644
-index 0000000..7a5d468
+index 0000000..8d658ca
 --- /dev/null
 +++ b/firmware/src/desktop.c
-@@ -0,0 +1,532 @@
+@@ -0,0 +1,541 @@
 +/* SPDX-License-Identifier: GPL-3.0-only */
 +/* Desktop mode: SLOOP as the FM-1 Desktop Connector, without flashing another firmware.
 + * FM-1 Desktop (the Mac app) says hello over USB-MIDI (F0 7D 56 4C 08 F7, the Link frames protocol); SLOOP then
@@ -49,8 +49,9 @@ index 0000000..7a5d468
 + * in connector 0.10; the legacy 02 pictures and the 01 page are left out). The controller profile is VIBE FM
 + * Link's (github.com/zvenson/vibe-link, Sven Trogus), written again for SLOOP's panel table:
 + *   keys       notes, channel 1, velocity 100, F3 + 12 x octave (OCT- / OCT+, -2..+2; CC 58 = 64 + octave)
-+ *   knobs      CC 20-23 (KNOB 1-4), 24 SELECT, 25 ALGORITHM, 26 PRESETS: relative, two's complement, faster
-+ *              turns count 2 / 3 / 6 a detent
++ *   knobs      CC 20-23 (KNOB 1-4), 24 SELECT, 25 ALGORITHM, 26 PRESETS: relative, two's complement; detents
++ *              under 30 ms apart count 2
++ *   octave     the app's OCT clicks arrive as F0 7D 56 4C 0F (64 + octave) F7 and move the keys too
 + *   MASTER     CC 7 (0..127)
 + *   buttons    CC 40 + Link id, 127 / 0: FX 42 SEL 43 ENV 44 LFO 45 EDIT 46 GLO 47 (tapped alone) HOME 48
 + *              SAVE 49 ARP 50 SEQ 51 PLAY 52 REC 53; SAVE + PLAY = 54, SAVE + OCT- / OCT+ = 56 / 57,
@@ -270,6 +271,8 @@ index 0000000..7a5d468
 +    lf_answer(seq, 0);
 +}
 +
++static uint32_t lf_octave;                              /* 64 + octave the app asked for, 0 when none */
++
 +static void lf_take(const uint8_t *b, uint32_t n)
 +{
 +    if (b[0] == 0x08u)
@@ -281,6 +284,8 @@ index 0000000..7a5d468
 +        fm1_lcd_baud(b[1]);
 +    } else if (b[0] == 0x0Eu)
 +        lf_stats();
++    else if (b[0] == 0x0Fu && n == 2u && b[1] >= 62u && b[1] <= 66u)
++        lf_octave = b[1];
 +}
 +
 +/* complete messages from the ring; none between a frame's last update and its present (the next frame waits in
@@ -411,6 +416,10 @@ index 0000000..7a5d468
 +static void desk_buttons(void)
 +{
 +    uint32_t rel, pressed = fm1_input_edges(&rel), l, shift = desk_held(B_SAVE), glo = desk_held(B_GLO);
++    if (lf_octave) {
++        dk.oct = (int32_t)lf_octave - 64;
++        lf_octave = 0;
++    }
 +    for (l = 0; l < NB; l++) {
 +        uint32_t bit = 1u << panel.btn[l], down = (pressed & bit) != 0u, v = down ? 127u : 0u;
 +        if (!down && !(rel & bit))
@@ -450,7 +459,7 @@ index 0000000..7a5d468
 +        if (d) {
 +            uint32_t gap = fm1_ms - dk.enc_last[r];
 +            dk.enc_last[r] = fm1_ms;
-+            dk.enc_acc[r] += d * (gap < 25u ? 6 : gap < 45u ? 3 : gap < 90u ? 2 : 1);
++            dk.enc_acc[r] += d * (gap < 30u ? 2 : 1);
 +        }
 +        if (!dk.enc_acc[r] || fm1_ms - dk.enc_t[r] < 20u)
 +            continue;

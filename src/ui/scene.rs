@@ -124,7 +124,6 @@ pub fn key_centre(k: i32) -> [f32; 2] {
     }
 }
 pub const SEAMS: [[f32; 2]; 4] = [[252., 415.], [406., 415.], [612., 415.], [766., 415.]];
-pub const LAMP: [f32; 2] = [30., 30.];
 pub const WORDMARK: [f32; 2] = [345., 288.];
 
 pub fn sharp_name(k: i32) -> Option<&'static str> {

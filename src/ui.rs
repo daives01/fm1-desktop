@@ -22,6 +22,7 @@ mod dev;
 mod device;
 mod finish;
 mod gfx;
+mod icons;
 mod library;
 mod parts;
 mod record;
@@ -221,6 +222,7 @@ const PREF_FINISH: &str = "finish";
 const PREF_CALM: &str = "reduceMotion";
 const PREF_LIBRARY: &str = "library";
 const PREF_MIRROR: &str = "mirror";
+const PREF_LAST: &str = "lastFirmware";
 
 impl State {
     fn new() -> Self {
@@ -288,6 +290,11 @@ impl State {
         let calm = self.look.calm;
         let library = self.look.sidebar;
         let mirror = self.link.mirror;
+        let last = self
+            .library
+            .selected
+            .and_then(|i| self.library.entries.get(i))
+            .map(|entry| entry.key.clone());
         let record = self.record.clone();
         std::thread::spawn(move || {
             let mut prefs = Prefs::at(paths::interface());
@@ -295,6 +302,9 @@ impl State {
             let _ = prefs.set(PREF_CALM, &calm);
             let _ = prefs.set(PREF_LIBRARY, &library);
             let _ = prefs.set(PREF_MIRROR, &mirror);
+            if let Some(last) = last {
+                let _ = prefs.set(PREF_LAST, &last);
+            }
             record.save(&mut prefs);
         });
     }
@@ -328,6 +338,13 @@ impl State {
         }
         self.overlay.screen = false;
     }
+    fn resume(&mut self) {
+        let last = Prefs::at(paths::interface()).get::<String>(PREF_LAST);
+        if let Some(i) = last.and_then(|key| self.library.entries.iter().position(|e| e.key == key))
+        {
+            self.start(i);
+        }
+    }
     fn start(&mut self, i: usize) {
         let keep_display = !self.player.headless && self.player.has_frame;
         if self.library.selected.is_some_and(|j| j != i) {
@@ -340,6 +357,7 @@ impl State {
             return;
         };
         let path = entry.path.clone();
+        self.save_prefs();
         self.panel.profile = if entry.native() {
             controls::Profile::Native
         } else {
@@ -796,6 +814,9 @@ pub fn run() {
             }
             s.player.wake = Some(w);
             s.link.midi = Some(midi);
+            if !scene_run() {
+                s.resume();
+            }
             if !scene_run() && hub::stale(paths::home()) {
                 s.refresh_hub();
             }

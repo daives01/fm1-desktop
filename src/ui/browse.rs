@@ -1,7 +1,8 @@
 use super::{
     State,
     finish::c,
-    library::{self, CONTROL_H, GUTTER, outline_button},
+    icons,
+    library::{self, CONTROL_H, GUTTER},
     parts::{BUSY, FAULT, LOUD, QUIET, RADIUS, body, caption, strong, white},
 };
 use crate::{catalog, hub, paths};
@@ -12,9 +13,42 @@ use std::{
     thread,
 };
 
-pub const ATTRIBUTION_H: f32 = 44.;
+pub const TOOLS_H: f32 = 30.;
 const ROW_H: f32 = 44.;
-const ACTION_W: f32 = 62.;
+const ACTION: f32 = 28.;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Sort {
+    #[default]
+    Popular,
+    Newest,
+    Name,
+}
+
+impl Sort {
+    const ALL: [Sort; 3] = [Sort::Popular, Sort::Newest, Sort::Name];
+    fn id(self) -> &'static str {
+        match self {
+            Sort::Popular => "popular",
+            Sort::Newest => "newest",
+            Sort::Name => "name",
+        }
+    }
+    fn title(self) -> &'static str {
+        match self {
+            Sort::Popular => "Most popular",
+            Sort::Newest => "Newest",
+            Sort::Name => "Name",
+        }
+    }
+    fn short(self) -> &'static str {
+        match self {
+            Sort::Popular => "Popular",
+            Sort::Newest => "Newest",
+            Sort::Name => "Name",
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Browse {
@@ -23,6 +57,9 @@ pub struct Browse {
     catalog: hub::Catalog,
     installed: BTreeMap<String, hub::Installed>,
     queued: Vec<String>,
+    kind: Option<String>,
+    sort: Sort,
+    expanded: Option<String>,
     working: bool,
     note: Option<String>,
     done: Arc<Mutex<Option<Result<(), String>>>>,
@@ -43,10 +80,11 @@ impl Browse {
                 "id": id, "name": name, "author": author, "kind": kind, "version": version,
                 "pkg": format!("fw/{id}.fwsc"), "devices": ["m-vave-fm-1"], "size": 1,
                 "sha256": "0".repeat(64), "installs": installs,
+                "what": format!("{name} is a {kind} for the FM-1, with its own sounds, patterns and a page for each part."),
+                "source": format!("https://github.com/{author}/{id}"),
             })
         };
         let value = serde_json::json!({
-            "license": {"attribution": "Firmware list: The Firmware Hub – https://thefirmwarehub.com"},
             "firmwares": [
                 entry("felucca", "Felucca", "Jonas Karlsson", "synth", "1.8.4", 4210),
                 entry("zp12", "zp12", "zvenson", "drums", "3.0", 550),
@@ -89,6 +127,7 @@ impl Browse {
                 ),
             ]),
             queued: vec!["jiant".into()],
+            expanded: Some("atek303".into()),
             working: true,
             ..Self::default()
         }
@@ -204,83 +243,140 @@ fn count(n: u64) -> String {
     }
 }
 
+fn title_case(kind: &str) -> String {
+    let mut chars = kind.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_else(|| "Other".into())
+}
+
+fn glyph(icon: &'static rune::Icon, size: f32, tone: rune::Color) -> El {
+    rune::icon(icon, size).color(tone)
+}
+
 fn action(s: &State, item: &hub::Item) -> El {
     let installed = s.browse.installed.get(&item.id);
     let update = installed.is_some_and(|i| item.is_update(i));
-    let button = |label: &'static str, tone: &str| {
-        let item = item.clone();
-        el().key(format!("hub-get-{}", item.id))
-            .role("button")
-            .label(format!("{label} {}", item.name))
-            .focusable(true)
-            .size(ACTION_W, 24.)
-            .radius(RADIUS)
-            .center()
-            .border(1., white(0.14))
-            .hover_fill(white(0.06))
-            .press_fill(white(0.1))
-            .focus_ring(2., 2., c(LOUD))
-            .on_press(move |s: &mut State| s.get_hub(vec![item.clone()]))
-            .child(text(label).font(strong()).color(c(tone)))
-    };
-    let note = |label: &'static str| {
-        el().size(ACTION_W, 24.)
-            .center()
-            .child(text(label).font(caption()).color(c(QUIET)))
-    };
+    let slot = || el().size(ACTION, ACTION).radius(RADIUS).center();
     if s.browse.queued.contains(&item.id) {
-        note("Getting…")
-    } else if update {
-        button("Update", BUSY)
-    } else if installed.is_some() {
-        note("Installed")
-    } else {
-        button("Get", LOUD)
+        return slot()
+            .help("Getting…")
+            .child(glyph(&icons::WAIT, 16., c(QUIET)));
     }
+    if installed.is_some() && !update {
+        return slot()
+            .help("In your library")
+            .child(glyph(&icons::CHECK, 14., c(QUIET)));
+    }
+    let (label, icon, tone) = if update {
+        ("Update", &icons::UPDATE, BUSY)
+    } else {
+        ("Get", &icons::DOWNLOAD, LOUD)
+    };
+    let target = item.clone();
+    slot()
+        .key(format!("hub-get-{}", item.id))
+        .role("button")
+        .label(format!("{label} {}", item.name))
+        .help(label)
+        .focusable(true)
+        .fill(white(0.06))
+        .hover_fill(white(0.12))
+        .press_fill(white(0.16))
+        .focus_ring(2., 2., c(LOUD))
+        .on_press(move |s: &mut State| s.get_hub(vec![target.clone()]))
+        .child(glyph(icon, 15., c(tone)))
+}
+
+fn details(item: &hub::Item) -> El {
+    let mut facts = vec![format!("v{}", item.version)];
+    if item.beta {
+        facts.push("beta".into());
+    }
+    facts.push(format!("{} installs", count(item.installs)));
+    let mut card = col().w_full().gap(6.).pl(10.).pr(10.).pb(10.);
+    if !item.what.is_empty() {
+        card = card.child(
+            text(&item.what)
+                .font(caption())
+                .color(c("#b5afaa"))
+                .wrap()
+                .w_full(),
+        );
+    }
+    let mut line = row().w_full().gap(6.).items_center().child(
+        text(facts.join(" · "))
+            .font(caption())
+            .color(c(QUIET))
+            .grow(1.)
+            .shrink()
+            .truncate(),
+    );
+    if !item.link.is_empty() {
+        line = line.child(
+            row()
+                .key(format!("hub-source-{}", item.id))
+                .href(&item.link)
+                .label(format!("{} source", item.name))
+                .help(item.link.clone())
+                .gap(3.)
+                .items_center()
+                .child(text("Source").font(caption()).color(c(LOUD)))
+                .child(glyph(&icons::LINK, 11., c(LOUD))),
+        );
+    }
+    card.child(line)
 }
 
 fn item_row(s: &State, item: &hub::Item) -> El {
-    let mut meta = vec![
-        item.author.clone(),
-        item.kind.clone(),
-        format!("v{}", item.version),
-    ];
-    if item.beta {
-        meta.push("beta".into());
-    }
-    if item.source() == hub::Source::Wasm {
-        meta.push("wasm".into());
-    }
-    meta.push(format!("{} installs", count(item.installs)));
-    meta.retain(|part| !part.is_empty());
     let favorite = s.library.favorites.contains(&item.id);
     let hovered = s.library.hover.as_deref() == Some(item.id.as_str());
+    let open = s.browse.expanded.as_deref() == Some(item.id.as_str());
+    let id = item.id.clone();
+    let meta = row()
+        .w_full()
+        .gap(5.)
+        .items_center()
+        .child(
+            text(title_case(&item.kind))
+                .font(caption())
+                .color(c(library::stripe(&item.kind))),
+        )
+        .child(
+            text(format!("{} · {}", item.author, count(item.installs)))
+                .font(caption())
+                .color(c(QUIET))
+                .truncate()
+                .shrink(),
+        );
     let line = row()
-        .key(format!("hub-{}", item.id))
         .w_full()
         .h(ROW_H)
-        .px(10.)
-        .gap(8.)
+        .pl(10.)
+        .pr(8.)
+        .gap(6.)
         .items_center()
-        .radius(RADIUS)
-        .hover_fill(white(0.04))
         .child(
             col()
+                .key(format!("hub-open-{}", item.id))
+                .role("button")
+                .label(format!("{}, details", item.name))
+                .focusable(true)
                 .grow(1.)
                 .shrink()
                 .gap(2.)
+                .on_press(move |s: &mut State| {
+                    s.browse.expanded =
+                        (s.browse.expanded.as_deref() != Some(id.as_str())).then(|| id.clone());
+                })
                 .child(
                     text(&item.name)
                         .font(strong())
                         .color(c("#cfc9c4"))
                         .truncate(),
                 )
-                .child(
-                    text(meta.join(" · "))
-                        .font(caption())
-                        .color(c(QUIET))
-                        .truncate(),
-                ),
+                .child(meta),
         )
         .children((favorite || hovered).then(|| {
             let id = item.id.clone();
@@ -289,7 +385,94 @@ fn item_row(s: &State, item: &hub::Item) -> El {
             })
         }))
         .child(action(s, item));
-    library::hover_row(line, item.id.clone())
+    let card = col()
+        .key(format!("hub-{}", item.id))
+        .w_full()
+        .radius(RADIUS)
+        .fill(if open { white(0.04) } else { white(0.) })
+        .hover_fill(white(if open { 0.05 } else { 0.03 }))
+        .child(line)
+        .children(open.then(|| details(item)));
+    library::hover_row(card, item.id.clone())
+}
+
+fn kinds(catalog: &hub::Catalog) -> Vec<(String, usize)> {
+    let mut counts = BTreeMap::<String, usize>::new();
+    for item in &catalog.items {
+        *counts.entry(item.kind.clone()).or_default() += 1;
+    }
+    let mut kinds: Vec<_> = counts.into_iter().collect();
+    kinds.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    kinds
+}
+
+fn menu_button(key: &'static str, label: String, help: &'static str) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(format!("{help}: {label}"))
+        .help(help)
+        .focusable(true)
+        .h(24.)
+        .px(8.)
+        .gap(3.)
+        .radius(6.)
+        .items_center()
+        .hover_fill(white(0.06))
+        .press_fill(white(0.1))
+        .focus_ring(2., 1., c(LOUD))
+        .child(text(label).font(caption()).color(c(LOUD)))
+        .child(glyph(&icons::DOWN, 11., c(QUIET)))
+}
+
+pub fn tools(s: &State) -> El {
+    let kind = s
+        .browse
+        .kind
+        .as_deref()
+        .map_or_else(|| "All types".to_string(), title_case);
+    let kind_menu = menu_button("hub-kind", kind, "Type").on_press_tx(|s: &mut State, tx| {
+        let current = s.browse.kind.clone().unwrap_or_default();
+        let total = s.browse.catalog.items.len();
+        let options = std::iter::once((String::new(), format!("All types  {total}"))).chain(
+            kinds(&s.browse.catalog)
+                .into_iter()
+                .map(|(kind, n)| (kind.clone(), format!("{}  {n}", title_case(&kind)))),
+        );
+        tx.popup_menu(
+            rune::PopupMenu::picker(options, &current),
+            "hub-kind",
+            |s: &mut State, picked, _| {
+                if let Some(kind) = picked {
+                    s.browse.kind = (!kind.is_empty()).then(|| kind.to_owned());
+                }
+            },
+        );
+    });
+    let sort_menu = menu_button("hub-sort", s.browse.sort.short().into(), "Sort").on_press_tx(
+        |s: &mut State, tx| {
+            let options = Sort::ALL.map(|sort| (sort.id(), sort.title()));
+            tx.popup_menu(
+                rune::PopupMenu::picker(options, s.browse.sort.id()),
+                "hub-sort",
+                |s: &mut State, picked, _| {
+                    if let Some(sort) = Sort::ALL.into_iter().find(|sort| Some(sort.id()) == picked)
+                    {
+                        s.browse.sort = sort;
+                    }
+                },
+            );
+        },
+    );
+    row()
+        .w_full()
+        .h(TOOLS_H)
+        .px(GUTTER - 6.)
+        .pb(6.)
+        .items_center()
+        .justify_between()
+        .child(kind_menu)
+        .child(sort_menu)
 }
 
 pub fn list(s: &State) -> El {
@@ -298,20 +481,23 @@ pub fn list(s: &State) -> El {
     let updates = s.browse.updates();
     if updates > 0 {
         list = list.child(
-            el().key("hub-update-all")
+            row()
+                .key("hub-update-all")
                 .role("button")
                 .label("Update all")
                 .focusable(true)
                 .w_full()
                 .h(CONTROL_H)
                 .radius(RADIUS)
+                .gap(6.)
                 .center()
                 .mb(4.)
-                .border(1., white(0.14))
-                .hover_fill(white(0.06))
-                .press_fill(white(0.1))
+                .fill(white(0.05))
+                .hover_fill(white(0.09))
+                .press_fill(white(0.13))
                 .focus_ring(2., 2., c(LOUD))
                 .on_press(|s: &mut State| s.update_all())
+                .child(glyph(&icons::UPDATE, 14., c(BUSY)))
                 .child(
                     text(format!("Update all ({updates})"))
                         .font(strong())
@@ -329,21 +515,26 @@ pub fn list(s: &State) -> El {
                 .py(6.),
         );
     }
-    let mut matches = 0;
-    let (starred, others): (Vec<_>, Vec<_>) = s
+    let mut shown: Vec<&hub::Item> = s
         .browse
         .catalog
         .items
         .iter()
+        .filter(|item| s.browse.kind.as_ref().is_none_or(|kind| &item.kind == kind))
         .filter(|item| item.search().contains(&query))
-        .partition(|item| s.library.favorites.contains(&item.id));
-    for item in starred.into_iter().chain(others) {
-        matches += 1;
+        .collect();
+    match s.browse.sort {
+        Sort::Popular => (),
+        Sort::Newest => shown.sort_by(|a, b| b.added.cmp(&a.added)),
+        Sort::Name => shown.sort_by_key(|item| item.name.to_lowercase()),
+    }
+    shown.sort_by_key(|item| !s.library.favorites.contains(&item.id));
+    for item in &shown {
         list = list.child(item_row(s, item));
     }
-    if matches == 0 {
+    if shown.is_empty() {
         let hint = if !s.browse.catalog.items.is_empty() {
-            format!("Nothing matches “{}”.", s.browse.query.text.trim())
+            "Nothing matches.".to_string()
         } else if s.browse.working {
             "Loading the catalog…".to_string()
         } else {
@@ -361,42 +552,46 @@ pub fn list(s: &State) -> El {
     list
 }
 
-pub fn attribution(s: &State) -> El {
-    let line = if s.browse.catalog.attribution.is_empty() {
-        format!("Firmware list: The Firmware Hub – {}", hub::SITE)
-    } else {
-        s.browse.catalog.attribution.clone()
-    };
-    el().key("hub-attribution")
-        .href(hub::SITE)
-        .label(line.clone())
-        .w_full()
-        .h(ATTRIBUTION_H)
-        .px(GUTTER)
-        .py(6.)
-        .border_sides([1., 0., 0., 0.], white(0.05))
-        .child(text(line).font(caption()).color(c(QUIET)).wrap().w_full())
-}
-
 pub fn footer(s: &State) -> El {
+    let refreshing = s.browse.working && s.browse.queued.is_empty();
     row()
         .w_full()
         .gap(8.)
+        .items_center()
         .child(
-            outline_button("hub-back", "Library")
-                .grow(1.)
+            library::footer_button("hub-back", "Library", &icons::BACK)
+                .pr(12.)
                 .on_press(|s: &mut State| s.set_browse(false)),
         )
         .child(
-            outline_button(
+            row()
+                .key("hub-site")
+                .href(hub::SITE)
+                .label("The Firmware Hub website")
+                .help(hub::SITE)
+                .grow(1.)
+                .gap(4.)
+                .justify_center()
+                .items_center()
+                .child(text("The Firmware Hub").font(caption()).color(c(QUIET)))
+                .child(glyph(&icons::LINK, 10., c(QUIET))),
+        )
+        .child(
+            library::icon_button(
                 "hub-refresh",
-                if s.browse.working && s.browse.queued.is_empty() {
+                if refreshing {
                     "Refreshing…"
                 } else {
-                    "Refresh"
+                    "Refresh the catalog"
                 },
+                glyph(
+                    &icons::REFRESH,
+                    15.,
+                    c(if refreshing { BUSY } else { LOUD }),
+                ),
             )
-            .grow(1.)
+            .size(CONTROL_H, CONTROL_H)
+            .fill(white(0.06))
             .on_press(|s: &mut State| s.refresh_hub()),
         )
 }
