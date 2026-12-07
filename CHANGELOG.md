@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- FM-1 Desktop runs in the browser (WebGPU, Web Audio, Web MIDI), deployed to GitHub Pages. See "Play in the browser" in the README for what differs from the Mac app.
+
 ## v0.1.0 - 2026-12-07
 
 First public release. Apple Silicon macOS only.

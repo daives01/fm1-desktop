@@ -4,16 +4,39 @@ use crate::{
     link::{Display, Frame, Protocol, Stats, wire},
     session_log,
 };
-use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
+#[cfg(not(target_arch = "wasm32"))]
+use std::thread::JoinHandle;
 use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel},
+        mpsc::{Receiver, Sender, SyncSender, TryRecvError, channel},
     },
-    thread::JoinHandle,
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
+#[cfg(target_arch = "wasm32")]
+mod web;
+
+pub struct Port {
+    pub id: String,
+    pub name: String,
+}
+
+pub type Received = Box<dyn FnMut(&[u8]) + Send>;
+
+pub trait Ports {
+    type Listening;
+    type Sending;
+    fn inputs(&self) -> Vec<Port>;
+    fn outputs(&self) -> Vec<Port>;
+    fn listen(&self, port: &Port, received: Received) -> Option<Self::Listening>;
+    fn open(&self, port: &Port) -> Option<Self::Sending>;
+    fn send(sending: &mut Self::Sending, bytes: &[u8]) -> bool;
+}
+use web_time::Instant;
 
 const SCAN_EVERY: Duration = Duration::from_millis(600);
 const MOST_INPUTS: usize = 32;
@@ -173,6 +196,7 @@ pub struct Midi {
     route: Route,
     echoes: Echoes,
     status: Arc<Mutex<Status>>,
+    #[cfg(not(target_arch = "wasm32"))]
     worker: Option<JoinHandle<()>>,
 }
 
@@ -182,7 +206,7 @@ impl Midi {
         let route = Route::default();
         let status = Arc::new(Mutex::new(Status::default()));
         let echoes = Echoes::default();
-        let mut hub = Hub {
+        let hub = Hub {
             commands: commands.clone(),
             route: route.clone(),
             echoes: echoes.clone(),
@@ -194,16 +218,21 @@ impl Midi {
             reported: None,
             diag,
             traced: None,
+            scan_at: Instant::now(),
         };
+        #[cfg(not(target_arch = "wasm32"))]
         let worker = std::thread::Builder::new()
             .name("midi".into())
-            .spawn(move || hub.run(&received))
+            .spawn(move || native::run(hub, &received))
             .expect("the MIDI thread starts");
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(web::run(hub, received));
         Self {
             commands,
             route,
             echoes,
             status,
+            #[cfg(not(target_arch = "wasm32"))]
             worker: Some(worker),
         }
     }
@@ -243,77 +272,71 @@ impl Midi {
 impl Drop for Midi {
     fn drop(&mut self) {
         let _ = self.commands.send(Command::Stop);
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
     }
 }
 
-struct Input {
+struct Input<P: Ports> {
     id: String,
     name: Arc<str>,
-    _connection: MidiInputConnection<()>,
+    _listening: P::Listening,
 }
 
-struct Output {
+struct Output<P: Ports> {
     id: String,
     name: Arc<str>,
-    connection: MidiOutputConnection,
+    sending: P::Sending,
 }
 
-struct Hub {
+struct Hub<P: Ports> {
     commands: Sender<Command>,
     route: Route,
     echoes: Echoes,
     status: Arc<Mutex<Status>>,
-    inputs: Vec<Input>,
-    output: Option<Output>,
+    inputs: Vec<Input<P>>,
+    output: Option<Output<P>>,
     display: Display,
     mirror: bool,
     reported: Option<Protocol>,
     diag: Diag,
     traced: Option<(Instant, Status)>,
+    scan_at: Instant,
 }
 
-impl Hub {
-    fn run(&mut self, commands: &Receiver<Command>) {
-        let discovery_in = MidiInput::new("FM-1 Desktop discovery").ok();
-        let discovery_out = MidiOutput::new("FM-1 Desktop discovery").ok();
-        let mut scan_at = Instant::now();
+impl<P: Ports> Hub<P> {
+    fn wake_at(&self) -> Instant {
+        self.output
+            .as_ref()
+            .and(self.display.deadline())
+            .map_or(self.scan_at, |deadline| deadline.min(self.scan_at))
+    }
+
+    fn drain(&mut self, commands: &Receiver<Command>) -> bool {
         loop {
-            let now = Instant::now();
-            let wake = self
-                .output
-                .as_ref()
-                .and(self.display.deadline())
-                .map_or(scan_at, |deadline| deadline.min(scan_at));
-            match commands.recv_timeout(wake.saturating_duration_since(now)) {
+            match commands.try_recv() {
                 Ok(command) => {
                     if !self.handle(command) {
-                        return;
+                        return false;
                     }
                 }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(TryRecvError::Disconnected) => return false,
+                Err(TryRecvError::Empty) => return true,
             }
-            while let Ok(command) = commands.try_recv() {
-                if !self.handle(command) {
-                    return;
-                }
-            }
-            let now = Instant::now();
-            if now >= scan_at {
-                scan_at = now + SCAN_EVERY;
-                if let Some(discovery) = &discovery_in {
-                    self.scan_inputs(discovery);
-                }
-                if let Some(discovery) = &discovery_out {
-                    self.scan_output(discovery);
-                }
-            }
-            self.send(now);
-            self.publish();
         }
+    }
+
+    fn turn(&mut self, ports: &P) {
+        let now = Instant::now();
+        if now >= self.scan_at {
+            self.scan_at = now + SCAN_EVERY;
+            self.scan_inputs(ports);
+            self.scan_output(ports);
+        }
+        self.send(now);
+        self.publish();
     }
 
     fn handle(&mut self, command: Command) -> bool {
@@ -330,7 +353,7 @@ impl Hub {
                 if let Some(output) = &mut self.output
                     && self.display.protocol() == Protocol::Frames
                 {
-                    let _ = output.connection.send(&wire::octave(octave));
+                    P::send(&mut output.sending, &wire::octave(octave));
                 }
             }
             Command::Reply(source, reply) => {
@@ -348,7 +371,7 @@ impl Hub {
             return;
         };
         while let Some(message) = self.display.poll(now) {
-            if output.connection.send(&message).is_err() {
+            if !P::send(&mut output.sending, &message) {
                 session_log::write(format_args!("Link output closed: {}", output.name));
                 self.output = None;
                 return;
@@ -392,33 +415,28 @@ impl Hub {
         }
     }
 
-    fn scan_inputs(&mut self, discovery: &MidiInput) {
-        let ports = discovery.ports();
+    fn scan_inputs(&mut self, ports: &P) {
+        let found = ports.inputs();
         let before = self.inputs.len();
         self.inputs
-            .retain(|input| ports.iter().any(|port| port.id() == input.id));
+            .retain(|input| found.iter().any(|port| port.id == input.id));
         if self.inputs.len() != before {
             if let Some(controls) = self.route.lock().unwrap().as_ref() {
                 controls.panic.store(true, Ordering::Relaxed);
             }
             self.echoes.send(Echo::Reset);
         }
-        for port in ports.into_iter().take(MOST_INPUTS) {
-            let id = port.id();
-            if self.inputs.iter().any(|input| input.id == id) {
+        for port in found.into_iter().take(MOST_INPUTS) {
+            if self.inputs.iter().any(|input| input.id == port.id) {
                 continue;
             }
-            let Ok(mut client) = MidiInput::new("FM-1 Desktop") else {
-                continue;
-            };
-            client.ignore(Ignore::None);
-            let name: Arc<str> = discovery.port_name(&port).unwrap_or_default().into();
+            let name: Arc<str> = port.name.as_str().into();
             let link = is_link(&name);
             let source = name.clone();
             let commands = self.commands.clone();
             let route = self.route.clone();
             let echoes = self.echoes.clone();
-            let received = move |_: u64, bytes: &[u8], _: &mut ()| {
+            let received = move |bytes: &[u8]| {
                 if link && let Some(reply) = wire::parse(bytes) {
                     let _ = commands.send(Command::Reply(source.clone(), reply));
                 } else if link && let Some(octave) = link_octave(bytes) {
@@ -432,18 +450,18 @@ impl Hub {
                     }
                 }
             };
-            if let Ok(connection) = client.connect(&port, "Firmware input", received, ()) {
+            if let Some(listening) = ports.listen(&port, Box::new(received)) {
                 self.inputs.push(Input {
-                    id,
+                    id: port.id,
                     name,
-                    _connection: connection,
+                    _listening: listening,
                 });
             }
         }
     }
 
-    fn scan_output(&mut self, discovery: &MidiOutput) {
-        let ports = discovery.ports();
+    fn scan_output(&mut self, ports: &P) {
+        let found = ports.outputs();
         let listened = |name: &str| {
             self.inputs
                 .iter()
@@ -451,30 +469,29 @@ impl Hub {
                 .count()
                 == 1
         };
-        if self.output.as_ref().is_some_and(|out| {
-            !ports.iter().any(|port| port.id() == out.id) || !listened(&out.name)
-        }) {
+        if self
+            .output
+            .as_ref()
+            .is_some_and(|out| !found.iter().any(|port| port.id == out.id) || !listened(&out.name))
+        {
             self.output = None;
         }
         if !self.mirror || self.output.is_some() {
             return;
         }
-        let Some((port, name)) = ports.into_iter().find_map(|port| {
-            let name = discovery.port_name(&port).ok()?;
-            (is_link(&name) && listened(&name)).then_some((port, name))
-        }) else {
+        let Some(port) = found
+            .into_iter()
+            .find(|port| is_link(&port.name) && listened(&port.name))
+        else {
             return;
         };
-        let Ok(client) = MidiOutput::new("FM-1 Desktop") else {
-            return;
-        };
-        if let Ok(connection) = client.connect(&port, "Link display") {
-            session_log::write(format_args!("Link connected: {name}"));
+        if let Some(sending) = ports.open(&port) {
+            session_log::write(format_args!("Link connected: {}", port.name));
             self.display.reconnect();
             self.output = Some(Output {
-                id: port.id(),
-                name: name.into(),
-                connection,
+                id: port.id,
+                name: port.name.into(),
+                sending,
             });
         }
     }

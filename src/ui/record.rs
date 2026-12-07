@@ -8,10 +8,13 @@ use crate::{
     paths,
     session::{Command, Format, Note, Request},
 };
-use rune::{El, FileDialogOptions, TextStyle, Tx, el, prefs::Prefs, row, text};
+#[cfg(not(target_arch = "wasm32"))]
+use rune::FileDialogOptions;
+use rune::{El, TextStyle, Tx, el, prefs::Prefs, row, text};
+#[cfg(not(target_arch = "wasm32"))]
+use std::process;
 use std::{
     path::{Path, PathBuf},
-    process,
     sync::atomic::Ordering::Relaxed,
 };
 
@@ -90,6 +93,12 @@ fn file_stem(name: &str) -> String {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn stamp() -> String {
+    crate::web::stamp()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn stamp() -> String {
     process::Command::new("date")
         .arg("+%Y-%m-%d %H%M%S")
@@ -99,7 +108,7 @@ fn stamp() -> String {
         .map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| {
-            std::time::UNIX_EPOCH
+            web_time::UNIX_EPOCH
                 .elapsed()
                 .map_or(0, |d| d.as_secs())
                 .to_string()
@@ -109,13 +118,14 @@ fn stamp() -> String {
 fn unused(folder: &Path, stem: &str) -> PathBuf {
     let mut path = folder.join(format!("{stem}.wav"));
     let mut n = 1;
-    while path.exists() {
+    while crate::fs::metadata(&path).is_ok() {
         n += 1;
         path = folder.join(format!("{stem} ({n}).wav"));
     }
     path
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn tilde(path: &Path) -> String {
     let text = path.to_string_lossy();
     match std::env::var("HOME") {
@@ -170,6 +180,13 @@ impl State {
         let mut changed = false;
         for note in std::mem::take(&mut self.player.notes) {
             changed = true;
+            #[cfg(target_arch = "wasm32")]
+            if let Note::Saved { path, .. } = &note
+                && let Err(e) = download(path)
+            {
+                self.record.take = Take::Failed(format!("{e:#}"));
+                continue;
+            }
             match (note, &self.record.take) {
                 (Note::Started { path }, Take::Armed) => self.record.take = Take::On(path),
                 (Note::Saved { path, .. }, Take::On(open)) if *open == path => {
@@ -288,9 +305,10 @@ pub fn cluster(s: &State, right: f32) -> El {
     match &s.record.take {
         Take::Saved(path) => {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            line = line
-                .child(note(format!("Saved {name}"), false))
-                .child(reveal(path.clone()));
+            line = line.child(note(format!("Saved {name}"), false));
+            if cfg!(not(target_arch = "wasm32")) {
+                line = line.child(reveal(path.clone()));
+            }
         }
         Take::Failed(message) => {
             line = line.child(note(format!("Recording failed: {message}"), true));
@@ -300,6 +318,15 @@ pub fn cluster(s: &State, right: f32) -> El {
     line.child(button(s))
 }
 
+#[cfg(target_arch = "wasm32")]
+fn download(path: &Path) -> anyhow::Result<()> {
+    let bytes = crate::fs::read(path)?;
+    let _ = crate::fs::remove_file(path);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    crate::web::download(&name, &bytes, "audio/wav")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn pick_folder(tx: &mut Tx, current: &Path) {
     tx.open_folder(
         FileDialogOptions {

@@ -1,9 +1,6 @@
-use std::{
-    fmt, fs,
-    io::Write,
-    sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use crate::fs;
+use std::{fmt, io::Write, sync::Mutex};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 static LOCK: Mutex<()> = Mutex::new(());
 

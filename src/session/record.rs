@@ -1,6 +1,6 @@
+use crate::fs;
 use anyhow::{Context, Result};
 use std::{
-    fs,
     io::{BufWriter, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };

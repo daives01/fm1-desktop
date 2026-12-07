@@ -198,6 +198,8 @@ fn fs_main(in: Vout) -> @location(0) vec4f {
     let ln = normalize(in.local_normal);
     let top = smoothstep(0.85, 0.97, ln.z);
     let mm = in.local.xy + in.p0.xy;
+    let screen_q = (in.local.xy - in.p2.xy) / (in.p2.z * 2.0) + 0.5;
+    let cell_width = fwidth(screen_q.x * 240.0);
 
     if id == 1 {
         let grain = noise(in.world.xy * 9.0) * 0.6 + noise(in.world.xy * 31.0) * 0.4;
@@ -247,13 +249,11 @@ fn fs_main(in: Vout) -> @location(0) vec4f {
         s.albedo = mix(s.albedo, vec3f(0.86, 0.85, 0.82), pointer);
         s.rough = mix(s.rough, 0.5, pointer);
     } else if id == 4 {
-        let c = in.p2.xy;
-        let half = in.p2.z;
-        let q = (in.local.xy - c) / (half * 2.0) + 0.5;
+        let q = screen_q;
         if all(q > vec2f(0.0)) && all(q < vec2f(1.0)) && top > 0.5 {
             let d = device_decal_at(mm);
             let cells = q * 240.0;
-            let px_per_cell = 1.0 / max(fwidth(cells.x), 1e-4);
+            let px_per_cell = 1.0 / max(cell_width, 1e-4);
             let lattice = clamp(px_per_cell - 1.5, 0.0, 1.0);
             let f = abs(fract(cells) - 0.5);
             let gap = smoothstep(0.36, 0.5, max(f.x, f.y)) * lattice;

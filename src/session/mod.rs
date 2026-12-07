@@ -1,11 +1,21 @@
+#[cfg(not(target_arch = "wasm32"))]
 mod audio;
 mod engine;
 mod record;
+#[cfg(target_arch = "wasm32")]
+mod web;
+#[cfg(target_arch = "wasm32")]
+mod web_audio;
 
-pub use engine::{Display, Silent, Sink, letterbox};
-pub use record::{Command, Format, Note, Request, Wav};
+#[cfg(not(target_arch = "wasm32"))]
+pub use engine::letterbox;
+pub use engine::{Display, Silent, Sink};
+#[cfg(not(target_arch = "wasm32"))]
+pub use record::Wav;
+pub use record::{Command, Format, Note, Request};
 
 use crate::bridge::BridgeSink;
+use web_time::Instant;
 
 use crate::{
     catalog,
@@ -22,10 +32,14 @@ use std::{
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
-        mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
+        mpsc::SyncSender,
     },
+    time::Duration,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{
+    sync::mpsc::{Receiver, RecvTimeoutError, sync_channel},
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
 };
 
 const SILENT_RATE: u32 = 48000;
@@ -158,9 +172,15 @@ impl Shared {
 }
 
 enum Run {
+    #[cfg(not(target_arch = "wasm32"))]
     Worker {
         tx: SyncSender<Input>,
         thread: Option<JoinHandle<()>>,
+    },
+    #[cfg(target_arch = "wasm32")]
+    Worker {
+        tx: SyncSender<Input>,
+        ended: web::Ended,
     },
     Inline(Box<Engine>),
 }
@@ -171,6 +191,19 @@ pub struct Session {
 }
 
 impl Session {
+    #[cfg(target_arch = "wasm32")]
+    pub fn start(
+        path: PathBuf,
+        previous: Option<Self>,
+        output: Output,
+        display: Display,
+        wake: Wake,
+        diag: Diag,
+    ) -> Self {
+        web::start(path, previous, output, display, wake, diag)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn start(
         path: PathBuf,
         previous: Option<Self>,
@@ -207,6 +240,7 @@ impl Session {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn detach(mut self) -> Option<JoinHandle<()>> {
         self.cancel();
         match &mut self.run {
@@ -286,6 +320,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.shared.stop.store(true, Relaxed);
+        #[cfg(not(target_arch = "wasm32"))]
         if let Run::Worker { thread, .. } = &mut self.run
             && let Some(thread) = thread.take()
         {
@@ -298,6 +333,7 @@ fn ms(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1000.
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn work(
     path: &Path,
     previous: Option<JoinHandle<()>>,
@@ -381,6 +417,7 @@ struct Opened {
     kind: Kind,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn open(output: Output, shared: &Arc<Shared>) -> Opened {
     let (sink, status, kind): (Box<dyn Sink>, _, _) = match output {
         Output::Bridge(sink) => (
@@ -476,6 +513,7 @@ impl Offline {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run(mut engine: Engine, shared: &Arc<Shared>, rx: &Receiver<Input>) -> Result<()> {
     while !shared.stopped() {
         if shared.panic.swap(false, Relaxed) {

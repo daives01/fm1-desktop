@@ -1,18 +1,18 @@
+use crate::fs;
 use crate::{
     catalog,
     diag::{Diag, Event},
     paths,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf},
-    process::Command,
-    time::{Duration, Instant, SystemTime},
+    time::Duration,
 };
+use web_time::{Instant, SystemTime};
 
 pub const SITE: &str = "https://thefirmwarehub.com";
 const PLAYER: &str = "https://play.thefirmwarehub.com";
@@ -368,12 +368,14 @@ fn save_installed(home: &Path, all: BTreeMap<String, Installed>) -> Result<()> {
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
     fetch_with(url, limit, &[])
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_with(url: &str, limit: u64, extra: &[&str]) -> Result<Vec<u8>> {
-    let output = Command::new("/usr/bin/curl")
+    let output = std::process::Command::new("/usr/bin/curl")
         .args(["-q", "--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https", "--proto-redir", "=https"])
         .args([
@@ -390,7 +392,7 @@ pub fn fetch_with(url: &str, limit: u64, extra: &[&str]) -> Result<Vec<u8>> {
         .output()
         .context("Run curl")?;
     if !output.status.success() {
-        bail!(
+        anyhow::bail!(
             "Download failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
@@ -402,15 +404,38 @@ pub fn fetch_with(url: &str, limit: u64, extra: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn refresh(home: &Path) -> Result<()> {
-    let bytes = fetch(&format!("{SITE}/catalog.json"), CATALOG_LIMIT)?;
-    Catalog::parse(&bytes, b"")?;
-    if let Ok(web) = fetch(&format!("{PLAYER}/firmware/index.json"), CATALOG_LIMIT)
+    let [catalog, web] = catalog_urls();
+    save_catalog(
+        home,
+        &fetch(&catalog, CATALOG_LIMIT)?,
+        fetch(&web, CATALOG_LIMIT).ok(),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+pub async fn refresh(home: &Path) -> Result<()> {
+    let [catalog, _] = catalog_urls();
+    let bytes = crate::web::fetch(&catalog, CATALOG_LIMIT).await?;
+    save_catalog(home, &bytes, None)
+}
+
+fn catalog_urls() -> [String; 2] {
+    [
+        format!("{SITE}/catalog.json"),
+        format!("{PLAYER}/firmware/index.json"),
+    ]
+}
+
+fn save_catalog(home: &Path, bytes: &[u8], web: Option<Vec<u8>>) -> Result<()> {
+    Catalog::parse(bytes, b"")?;
+    if let Some(web) = web
         && serde_json::from_slice::<Vec<Value>>(&web).is_ok()
     {
         paths::replace(&dir(home).join("web.json"), &web)?;
     }
-    paths::replace(&dir(home).join("catalog.json"), &bytes)
+    paths::replace(&dir(home).join("catalog.json"), bytes)
 }
 
 fn verify(item: &Item, bytes: &[u8]) -> Result<()> {
@@ -470,7 +495,7 @@ pub fn remove(home: &Path, id: &str) -> Result<()> {
     ensure!(safe_id(id), "{id} is not a firmware ID");
     for source in [Source::Wasm, Source::Native] {
         let path = file(home, id, source);
-        if path.exists() {
+        if fs::metadata(&path).is_ok() {
             fs::remove_file(&path).with_context(|| format!("Remove {}", path.display()))?;
         }
     }
@@ -481,10 +506,28 @@ pub fn remove(home: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn get(home: &Path, item: &Item, diag: &Diag) -> Result<PathBuf> {
     let began = Instant::now();
+    finish(home, item, diag, began, fetch(&item.url(), PACKAGE_LIMIT))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub async fn get(home: &Path, item: &Item, diag: &Diag) -> Result<PathBuf> {
+    let began = Instant::now();
+    let fetched = crate::web::fetch(&item.url(), PACKAGE_LIMIT).await;
+    finish(home, item, diag, began, fetched)
+}
+
+fn finish(
+    home: &Path,
+    item: &Item,
+    diag: &Diag,
+    began: Instant,
+    fetched: Result<Vec<u8>>,
+) -> Result<PathBuf> {
     let mut bytes = 0;
-    let result = fetch(&item.url(), PACKAGE_LIMIT).and_then(|data| {
+    let result = fetched.and_then(|data| {
         bytes = data.len() as u64;
         install(home, item, &data)
     });

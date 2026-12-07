@@ -1,9 +1,7 @@
+use crate::fs;
 use anyhow::{Context, Result, anyhow};
 use fm1_soc::machine::Machine;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 const FILE: &str = "flash.sectors";
 const SECTOR: usize = 4096;

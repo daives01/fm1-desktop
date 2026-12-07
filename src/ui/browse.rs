@@ -7,10 +7,11 @@ use super::{
 };
 use crate::{catalog, hub, paths};
 use rune::{El, TextEdit, col, el, row, text};
+#[cfg(not(target_arch = "wasm32"))]
+use std::thread;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
-    thread,
 };
 
 pub const TOOLS_H: f32 = 30.;
@@ -148,32 +149,62 @@ impl Browse {
 }
 
 impl State {
+    fn begin(&mut self, queue: Vec<String>) -> bool {
+        if self.browse.working {
+            return false;
+        }
+        self.browse.working = true;
+        self.browse.queued = queue;
+        self.browse.note = None;
+        true
+    }
+
+    fn finisher(&self) -> impl FnOnce(anyhow::Result<()>) + Send + 'static {
+        let done = self.browse.done.clone();
+        let wake = self.player.wake.clone();
+        move |result| {
+            *done.lock().unwrap() = Some(result.map_err(|e| format!("{e:#}")));
+            if let Some(wake) = wake {
+                wake();
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn work(
         &mut self,
         queue: Vec<String>,
         job: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
     ) {
-        if self.browse.working {
-            return;
+        if self.begin(queue) {
+            let finish = self.finisher();
+            thread::spawn(move || finish(job()));
         }
-        self.browse.working = true;
-        self.browse.queued = queue;
-        self.browse.note = None;
-        let done = self.browse.done.clone();
-        let wake = self.player.wake.clone();
-        thread::spawn(move || {
-            let result = job().map_err(|e| format!("{e:#}"));
-            *done.lock().unwrap() = Some(result);
-            if let Some(wake) = wake {
-                wake();
-            }
-        });
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn work(
+        &mut self,
+        queue: Vec<String>,
+        job: impl Future<Output = anyhow::Result<()>> + 'static,
+    ) {
+        if self.begin(queue) {
+            let finish = self.finisher();
+            wasm_bindgen_futures::spawn_local(async move { finish(job.await) });
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn refresh_hub(&mut self) {
         self.work(Vec::new(), || hub::refresh(paths::home()));
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn refresh_hub(&mut self) {
+        self.work(Vec::new(), hub::refresh(paths::home()));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn get_hub(&mut self, items: Vec<hub::Item>) {
         let diag = self.dev.diag.clone();
         let queue = items.iter().map(|item| item.id.clone()).collect();
@@ -181,6 +212,21 @@ impl State {
             let mut first = None;
             for item in &items {
                 if let Err(e) = hub::get(paths::home(), item, &diag) {
+                    first.get_or_insert(e.context(item.id.clone()));
+                }
+            }
+            first.map_or(Ok(()), Err)
+        });
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn get_hub(&mut self, items: Vec<hub::Item>) {
+        let diag = self.dev.diag.clone();
+        let queue = items.iter().map(|item| item.id.clone()).collect();
+        self.work(queue, async move {
+            let mut first = None;
+            for item in &items {
+                if let Err(e) = hub::get(paths::home(), item, &diag).await {
                     first.get_or_insert(e.context(item.id.clone()));
                 }
             }

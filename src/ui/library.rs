@@ -36,6 +36,23 @@ pub fn stripe(name: &str) -> &'static str {
     STRIPES[hash as usize % STRIPES.len()]
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn import(tx: &mut rune::Tx) {
+    tx.pick_files(
+        FileDialogOptions {
+            title: "Import firmware".into(),
+            filters: vec![("FM-1 firmware".into(), vec!["wasm".into(), "fwsc".into()])],
+            ..Default::default()
+        },
+        |s: &mut State, result, _| match result {
+            Ok(Some(files)) => s.import_handles(files),
+            Ok(None) => (),
+            Err(e) => s.player.status = Status::new(Tone::Fault, e.to_string()),
+        },
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn import(tx: &mut rune::Tx) {
     tx.open_files(
         FileDialogOptions {

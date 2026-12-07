@@ -1,9 +1,9 @@
+use crate::fs;
 use crate::{firmware, hub, paths};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -58,7 +58,7 @@ pub fn list(home: &Path, favorites: &BTreeSet<String>) -> Vec<Entry> {
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| {
-            path.is_file()
+            paths::is_file(path)
                 && path.extension().is_some_and(|ext| {
                     ext.eq_ignore_ascii_case("wasm") || ext.eq_ignore_ascii_case("fwsc")
                 })
@@ -97,7 +97,7 @@ fn installed_from_hub(home: &Path) -> Vec<Entry> {
             let path = hub::file(home, &id, installed.source);
             let item = catalog.find(&id);
             let name = item.map_or_else(|| id.clone(), |item| item.name.clone());
-            path.is_file().then(|| Entry {
+            paths::is_file(&path).then(|| Entry {
                 path,
                 search: format!("{name} {id}").to_lowercase(),
                 name,
@@ -145,25 +145,30 @@ pub fn state(home: &Path, path: &Path, bytes: &[u8]) -> PathBuf {
     home.join("State").join(key)
 }
 pub fn import(home: &Path, path: &Path) -> Result<PathBuf> {
-    let bytes = bytes(path)?;
-    let dir = home.join("Firmware");
-    fs::create_dir_all(&dir)?;
-    let stem = path
+    let name = path
         .file_stem()
         .context("Missing firmware name")?
         .to_string_lossy();
+    import_bytes(home, &name, &bytes(path)?)
+}
+
+pub fn import_bytes(home: &Path, stem: &str, bytes: &[u8]) -> Result<PathBuf> {
+    ensure!(bytes.len() <= 64 * 1024 * 1024, "Firmware is over 64 MiB");
+    check(bytes)?;
+    let dir = home.join("Firmware");
+    fs::create_dir_all(&dir)?;
     let stem: String = stem.chars().take(70).collect();
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let digest = format!("{:x}", Sha256::digest(bytes));
     let ext = if bytes.starts_with(b"\0asm") {
         "wasm"
     } else {
         "fwsc"
     };
     let dst = dir.join(format!("{stem}-{}.{ext}", &digest[..12]));
-    if dst.exists() {
+    if fs::metadata(&dst).is_ok() {
         return Ok(dst);
     }
-    paths::replace(&dst, &bytes)?;
+    paths::replace(&dst, bytes)?;
     Ok(dst)
 }
 

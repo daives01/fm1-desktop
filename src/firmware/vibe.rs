@@ -7,7 +7,7 @@ use crate::diag::{Diag, Event};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::time::Instant;
+use web_time::Instant;
 
 struct Stage {
     width: u32,

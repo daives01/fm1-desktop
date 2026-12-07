@@ -1,8 +1,6 @@
 use super::codec::PIXELS;
-use std::{
-    ops::Range,
-    time::{Duration, Instant},
-};
+use std::{ops::Range, time::Duration};
+use web_time::Instant;
 
 const CAP: usize = 128;
 const HEADER: [u8; 5] = [0xf0, 0x7d, 0x56, 0x4c, 2];

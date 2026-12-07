@@ -1,5 +1,7 @@
+#[cfg(not(target_arch = "wasm32"))]
+use crate::au_install;
 use crate::{
-    au_install, bridge, catalog,
+    bridge, catalog,
     diag::Diag,
     firmware::{self, Input},
     hub, link,
@@ -30,6 +32,9 @@ mod record;
 mod scene;
 mod screen;
 
+#[cfg(target_arch = "wasm32")]
+type Arrival = (String, anyhow::Result<Vec<u8>>);
+
 pub(crate) struct State {
     library: Library,
     browse: browse::Browse,
@@ -59,6 +64,8 @@ struct Library {
     favorites: BTreeSet<String>,
     hover: Option<String>,
     confirm: Option<String>,
+    #[cfg(target_arch = "wasm32")]
+    arrivals: Arc<Mutex<Vec<Arrival>>>,
 }
 
 struct Player {
@@ -297,7 +304,7 @@ impl State {
             .and_then(|i| self.library.entries.get(i))
             .map(|entry| entry.key.clone());
         let record = self.record.clone();
-        std::thread::spawn(move || {
+        let write = move || {
             let mut prefs = Prefs::at(paths::interface());
             let _ = prefs.set(PREF_FINISH, name);
             let _ = prefs.set(PREF_CALM, &calm);
@@ -307,7 +314,11 @@ impl State {
                 let _ = prefs.set(PREF_LAST, &last);
             }
             record.save(&mut prefs);
-        });
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::spawn(write);
+        #[cfg(target_arch = "wasm32")]
+        write();
     }
     fn set_library(&mut self, on: bool) {
         self.look.sidebar = on;
@@ -454,10 +465,51 @@ impl State {
         self.player.mode = mode;
     }
     fn import(&mut self, files: Vec<PathBuf>) {
+        let imported = files
+            .iter()
+            .map(|file| catalog::import(paths::home(), file))
+            .collect();
+        self.imported(imported);
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn import_handles(&mut self, files: Vec<rune::FileHandle>) {
+        let arrivals = self.library.arrivals.clone();
+        let wake = self.player.wake.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            for file in files {
+                let name = std::path::Path::new(file.name())
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let bytes = file.read().await.map_err(anyhow::Error::from);
+                arrivals.lock().unwrap().push((name, bytes));
+            }
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn settle_imports(&mut self) -> bool {
+        let arrivals = std::mem::take(&mut *self.library.arrivals.lock().unwrap());
+        if arrivals.is_empty() {
+            return false;
+        }
+        let imported = arrivals
+            .into_iter()
+            .map(|(name, bytes)| {
+                bytes.and_then(|bytes| catalog::import_bytes(paths::home(), &name, &bytes))
+            })
+            .collect();
+        self.imported(imported);
+        true
+    }
+    fn imported(&mut self, results: Vec<anyhow::Result<PathBuf>>) {
         let mut last = None;
         let mut error = None;
-        for file in files {
-            match catalog::import(paths::home(), &file) {
+        for result in results {
+            match result {
                 Ok(path) => last = Some(path),
                 Err(e) => error = Some(Status::fault(&e)),
             }
@@ -609,6 +661,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     released |= s.serve_bridge();
     released |= s.settle_hub();
+    #[cfg(target_arch = "wasm32")]
+    {
+        released |= s.settle_imports();
+    }
     let absorbed = s.player.absorb(s.link.bridge.as_ref());
     released |= s.settle_record(now, tx);
     absorbed || released
@@ -691,8 +747,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.overlay.screen {
         root = root.child(screen::screen(s, window));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let root = root.on_drop_files(|s: &mut State, files, _| s.import(files.to_vec()));
+    #[cfg(target_arch = "wasm32")]
+    let root =
+        root.on_drop_file_handles(|s: &mut State, files, _| s.import_handles(files.to_vec()));
     root.on_key_up(key_up)
-        .on_drop_files(|s: &mut State, files, _| s.import(files.to_vec()))
         .on_payload_hover(move |s: &mut State, hover, _| {
             let over = hover.over()
                 && hover
@@ -808,6 +868,7 @@ pub fn run() {
             let wake = w.clone();
             midi.on_echo(move || wake());
             if !scene_run() {
+                #[cfg(not(target_arch = "wasm32"))]
                 au_install::install_in_background(s.dev.diag.clone());
                 let wake = w.clone();
                 s.link.bridge = bridge::Service::start(s.dev.diag.clone(), move || wake()).ok();

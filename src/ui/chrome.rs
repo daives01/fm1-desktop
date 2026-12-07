@@ -1,9 +1,10 @@
+#[cfg(not(target_arch = "wasm32"))]
+use super::record::{pick_folder, tilde};
 use super::{
     Menu, State,
     finish::{FINISHES, c},
     library::icon_button,
     parts::{LOUD, MENU_PADDING, PANEL, QUIET, RADIUS, black, body, caption, strong, white},
-    record::{pick_folder, tilde},
 };
 use rune::{El, Key, Shadow, TextStyle, col, el, row, text};
 use std::f32::consts::PI;
@@ -189,7 +190,8 @@ fn options(s: &State) -> El {
         .children(recording(s))
 }
 
-fn recording(s: &State) -> [El; 3] {
+fn recording(s: &State) -> Vec<El> {
+    #[cfg(not(target_arch = "wasm32"))]
     let folder = item(
         "record-folder".into(),
         "menuitem",
@@ -243,7 +245,10 @@ fn recording(s: &State) -> [El; 3] {
     })
     .child(label("Start on first sound").grow(1.))
     .child(switch(s.record.wait));
-    [folder, format, wait]
+    #[cfg(not(target_arch = "wasm32"))]
+    return vec![folder, format, wait];
+    #[cfg(target_arch = "wasm32")]
+    vec![format, wait]
 }
 
 fn link_state(status: &crate::midi::Status) -> String {

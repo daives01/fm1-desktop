@@ -1,9 +1,12 @@
 mod script;
 mod watch;
 
-pub use script::{Script, input_json};
+#[cfg(not(target_arch = "wasm32"))]
+pub use script::Script;
+pub use script::input_json;
 pub use watch::{Watch, Window};
 
+use crate::fs;
 use crate::{
     firmware::{Fault, Input, Parameter},
     link::{Protocol, Stats},
@@ -12,15 +15,15 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
-    fs,
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
+use web_time::{SystemTime, UNIX_EPOCH};
 
 const ROTATE_AT: u64 = 8 * 1024 * 1024;
 const RECENT_LOGS: usize = 6;

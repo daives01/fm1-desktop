@@ -2,11 +2,8 @@ use super::{
     codec::{self, PIXELS},
     wire::{self, Counters, Reply, SEQUENCES},
 };
-use std::{
-    collections::VecDeque,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
+use web_time::Instant;
 
 pub(super) const GREETING_RETRY: Duration = Duration::from_millis(250);
 pub(super) const GREETINGS: u8 = 4;

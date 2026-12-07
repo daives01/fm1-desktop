@@ -30,6 +30,20 @@ open 'dist/FM-1 Desktop.app'
 
 The packaging script builds a local release and verifies its ad-hoc signature. `FM1_BUILD_PROFILE=debug` packages a debug build. CLI commands also work via the bundle's `Contents/MacOS/fm1-desktop` binary.
 
+### Play in the browser
+
+The same app runs as a static web page at https://daives01.github.io/fm1-desktop/ (built and deployed by `.github/workflows/web.yml` on every push to `main`). It needs WebGPU: a current Chrome or Edge, or Safari 26. Everything runs locally in the tab: VIBE firmware on the browser's WebAssembly engine, `.fwsc` packages on fm1-emu with its WebAssembly JIT, and audio through an AudioWorklet. The library, firmware saves and settings stay in the browser (IndexedDB and local storage), per site and per browser.
+
+What differs from the Mac app:
+
+- No Audio Unit, so no MainStage or Logic.
+- MIDI controllers and the Link mirror to an FM-1 use Web MIDI, which Chrome, Edge and Firefox have and Safari doesn't. The browser asks for MIDI access, including SysEx, when the page opens.
+- The Firmware Hub lists the catalog and installs the native `.fwsc` builds. The VIBE (WASM) builds on `play.thefirmwarehub.com` don't allow cross-origin downloads, so import a `.wasm` file by hand (Import or drop) when you want a VIBE build.
+- Recordings download as WAV files instead of going to a folder. There is no update check, Local media folder or `run` command.
+- Audio is buffered about 40 ms ahead, a little more than the Mac app. A firmware stuck in an endless loop hangs the tab (the Mac app stops it). A background tab may be slowed by the browser.
+
+`scripts/web-build.sh [OUT]` builds the page into `dist/web` (it needs the `wasm32-unknown-unknown` target and the `wasm-bindgen` CLI version in `Cargo.lock`). Serve the folder over HTTPS or from `localhost`; no special headers are needed.
+
 ### Use it in MainStage / Logic
 
 Experimental. Open FM-1 Desktop once: it installs `FM-1 Desktop.component` into `~/Library/Audio/Plug-Ins/Components` (and updates it when the app changes). In the host, insert **AU Instruments → FM-1 Desktop → FM-1 Desktop** on a software instrument channel and play. Choose the **Stereo** output configuration: the plugin has one stereo output and no multi-output modes. Its window shows the firmware's live screen, the firmware name and a menu of your library; picking an entry switches the firmware in the app. The status line reads "Playing through FM-1 Desktop", "Connecting…", "Another FM-1 Desktop instance is playing" or, when the app is not running, "FM-1 Desktop isn't running" with a button that opens it. If the app is not running the plugin opens it in the background, and silence plays until its firmware is ready. Pick the firmware in the app; the app's own audio output stops while the plugin plays and returns when the plugin closes (its status reads "Playing through FM-1 Desktop AU"). Connecting and disconnecting switch the audio output under the running firmware, so unsaved state survives and the first note is immediate. A host running at a different sample rate than the app restarts wasm firmware (it is booted for one rate); native firmware always switches live. MIDI from the host goes to the firmware; there is no audio input, parameter automation or SysEx. One instance at a time owns the connection and later ones stay silent. Latency is about 512 frames (11 ms at 48 kHz) plus the host's buffer; measured note-on to sound is about 6 ms at a 256-frame buffer. For development, `scripts/install-au.sh` builds and installs the component, `fm1-desktop bridge FIRMWARE` serves the plugin without a window or audio device, and `cargo run -p fm1-desktop-au --example host` is an offline host (it also checks the plain stereo path), and `--example view OUT.png` renders the plugin window to a PNG without showing it. Set `FM1_AU_NO_LAUNCH=1` to stop the plugin from opening the app.

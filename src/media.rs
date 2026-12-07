@@ -1,6 +1,6 @@
+use crate::fs;
 use std::{
     collections::BTreeMap,
-    fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
@@ -21,7 +21,7 @@ pub struct Media {
 impl Media {
     pub fn index(root: &Path) -> Self {
         let mut media = Self::default();
-        if root.is_dir() {
+        if fs::metadata(root).is_ok_and(|meta| meta.is_dir()) {
             media.entries.insert("local".into(), Entry::Folder);
             media.scan(root, "local", 0);
         }

@@ -1,3 +1,4 @@
+use crate::fs;
 use crate::{
     diag::{Diag, Event},
     hub,
@@ -5,10 +6,11 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
-    fs,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
+
+use web_time::SystemTime;
 
 const LATEST: &str = "https://api.github.com/repos/daives01/fm1-desktop/releases/latest";
 const PAGE: &str = "https://github.com/daives01/fm1-desktop/releases/";

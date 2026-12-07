@@ -1,6 +1,6 @@
+use crate::fs;
 use anyhow::{Context, Result};
 use std::{
-    fs,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -60,6 +60,10 @@ pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     result
 }
 
+pub fn is_file(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
 pub fn interface() -> PathBuf {
     home().join("Interface.json")
 }
@@ -69,7 +73,12 @@ fn platform_home() -> PathBuf {
     std::env::temp_dir().join(format!("fm1-desktop-test-{}", std::process::id()))
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), target_arch = "wasm32"))]
+fn platform_home() -> PathBuf {
+    PathBuf::from("/FM-1 Desktop")
+}
+
+#[cfg(all(not(test), not(target_arch = "wasm32")))]
 fn platform_home() -> PathBuf {
     user_home().join("Library/Application Support/FM-1 Desktop")
 }

@@ -12,6 +12,7 @@ A native Rust macOS app (Rune UI on wgpu/Metal, Wasmtime, cpal, midir) that runs
 - `src/ui`: the Rune window. `fixtures/*.wat`: test firmware built by `build.rs`.
 - `src/hub.rs`, `src/catalog.rs`: Firmware Hub downloads and the local library.
 - `crates/bridge`: the shared-memory protocol between the app (`src/bridge.rs`) and `crates/au`, the Audio Unit.
+- The web build (`wasm32-unknown-unknown`, `scripts/web-build.sh`, page in `web/`) swaps platform seams by `cfg`: `src/web` (entry, `fetch`, an in-memory `fs` persisted to IndexedDB, the JIT host for fm1-emu, AU and update stubs), `firmware/browser.rs` (VIBE on the browser's WebAssembly), `session/web.rs` and `web_audio.rs` (async run loop, AudioWorklet sink), `midi/web.rs` (Web MIDI). Shared code uses `crate::fs` and `web_time::Instant`, never `std::fs` or `std::time::Instant`.
 
 ## Verify a change
 
@@ -22,6 +23,8 @@ cargo test --workspace                   # includes tests/rules.rs: comments, do
 cargo build && target/debug/fm1-desktop run FIRMWARE.wasm --script play.json --for 3 --out /tmp/run
 target/debug/fm1-desktop --scene fixture --snap /tmp/scene.png   # UI, headless
 target/debug/fm1-desktop link-bench                               # Link encoder, offline
+cargo clippy --target wasm32-unknown-unknown                      # the web build, must be warning-free
+scripts/web-build.sh /tmp/web                                     # the web page; serve it from localhost
 ```
 
 Build right before running `target/debug/fm1-desktop`. Look at the PNGs you produce and read the stream (docs/DEBUGGING.md has the schema and recipes). Real firmware lives in `$FM1_HOME/Hub/` (`~/Library/Application Support/FM-1 Desktop/Hub/`; get it with `fm1-desktop hub get ID`); read it, never modify it, and run with `FM1_HOME` set to a scratch folder when the app's data must stay untouched (`run` already isolates firmware saves).

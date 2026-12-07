@@ -10,8 +10,9 @@ use crate::{
 use anyhow::Result;
 use std::{
     sync::{Arc, atomic::Ordering::Relaxed},
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 const DRAW_EVERY: Duration = Duration::from_micros(16_667);
 const SAVE_EVERY: Duration = Duration::from_secs(2);

@@ -29,18 +29,29 @@ explicit_iter_loop = "warn"
 implicit_clone = "warn"
 
 [dependencies]
-fm1-bridge = { path = "crates/bridge" }
 anyhow = "1"
 cpal = "0.15"
-midir = "0.10"
 png = "0.18"
 rtrb = "0.3"
 sha2 = "0.10"
 fm1-core = { git = "https://github.com/joakimeriksson/fm1-emu", rev = "badaa012777a7d395c7af4a254abedffe622556c" }
 fm1-soc = { git = "https://github.com/joakimeriksson/fm1-emu", rev = "badaa012777a7d395c7af4a254abedffe622556c" }
 serde_json = "1"
+web-time = "1"
+rune = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2", default-features = false, features = ["accessibility", "embedded-fonts", "tooling"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+midir = "0.10"
+fm1-bridge = { path = "crates/bridge" }
 wasmtime = { version = "38", default-features = false, features = ["cranelift", "runtime", "std", "threads", "parallel-compilation"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2", default-features = false, features = ["accessibility", "embedded-fonts", "native-file-dialog", "metal-backend", "tooling"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2", default-features = false, features = ["native-file-dialog", "metal-backend"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+cpal = { version = "0.15", features = ["wasm-bindgen"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["AudioContext", "AudioContextState", "AudioDestinationNode", "AudioNode", "AudioWorklet", "AudioWorkletNode", "AudioWorkletNodeOptions", "BaseAudioContext", "Blob", "BlobPropertyBag", "Document", "Element", "HtmlElement", "HtmlAnchorElement", "MessageEvent", "MessagePort", "MidiAccess", "MidiInput", "MidiInputMap", "MidiMessageEvent", "MidiOptions", "MidiOutput", "MidiOutputMap", "MidiPort", "Navigator", "Response", "Url", "Window", "console"] }
 
 [build-dependencies]
 wat = "1"
@@ -72,3 +83,12 @@ opt-level = 3
 
 [lints]
 workspace = true
+
+[profile.release.package.fm1-core]
+opt-level = 3
+
+[profile.release.package.fm1-soc]
+opt-level = 3
+
+[profile.release.package.fm1-isa]
+opt-level = 3

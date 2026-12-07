@@ -20,8 +20,8 @@ use std::{
     collections::VecDeque,
     mem,
     panic::{AssertUnwindSafe, catch_unwind},
-    time::Instant,
 };
+use web_time::Instant;
 
 const SOURCE_RATE: u32 = 44_100;
 const CLOCK_MHZ: u64 = 240;

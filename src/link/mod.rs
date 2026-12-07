@@ -7,8 +7,9 @@ pub mod wire;
 pub use codec::{PIXELS, SIDE};
 pub use stream::Stats;
 
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 use stream::Stream;
+use web_time::Instant;
 use wire::Reply;
 
 pub type Frame = Arc<[u16]>;

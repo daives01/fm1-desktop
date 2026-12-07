@@ -2,6 +2,7 @@ mod abi;
 mod host;
 mod native;
 mod vibe;
+#[cfg_attr(target_arch = "wasm32", path = "browser.rs")]
 mod wasm;
 
 pub use abi::{BLOCK, HEIGHT, Input, Parameter, Touch, WIDTH};
@@ -9,10 +10,12 @@ pub use host::{Files, Host};
 pub use native::{Native, check as check_package};
 pub use vibe::Vibe;
 pub use wasm::Fault;
+#[cfg(target_arch = "wasm32")]
+pub use wasm::prepare;
 
 use abi::{Export, Val};
 use anyhow::Result;
-use std::time::Instant;
+use web_time::Instant;
 
 pub trait Guest: Send {
     fn has(&self, export: Export) -> bool;

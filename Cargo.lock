@@ -1282,14 +1282,19 @@ dependencies = [
  "fm1-bridge",
  "fm1-core",
  "fm1-soc",
+ "js-sys",
  "midir",
  "png",
  "rtrb",
  "rune",
  "serde_json",
  "sha2",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasmtime",
  "wat",
+ "web-sys",
+ "web-time",
 ]
 
 [[package]]

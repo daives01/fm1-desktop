@@ -1,3 +1,4 @@
+use crate::fs;
 use crate::{
     diag::{Diag, Event},
     media::{Media, Stat},
@@ -5,7 +6,6 @@ use crate::{
 use anyhow::{Context, Result};
 use std::{
     collections::BTreeMap,
-    fs,
     ops::Range,
     path::{Path, PathBuf},
 };
