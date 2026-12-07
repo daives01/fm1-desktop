@@ -26,7 +26,7 @@ cargo run --locked
 open 'dist/FM-1 Desktop.app'
 ```
 
-The packaging script builds a local release and verifies its ad-hoc signature. `FM1_BUILD_PROFILE=debug` packages a debug build. CLI commands also work via the bundle's `Contents/MacOS/fm1-desktop` binary.
+The packaging script builds a local release and verifies its ad-hoc signature. `FM1_BUILD_PROFILE=debug` packages a debug build. `./scripts/install-app.sh` packages the app and copies it to `~/Applications`, where Spotlight and Launchpad find it; run it again after each change. CLI commands also work via the bundle's `Contents/MacOS/fm1-desktop` binary.
 
 ### Play in the browser
 
