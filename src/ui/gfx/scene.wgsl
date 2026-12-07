@@ -229,7 +229,7 @@ fn fs_main(in: Vout) -> @location(0) vec4f {
             }
         }
         if in.mat.z > 0.5 && in.p2.y > 0.5 {
-            s.emit += in.albedo.rgb * 0.35;
+            s.emit += vec3f(1.0, 0.93, 0.82) * 2.4 * d.a + in.albedo.rgb * 0.04;
         }
     } else if id == 3 {
         let r = in.p2.x;

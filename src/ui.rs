@@ -838,6 +838,11 @@ pub fn run() {
         on_key: Some(keys),
         scenes: &[
             ("fixture", |s| scene(s, Some(SYNTH))),
+            ("keylit", |s| {
+                scene(s, Some(SYNTH));
+                s.panel.octave = 1;
+                s.panel.held.push(controls::Control::Note(s.key_pitch(9)));
+            }),
             ("calm", |s| {
                 s.look.calm = true;
                 scene(s, Some(SYNTH));

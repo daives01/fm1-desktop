@@ -120,7 +120,14 @@ pub fn encoder(id: usize, label: &str, d: f32) -> El {
             }
         })
         .on_wheel(move |s: &mut State, w, _| {
-            let travel = if w.precise { w.dy / 12. } else { w.dy.signum() };
+            if w.momentum {
+                return true;
+            }
+            let travel = if w.precise {
+                (w.dy / 16.).clamp(-0.34, 0.34)
+            } else {
+                w.dy.signum()
+            };
             s.panel.wheel[id] += travel;
             let steps = s.panel.wheel[id].trunc();
             s.panel.wheel[id] -= steps;
