@@ -82,9 +82,9 @@ impl Desk {
 
 pub const KNOBS: [(f32, f32, f32, &str, Option<usize>); 8] = [
     (74., 85., 42., "MASTER", None),
-    (172., 85., 42., "SELECT", Some(6)),
-    (76., 182., 139., "PRESETS", Some(5)),
-    (172., 182., 139., "ALGORITHM", Some(4)),
+    (172., 85., 42., "SELECT", Some(4)),
+    (76., 182., 139., "PRESETS", Some(6)),
+    (172., 182., 139., "ALGORITHM", Some(5)),
     (516., 85., 44., "KNOB1", Some(0)),
     (618., 85., 44., "KNOB2", Some(1)),
     (721., 85., 44., "KNOB3", Some(2)),

@@ -34,6 +34,6 @@ Build right before running `target/debug/fm1-desktop`. Look at the PNGs you prod
 - Don't open windows, play audio or talk to MIDI devices (`audio-check`, `link-check`, `--window-script`, the app itself) unless asked; the owner may be using the app and an FM-1.
 - The CoreAudio callback stays lock- and allocation-free. Diagnostics stay cheap when off: check `Diag::on()` before doing work for an event.
 - Firmware behavior is reported through `Diag`, not ad-hoc prints. New observable behavior gets an event kind and a line in docs/DEBUGGING.md.
-- Few tests, each at a real seam and each catching a real regression; no trivial tests. No comments except `// SAFETY:` (tests/rules.rs checks). Lints live in `[workspace.lints]`; silence one only with `#[expect(..., reason = "...")]`.
+- Few tests, each at a real seam and each catching a real regression; no trivial tests. `src/ui/e2e.rs` drives the app's own panel state into real SLOOP (its VIBE and `.fwsc` builds, pinned by SHA-256, downloaded once into `target/test-firmware/`) on a virtual clock and checks screens, pitches and saves; behavior a person sees on the panel belongs there. No comments except `// SAFETY:` (tests/rules.rs checks). Lints live in `[workspace.lints]`; silence one only with `#[expect(..., reason = "...")]`.
 - Sensible abstractions and clear interfaces, without speculative generality.
 - Never `cargo clean` or delete `target`; it may be shared between checkouts.

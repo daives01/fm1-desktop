@@ -1,9 +1,9 @@
 use super::{
     State,
-    controls::{Button, Profile},
+    controls::Button,
     finish::{Finish, c, ca},
 };
-use crate::session::Tone;
+use crate::{firmware::Profile, session::Tone};
 use rune::{Color, El, Key, Phase, TextStyle, col, el, text};
 
 pub const LETTERS: [&str; 13] = [

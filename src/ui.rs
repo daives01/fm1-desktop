@@ -23,6 +23,8 @@ pub(crate) mod controls;
 mod dev;
 mod device;
 mod dots;
+#[cfg(test)]
+mod e2e;
 mod finish;
 mod gfx;
 mod icons;
@@ -70,6 +72,8 @@ struct Library {
 
 struct Player {
     session: Option<Session>,
+    profile: firmware::Profile,
+    saves: Option<PathBuf>,
     retiring: Option<Session>,
     wake: Option<Waker>,
     headless: bool,
@@ -91,7 +95,6 @@ struct Stage {
 }
 
 struct Panel {
-    profile: controls::Profile,
     typing: controls::Typing,
     pressed: Option<controls::Button>,
     notes: Vec<(f64, controls::Control)>,
@@ -167,6 +170,10 @@ impl Player {
         });
         if let (Some(stage), Some(rgba)) = (&mut self.stage, updates.stage) {
             stage.pixels.set(stage.size.0, stage.size.1, rgba);
+        }
+        if let Some(profile) = updates.profile {
+            changed |= profile != self.profile;
+            self.profile = profile;
         }
         if let Some(params) = updates.parameters {
             self.parameters = params;
@@ -246,6 +253,8 @@ impl State {
             browse: browse::Browse::load(),
             player: Player {
                 session: None,
+                profile: firmware::Profile::default(),
+                saves: None,
                 retiring: None,
                 wake: None,
                 headless: false,
@@ -261,7 +270,6 @@ impl State {
                 notes: Vec::new(),
             },
             panel: Panel {
-                profile: controls::Profile::default(),
                 typing: controls::Typing::default(),
                 pressed: None,
                 notes: Vec::new(),
@@ -371,15 +379,16 @@ impl State {
         };
         let path = entry.path.clone();
         self.save_prefs();
-        self.panel.profile = if entry.native() {
-            controls::Profile::Native
+        self.player.profile = if entry.native() {
+            firmware::Profile::Fm1
         } else {
-            controls::Profile::Vibe
+            firmware::Profile::Vibe
         };
         self.player.status = Status::new(Tone::Busy, "Starting firmware…");
         let output = self.output();
         if self.player.headless {
-            match Session::inline(&path, self.dev.diag.clone()) {
+            drop(self.player.retiring.take());
+            match Session::inline(&path, self.player.saves.as_deref(), self.dev.diag.clone()) {
                 Ok(session) => self.player.session = Some(session),
                 Err(error) => self.player.status = Status::fault(&error),
             }
@@ -569,7 +578,7 @@ impl State {
         }
     }
     fn show(&mut self, echo: Echo) {
-        let native = self.panel.profile == controls::Profile::Native;
+        let native = self.player.profile == firmware::Profile::Fm1;
         let mut press = |control, down| {
             self.panel.held.retain(|&h| h != control);
             if down {
@@ -799,16 +808,7 @@ fn keys(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.key_repeat() {
         return parts::LETTERS.contains(&source) || matches!(source, "z" | "x");
     }
-    match source {
-        "z" | "x" => s.shift_octave(source == "x"),
-        _ => {
-            let Some(i) = parts::LETTERS.iter().position(|k| *k == source) else {
-                return false;
-            };
-            s.press_key(source, parts::FIRST_LETTER_KEY + i as i32);
-        }
-    }
-    true
+    s.type_key(source, true)
 }
 fn key_source(key: &Key) -> Option<&'static str> {
     match key {
@@ -824,7 +824,7 @@ fn key_source(key: &Key) -> Option<&'static str> {
     }
 }
 fn key_up(s: &mut State, key: &KeyEvent, _: &mut Tx) -> bool {
-    key_source(&key.key).is_some_and(|source| s.release_key(source))
+    key_source(&key.key).is_some_and(|source| s.type_key(source, false))
 }
 const CHECKERBOARD: usize = 0;
 const SYNTH: usize = 1;

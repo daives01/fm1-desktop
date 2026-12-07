@@ -20,7 +20,7 @@ use web_time::Instant;
 use crate::{
     catalog,
     diag::{Diag, Event},
-    firmware::{self, Fault, Files, Firmware, Host, Input},
+    firmware::{self, Fault, Files, Firmware, Host, Input, Profile},
     media::Media,
     midi::Controls,
     paths, session_log,
@@ -89,6 +89,7 @@ pub struct Updates {
     pub stage: Option<Vec<u8>>,
     pub parameters: Option<Vec<firmware::Parameter>>,
     pub recording: Vec<Note>,
+    pub profile: Option<Profile>,
 }
 
 #[derive(Default)]
@@ -182,7 +183,35 @@ enum Run {
         tx: SyncSender<Input>,
         ended: web::Ended,
     },
-    Inline(Box<Engine>),
+    Inline {
+        clock: Box<Offline>,
+        #[cfg_attr(
+            not(test),
+            expect(dead_code, reason = "tests read a headless session's audio")
+        )]
+        tape: Tape,
+    },
+}
+
+#[derive(Clone, Default)]
+pub struct Tape(Arc<Mutex<Vec<[f32; 2]>>>);
+
+impl Sink for Tape {
+    fn rate(&self) -> u32 {
+        SILENT_RATE
+    }
+
+    fn queued(&self) -> Option<usize> {
+        None
+    }
+
+    fn push(&mut self, frames: &[[f32; 2]]) {
+        self.0.lock().unwrap().extend_from_slice(frames);
+    }
+
+    fn failed(&mut self) -> bool {
+        false
+    }
 }
 
 pub struct Session {
@@ -226,18 +255,49 @@ impl Session {
         }
     }
 
-    pub fn inline(path: &Path, diag: Diag) -> Result<Self> {
+    pub fn inline(path: &Path, saves: Option<&Path>, diag: Diag) -> Result<Self> {
         let bytes = catalog::bytes(path)?;
-        let host = Host::detached().with_diag(diag.clone());
-        let fw = Firmware::boot(&bytes, host, SILENT_RATE)?;
+        let host = match saves {
+            Some(dir) => Host::new(Files::open(dir)?, Media::default()),
+            None => Host::detached(),
+        };
         let shared = Shared::new(Arc::new(|| {}), diag);
+        let tape = Tape::default();
         let now = Instant::now();
-        let mut engine = Engine::new(fw, Box::new(Silent(SILENT_RATE)), shared.clone(), now);
-        engine.draw(now)?;
+        let engine = engine(&bytes, host, Box::new(tape.clone()), &shared, now)?;
+        let mut clock = Offline::new(engine, now);
+        clock.draw()?;
         Ok(Self {
             shared,
-            run: Run::Inline(Box::new(engine)),
+            run: Run::Inline {
+                clock: Box::new(clock),
+                tape,
+            },
         })
+    }
+
+    #[cfg(test)]
+    pub fn advance(&mut self, by: Duration) -> Result<()> {
+        match &mut self.run {
+            Run::Inline { clock, .. } => clock.advance(clock.elapsed() + by),
+            Run::Worker { .. } => Ok(()),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn audio(&self) -> Vec<[f32; 2]> {
+        match &self.run {
+            Run::Inline { tape, .. } => std::mem::take(&mut *tape.0.lock().unwrap()),
+            Run::Worker { .. } => Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn screen(&self) -> Vec<u16> {
+        match &self.run {
+            Run::Inline { clock, .. } => clock.screen().to_vec(),
+            Run::Worker { .. } => Vec::new(),
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -245,7 +305,7 @@ impl Session {
         self.cancel();
         match &mut self.run {
             Run::Worker { thread, .. } => thread.take(),
-            Run::Inline(_) => None,
+            Run::Inline { .. } => None,
         }
     }
 
@@ -255,7 +315,7 @@ impl Session {
                 events: tx.clone(),
                 panic: self.shared.panic.clone(),
             }),
-            Run::Inline(_) => None,
+            Run::Inline { .. } => None,
         }
     }
 
@@ -266,11 +326,8 @@ impl Session {
                     self.shared.panic.store(true, Relaxed);
                 }
             }
-            Run::Inline(engine) => {
-                if let Err(error) = engine
-                    .input(input)
-                    .and_then(|()| engine.draw(Instant::now()))
-                {
+            Run::Inline { clock, .. } => {
+                if let Err(error) = clock.input(input).and_then(|()| clock.draw()) {
                     self.shared.updates().status = Some(Status::fault(&error));
                 }
             }
@@ -301,6 +358,7 @@ impl Session {
             stage: updates.stage.take(),
             parameters: updates.parameters.take(),
             recording: std::mem::take(&mut updates.recording),
+            profile: updates.profile.take(),
         }
     }
 
@@ -320,6 +378,9 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.shared.stop.store(true, Relaxed);
+        if let Run::Inline { clock, .. } = &mut self.run {
+            let _ = clock.save();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Run::Worker { thread, .. } = &mut self.run
             && let Some(thread) = thread.take()
@@ -453,10 +514,22 @@ fn boot(path: &Path, sink: Box<dyn Sink>, shared: &Arc<Shared>) -> Result<Engine
     let began = Instant::now();
     let bytes = catalog::bytes(path)?;
     let files = Files::open(&catalog::state(paths::home(), path, &bytes))?;
-    let host = Host::new(files, Media::index(paths::media())).with_diag(shared.diag.clone());
-    let fw = Firmware::boot(&bytes, host, sink.rate())?;
+    let host = Host::new(files, Media::index(paths::media()));
+    let engine = engine(&bytes, host, sink, shared, Instant::now())?;
     session_log::write(format_args!("Firmware booted in {:.0} ms", ms(began)));
-    Ok(Engine::new(fw, sink, shared.clone(), Instant::now()))
+    Ok(engine)
+}
+
+fn engine(
+    bytes: &[u8],
+    host: Host,
+    sink: Box<dyn Sink>,
+    shared: &Arc<Shared>,
+    now: Instant,
+) -> Result<Engine> {
+    let fw = Firmware::boot(bytes, host.with_diag(shared.diag.clone()), sink.rate())?;
+    shared.updates().profile = Some(Profile::of(bytes));
+    Ok(Engine::new(fw, sink, shared.clone(), now))
 }
 
 pub struct Offline {
@@ -475,12 +548,25 @@ impl Offline {
         let t0 = Instant::now();
         let engine = Engine::new(fw, sink, shared, t0)
             .ready(Status::new(Tone::Running, "Firmware loaded"), began);
-        Ok(Self {
+        Ok(Self::new(engine, t0))
+    }
+
+    fn new(engine: Engine, t0: Instant) -> Self {
+        Self {
             engine,
             t0,
             now: t0,
             due: t0,
-        })
+        }
+    }
+
+    #[cfg(test)]
+    fn elapsed(&self) -> Duration {
+        self.now.saturating_duration_since(self.t0)
+    }
+
+    fn draw(&mut self) -> Result<()> {
+        self.engine.draw(self.now)
     }
 
     pub fn advance(&mut self, to: Duration) -> Result<()> {

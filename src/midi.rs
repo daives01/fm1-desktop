@@ -103,9 +103,8 @@ pub fn translate(bytes: &[u8], from_link: bool) -> Option<firmware::Input> {
             return Some(firmware::Input::Master(value));
         }
         if let 20..=26 = cc {
-            let encoder = [0, 1, 2, 3, 6, 4, 5][usize::from(cc - 20)];
             return Some(firmware::Input::Encoder {
-                id: encoder,
+                id: i32::from(cc - 20),
                 steps: relative(value),
             });
         }
@@ -507,7 +506,8 @@ mod tests {
         let encoder = |id, steps| Some(Input::Encoder { id, steps });
         let button = |id, down| Some(Input::Button { id, down });
         assert_eq!(translate(&[0xb0, 20, 127], true), encoder(0, -1.));
-        assert_eq!(translate(&[0xb0, 24, 3], true), encoder(6, 3.));
+        assert_eq!(translate(&[0xb0, 24, 3], true), encoder(4, 3.));
+        assert_eq!(translate(&[0xb0, 26, 1], true), encoder(6, 1.));
         assert_eq!(translate(&[0xb0, 52, 127], true), button(23, true));
         assert_eq!(
             translate(&[0xb0, 42, 127], true),
@@ -530,7 +530,7 @@ mod tests {
     #[test]
     fn device_input_echoes_onto_the_panel() {
         let seen = |bytes: &[u8], link| translate(bytes, link).and_then(echo);
-        assert_eq!(seen(&[0xb0, 24, 126], true), Some(Echo::Turn(6, -2)));
+        assert_eq!(seen(&[0xb0, 24, 126], true), Some(Echo::Turn(4, -2)));
         assert_eq!(seen(&[0xb0, 49, 127], true), Some(Echo::Button(2, true)));
         assert_eq!(seen(&[0xb0, 60, 0], true), Some(Echo::Button(0, false)));
         assert_eq!(seen(&[0x93, 60, 90], false), Some(Echo::Note(60, true)));

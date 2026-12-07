@@ -169,7 +169,7 @@ pub fn controls(s: &State, desk: &Desk) -> Vec<El> {
             let rect = desk.face(mm(x), mm(y), mm(47.), mm(45.), scene::BUTTON_H);
             out.push(at_rect(
                 rect,
-                parts::button(b, s.panel.profile, rect[2], rect[3]),
+                parts::button(b, s.player.profile, rect[2], rect[3]),
             ));
         }
     }
@@ -178,7 +178,7 @@ pub fn controls(s: &State, desk: &Desk) -> Vec<El> {
         let rect = desk.face(mm(x), mm(y), mm(64.), mm(34.), scene::BUTTON_H);
         out.push(at_rect(
             rect,
-            parts::button(b, s.panel.profile, rect[2], rect[3]),
+            parts::button(b, s.player.profile, rect[2], rect[3]),
         ));
     }
     for k in 0..27 {

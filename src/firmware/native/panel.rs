@@ -85,10 +85,10 @@ impl Panel {
 
 fn encoder(vibe: i32) -> Option<u8> {
     Some(match vibe {
-        6 => 0,
-        4 => 1,
+        4 => 0,
+        5 => 1,
         0..=3 => vibe as u8 + 2,
-        5 => 6,
+        6 => 6,
         _ => return None,
     })
 }

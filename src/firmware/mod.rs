@@ -25,6 +25,25 @@ pub trait Guest: Send {
     fn host(&mut self) -> &mut Host;
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Profile {
+    #[default]
+    Vibe,
+    Fm1,
+}
+
+const FM1_PORT: &[u8] = b" on VIBE (tools/fm1)";
+
+impl Profile {
+    pub fn of(bytes: &[u8]) -> Self {
+        if !bytes.starts_with(b"\0asm") || bytes.windows(FM1_PORT.len()).any(|w| w == FM1_PORT) {
+            Self::Fm1
+        } else {
+            Self::Vibe
+        }
+    }
+}
+
 pub struct Picture {
     pub screen: Vec<u16>,
     pub link: Option<Vec<u16>>,

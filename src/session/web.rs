@@ -34,7 +34,7 @@ pub fn start(
         session.cancel();
         match &session.run {
             Run::Worker { ended, .. } => Some(ended.clone()),
-            Run::Inline(_) => None,
+            Run::Inline { .. } => None,
         }
     });
     wasm_bindgen_futures::spawn_local(work(

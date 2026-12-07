@@ -1,12 +1,5 @@
 use super::State;
-use crate::firmware::Input;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Profile {
-    #[default]
-    Vibe,
-    Native,
-}
+use crate::firmware::{Input, Profile};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Button {
@@ -155,15 +148,15 @@ impl State {
         KEY0 + 12 * self.panel.octave + k
     }
     pub fn key_note(&self, k: i32) -> i32 {
-        match self.panel.profile {
+        match self.player.profile {
             Profile::Vibe => self.key_pitch(k),
-            Profile::Native => k,
+            Profile::Fm1 => k,
         }
     }
     pub fn key_control(&self, n: i32) -> Control {
-        match self.panel.profile {
+        match self.player.profile {
             Profile::Vibe => Control::Note(n),
-            Profile::Native => Control::Key(n),
+            Profile::Fm1 => Control::Key(n),
         }
     }
     pub fn key_lit(&self, k: i32) -> bool {
@@ -187,6 +180,30 @@ impl State {
         }
         true
     }
+    pub fn type_key(&mut self, source: &'static str, down: bool) -> bool {
+        match source {
+            "z" | "x" => self.octave_key(source == "x", down),
+            _ if !down => return self.release_key(source),
+            _ => {
+                let Some(i) = super::parts::LETTERS.iter().position(|k| *k == source) else {
+                    return false;
+                };
+                self.press_key(source, super::parts::FIRST_LETTER_KEY + i as i32);
+            }
+        }
+        true
+    }
+    fn octave_key(&mut self, up: bool, down: bool) {
+        let b = if up { Button::OctUp } else { Button::OctDown };
+        match self.player.profile {
+            Profile::Vibe if down => self.shift_octave(up),
+            Profile::Vibe => {}
+            Profile::Fm1 if down => {
+                self.button_down(b);
+            }
+            Profile::Fm1 => self.button_up(Some(b.id())),
+        }
+    }
     pub fn shift_octave(&mut self, up: bool) {
         self.panel.octave = (self.panel.octave + if up { 1 } else { -1 }).clamp(-2, 2);
         if let Some(midi) = &self.link.midi {
@@ -195,7 +212,7 @@ impl State {
     }
     pub fn button_down(&mut self, b: Button) -> Option<i32> {
         self.panel.pressed = Some(b);
-        if self.panel.profile == Profile::Vibe && matches!(b, Button::OctDown | Button::OctUp) {
+        if self.player.profile == Profile::Vibe && matches!(b, Button::OctDown | Button::OctUp) {
             self.shift_octave(b == Button::OctUp);
             return None;
         }
@@ -216,8 +233,8 @@ impl State {
             return true;
         }
         match b {
-            Button::OctDown if self.panel.profile == Profile::Vibe => self.panel.octave < 0,
-            Button::OctUp if self.panel.profile == Profile::Vibe => self.panel.octave > 0,
+            Button::OctDown if self.player.profile == Profile::Vibe => self.panel.octave < 0,
+            Button::OctUp if self.player.profile == Profile::Vibe => self.panel.octave > 0,
             _ => self.panel.held.contains(&Control::Button(b.id())),
         }
     }
@@ -260,7 +277,7 @@ mod tests {
     #[test]
     fn native_panel_sends_raw_buttons_and_matrix_keys() {
         let mut s = State::new();
-        s.panel.profile = Profile::Native;
+        s.player.profile = Profile::Fm1;
         assert_eq!(s.button_down(Button::OctUp), Some(8));
         assert_eq!(s.panel.octave, 0);
         assert!(s.button_lit(Button::OctUp));
@@ -273,7 +290,7 @@ mod tests {
                 velocity: 100. / 127.
             }
         );
-        s.panel.profile = Profile::Vibe;
+        s.player.profile = Profile::Vibe;
         assert_eq!(s.key_control(s.key_note(3)), Control::Note(56));
         assert_eq!(s.button_down(Button::OctUp), None);
         assert!(s.button_lit(Button::OctUp) && !s.button_lit(Button::Save));

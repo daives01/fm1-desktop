@@ -6,6 +6,8 @@
 - A first launch with an empty library gets SLOOP from the Firmware Hub and inserts it.
 - "Get more firmware…" at the end of the library opens the Firmware Hub.
 - Native `.fwsc` firmware (in the browser, and SLOOP or JIANT on the Mac) gets each knob's turns on the right encoder; SELECT, PRESETS, ALGORITHM and KNOB1–4 were crossed.
+- SELECT, ALGORITHM and PRESETS do their own jobs on `.wasm` firmware too, from the panel and from an FM-1 over Link; they were swapped among themselves.
+- Converted FM-1 firmware in `.wasm` (SLOOP, JIANT and the other Hub ports) gets the keys and OCT− / OCT+ as on the hardware: pills play the device's octave, and OCT reaches the firmware (undo with EDIT + OCT−, sequencer pages, ghost and hard hits). On FM-1 firmware z and x press OCT− and OCT+.
 
 ## v0.1.0 - 2026-12-07
 

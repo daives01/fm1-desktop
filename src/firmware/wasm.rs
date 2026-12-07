@@ -12,7 +12,7 @@ use std::{
     hash::{Hash, Hasher},
     path::PathBuf,
     sync::{
-        Mutex, OnceLock,
+        Mutex, OnceLock, PoisonError,
         atomic::{AtomicU8, Ordering::Relaxed},
     },
     time::Duration,
@@ -247,6 +247,7 @@ impl Fault {
 type Compiled = ([u8; 32], Module);
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 static MODULES: Mutex<VecDeque<Compiled>> = Mutex::new(VecDeque::new());
+static COMPILING: Mutex<()> = Mutex::new(());
 
 fn engine() -> Result<Engine> {
     if let Some(engine) = ENGINE.get() {
@@ -272,6 +273,7 @@ fn engine() -> Result<Engine> {
 fn compile(bytes: &[u8]) -> Result<(Engine, Module)> {
     let engine = engine()?;
     let key: [u8; 32] = Sha256::digest(bytes).into();
+    let _compiling = COMPILING.lock().unwrap_or_else(PoisonError::into_inner);
     {
         let mut cache = MODULES.lock().unwrap();
         if let Some(index) = cache.iter().position(|(id, _)| *id == key) {
