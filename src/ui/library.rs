@@ -11,7 +11,8 @@ use crate::{
     session::{Status, Tone},
 };
 use rune::{
-    El, FileDialogOptions, Key, LineCap, Shape, TextEdit, TextStyle, col, el, row, text, text_input,
+    El, FileDialogOptions, Key, LineCap, Shape, Spring, TextEdit, TextStyle, col, el, row, text,
+    text_input,
 };
 
 pub const WIDTH: f32 = 260.;
@@ -457,6 +458,8 @@ pub fn library(s: &State, height: f32) -> El {
         .key("library")
         .role("navigation")
         .label(if hub { "Firmware Hub" } else { "Library" })
+        .instant_changes()
+        .motion(Spring::NONE)
         .absolute(0., 0.)
         .size(WIDTH, height)
         .fill(c(PANEL))

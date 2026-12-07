@@ -7,7 +7,7 @@ use super::{
     library::icon_button,
     parts::{LOUD, MENU_PADDING, PANEL, QUIET, RADIUS, black, body, caption, strong, white},
 };
-use rune::{El, Key, Shadow, TextStyle, col, el, row, text};
+use rune::{El, Key, Shadow, Spring, TextStyle, col, el, row, text};
 use std::f32::consts::PI;
 
 const MENU_W: f32 = 248.;
@@ -300,6 +300,8 @@ pub fn menu(s: &State, at: [f32; 2], window: (f32, f32)) -> El {
         .key("menu-panel")
         .role("menu")
         .label("Finish and options")
+        .instant_changes()
+        .motion(Spring::NONE)
         .absolute(at[0] - MENU_W, at[1])
         .w(MENU_W)
         .padding(MENU_PADDING)

@@ -91,17 +91,17 @@ enum Role {
     Leaving,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Cart {
-    index: usize,
+    key: String,
     role: Role,
     pos: [Follow; 3],
 }
 
 impl Cart {
-    fn at(index: usize, role: Role, p: [f32; 3]) -> Cart {
+    fn at(key: &str, role: Role, p: [f32; 3]) -> Cart {
         Cart {
-            index,
+            key: key.to_owned(),
             role,
             pos: p.map(|x| Follow { x, v: 0. }),
         }
@@ -231,21 +231,26 @@ impl Rig {
         dt: f32,
         parts: &mut Vec<Part>,
     ) -> bool {
-        let valid = |i: usize| i < s.library.entries.len();
-        let held = s.library.grab.map(|g| g.index()).filter(|&i| valid(i));
-        let seated = s.library.selected.filter(|&i| valid(i) && Some(i) != held);
+        let key = |i: Option<usize>| {
+            i.and_then(|i| s.library.entries.get(i))
+                .map(|e| e.key.as_str())
+        };
+        let held = key(s.library.grab.map(|g| g.index()));
+        let selected = key(s.library.selected);
+        let last_out = key(s.library.last_out);
+        let seated = selected.filter(|&k| Some(k) != held);
         let home = scene::seated();
         for cart in &mut self.carts {
-            cart.role = if Some(cart.index) == held {
+            cart.role = if Some(cart.key.as_str()) == held {
                 Role::Held
-            } else if Some(cart.index) == seated {
+            } else if Some(cart.key.as_str()) == seated {
                 Role::Seated
             } else {
                 Role::Leaving
             };
         }
-        if let Some(i) = held
-            && !self.carts.iter().any(|c| c.index == i)
+        if let Some(k) = held
+            && !self.carts.iter().any(|c| c.key == k)
         {
             let start = match pointer {
                 Some(p) => {
@@ -254,13 +259,13 @@ impl Rig {
                 }
                 None => home,
             };
-            self.carts.push(Cart::at(i, Role::Held, start));
+            self.carts.push(Cart::at(k, Role::Held, start));
         }
-        if let Some(i) = seated
-            && !self.carts.iter().any(|c| c.index == i)
+        if let Some(k) = seated
+            && !self.carts.iter().any(|c| c.key == k)
         {
             self.carts.push(Cart::at(
-                i,
+                k,
                 Role::Seated,
                 [home[0], home[1] - 70., home[2] + 14.],
             ));
@@ -309,11 +314,12 @@ impl Rig {
             } else {
                 (tilt(cart.pos[1].v), -tilt(cart.pos[0].v))
             };
-            let slot = if Some(cart.index) == s.library.selected && cart.role != Role::Held {
+            let k = Some(cart.key.as_str());
+            let slot = if k == selected && cart.role != Role::Held {
                 0.
-            } else if Some(cart.index) == held {
+            } else if k == held {
                 1.
-            } else if Some(cart.index) == s.library.last_out {
+            } else if k == last_out {
                 2.
             } else {
                 -1.
@@ -388,6 +394,14 @@ mod tests {
         assert!((rig.knobs[4].x - 1.).abs() < 0.01);
         assert_eq!(rig.carts.len(), 1);
         assert!(near(rig.carts[0].xyz(), scene::seated()));
+
+        s.library.entries.rotate_right(1);
+        s.library.selected = Some(1);
+        assert_eq!(
+            settle(&mut rig, &s, &desk),
+            1,
+            "a seated cartridge whose place in the list shifts stays put"
+        );
 
         s.library.selected = None;
         settle(&mut rig, &s, &desk);

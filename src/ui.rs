@@ -10,7 +10,7 @@ use crate::{
     session::{Note, Output, Session, Sink, Status, Tone},
     update,
 };
-use rune::{App, AppSpec, Cx, El, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, el};
+use rune::{Anim, App, AppSpec, Cx, El, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, el};
 use std::{
     collections::BTreeSet,
     path::PathBuf,
@@ -630,6 +630,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let band = library::BAND;
     let mut root = el()
         .key("root")
+        .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
         .size(window.0, window.1)
         .fill(finish::c(parts::DESK))
         .child(
