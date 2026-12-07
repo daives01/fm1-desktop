@@ -17,14 +17,6 @@ pub struct Entry {
     pub favorite: bool,
 }
 
-impl Entry {
-    pub fn native(&self) -> bool {
-        self.path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("fwsc"))
-    }
-}
-
 fn title(path: &Path) -> String {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     if let Some((name, digest)) = stem.rsplit_once('-')
@@ -59,9 +51,9 @@ pub fn list(home: &Path, favorites: &BTreeSet<String>) -> Vec<Entry> {
         .map(|entry| entry.path())
         .filter(|path| {
             paths::is_file(path)
-                && path.extension().is_some_and(|ext| {
-                    ext.eq_ignore_ascii_case("wasm") || ext.eq_ignore_ascii_case("fwsc")
-                })
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("fwsc"))
         })
         .map(|path| {
             let name = title(&path);
@@ -94,7 +86,7 @@ fn installed_from_hub(home: &Path) -> Vec<Entry> {
     hub::installed(home)
         .into_iter()
         .filter_map(|(id, installed)| {
-            let path = hub::file(home, &id, installed.source);
+            let path = hub::file(home, &id);
             let item = catalog.find(&id);
             let name = item.map_or_else(|| id.clone(), |item| item.name.clone());
             paths::is_file(&path).then(|| Entry {
@@ -119,10 +111,7 @@ pub fn remove(home: &Path, entry: &Entry) -> Result<()> {
 }
 
 pub fn check(bytes: &[u8]) -> Result<()> {
-    if !bytes.starts_with(b"\0asm") {
-        firmware::check_package(bytes).context("Expected VIBE WASM or an FM-1 .fwsc package")?;
-    }
-    Ok(())
+    firmware::check(bytes).context("Expected an FM-1 .fwsc package")
 }
 
 pub fn bytes(path: &Path) -> Result<Vec<u8>> {
@@ -159,12 +148,7 @@ pub fn import_bytes(home: &Path, stem: &str, bytes: &[u8]) -> Result<PathBuf> {
     fs::create_dir_all(&dir)?;
     let stem: String = stem.chars().take(70).collect();
     let digest = format!("{:x}", Sha256::digest(bytes));
-    let ext = if bytes.starts_with(b"\0asm") {
-        "wasm"
-    } else {
-        "fwsc"
-    };
-    let dst = dir.join(format!("{stem}-{}.{ext}", &digest[..12]));
+    let dst = dir.join(format!("{stem}-{}.fwsc", &digest[..12]));
     if fs::metadata(&dst).is_ok() {
         return Ok(dst);
     }
@@ -175,23 +159,22 @@ pub fn import_bytes(home: &Path, stem: &str, bytes: &[u8]) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::firmware::fixture;
 
     #[test]
     fn imports_each_build_once_and_favorites_lead_the_library() -> Result<()> {
         let home = std::env::temp_dir().join(format!("fm1-catalog-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         fs::create_dir_all(&home)?;
-        let source = home.join("My Synth.wasm");
-        fs::write(&source, b"\0asm\x01\0\0\0")?;
+        let source = home.join("My Synth.fwsc");
+        fs::write(&source, fixture::SYNTH)?;
         let imported = import(&home, &source)?;
         assert_eq!(import(&home, &source)?, imported);
-        fs::write(&source, b"\0asm\x01\0\0\0\0")?;
+        fs::write(&source, fixture::CHECKERBOARD)?;
         let other = import(&home, &source)?;
         assert_ne!(other, imported);
         fs::write(home.join("raw.fwsc"), [0x5a; 4096])?;
         assert!(import(&home, &home.join("raw.fwsc")).is_err());
-        fs::write(home.join("text.wasm"), b"not wasm")?;
-        assert!(import(&home, &home.join("text.wasm")).is_err());
 
         let none = BTreeSet::new();
         let plain = list(&home, &none);

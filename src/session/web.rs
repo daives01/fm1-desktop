@@ -1,12 +1,12 @@
 use super::{
-    Diag, Display, Engine, Event, Fault, INPUTS_PER_TURN, Input, Kind, Opened, Output, QUEUE, Run,
+    Diag, Display, Engine, Event, INPUTS_PER_TURN, Input, Kind, Opened, Output, QUEUE, Run,
     SILENT_RATE, Session, Shared, Silent, Sink, Status, Tone, Wake, boot, ms, web_audio::Device,
 };
-use crate::{catalog, firmware, session_log, web::sleep};
+use crate::{session_log, web::sleep};
 use anyhow::Result;
 use std::{
     cell::Cell,
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
     sync::{
         Arc,
@@ -89,7 +89,7 @@ async fn work(
         ms: ms(began),
     });
     shared.status(Status::new(Tone::Busy, "Loading firmware…"));
-    let result = match load(&path, opened.sink, &shared).await {
+    let result = match boot(&path, opened.sink, &shared) {
         Ok(engine) => {
             let engine = engine.display(display).ready(opened.status, requested);
             run(engine, &shared, &rx).await
@@ -97,16 +97,11 @@ async fn work(
         Err(e) => Err(e),
     };
     if let Err(e) = result {
-        shared.diag.emit(Event::Error(&Fault::of(&e)));
+        shared.diag.emit(Event::Error(&format!("{e:#}")));
         shared.status(Status::fault(&e));
     }
     shared.stop.store(true, Relaxed);
     ended.set(true);
-}
-
-async fn load(path: &Path, sink: Box<dyn Sink>, shared: &Arc<Shared>) -> Result<Engine> {
-    firmware::prepare(&catalog::bytes(path)?).await?;
-    boot(path, sink, shared)
 }
 
 async fn open(output: Output, shared: &Arc<Shared>) -> Opened {

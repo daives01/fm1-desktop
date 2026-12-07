@@ -83,18 +83,18 @@ impl Panel {
     }
 }
 
-fn encoder(vibe: i32) -> Option<u8> {
-    Some(match vibe {
+fn encoder(id: i32) -> Option<u8> {
+    Some(match id {
         4 => 0,
         5 => 1,
-        0..=3 => vibe as u8 + 2,
+        0..=3 => id as u8 + 2,
         6 => 6,
         _ => return None,
     })
 }
 
-fn button(vibe: i32) -> Option<u8> {
-    Some(match vibe {
+fn button(id: i32) -> Option<u8> {
+    Some(match id {
         7 | 18 => 0,
         8 | 20 => 1,
         10 => 2,

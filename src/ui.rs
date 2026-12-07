@@ -72,26 +72,17 @@ struct Library {
 
 struct Player {
     session: Option<Session>,
-    profile: firmware::Profile,
     saves: Option<PathBuf>,
     retiring: Option<Session>,
     wake: Option<Waker>,
     headless: bool,
     status: Status,
-    mode: Mode,
     pixels: Pixels,
     device_pixels: Pixels,
     has_device: bool,
     has_frame: bool,
-    stage: Option<Stage>,
-    parameters: Vec<firmware::Parameter>,
     cuts: u64,
     notes: Vec<Note>,
-}
-
-struct Stage {
-    size: (u32, u32),
-    pixels: Pixels,
 }
 
 struct Panel {
@@ -145,9 +136,6 @@ impl Player {
     fn clear(&mut self) {
         self.has_frame = false;
         self.has_device = false;
-        self.stage = None;
-        self.parameters.clear();
-        self.mode = Mode::Display;
         self.cuts = 0;
         self.status = Status::new(Tone::Idle, "Stopped");
     }
@@ -158,27 +146,8 @@ impl Player {
         };
         let updates = session.take();
         let cuts = session.meters().underruns.load(Relaxed);
-        let mut changed =
-            cuts != self.cuts || self.stage.as_ref().map(|stage| stage.size) != updates.stage_size;
+        let mut changed = cuts != self.cuts;
         self.cuts = cuts;
-        self.stage = updates.stage_size.map(|size| {
-            let pixels = self.stage.take().map(|stage| stage.pixels);
-            Stage {
-                size,
-                pixels: pixels.unwrap_or_default(),
-            }
-        });
-        if let (Some(stage), Some(rgba)) = (&mut self.stage, updates.stage) {
-            stage.pixels.set(stage.size.0, stage.size.1, rgba);
-        }
-        if let Some(profile) = updates.profile {
-            changed |= profile != self.profile;
-            self.profile = profile;
-        }
-        if let Some(params) = updates.parameters {
-            self.parameters = params;
-            changed = true;
-        }
         self.notes.extend(updates.recording);
         if let Some(status) = updates.status {
             self.status = status;
@@ -226,13 +195,6 @@ impl Grab {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Mode {
-    Display,
-    Stage,
-    Parameters,
-}
-
 const PREF_FINISH: &str = "finish";
 const PREF_CALM: &str = "reduceMotion";
 const PREF_LIBRARY: &str = "library";
@@ -253,19 +215,15 @@ impl State {
             browse: browse::Browse::load(),
             player: Player {
                 session: None,
-                profile: firmware::Profile::default(),
                 saves: None,
                 retiring: None,
                 wake: None,
                 headless: false,
                 status: Status::new(Tone::Idle, "Ready"),
-                mode: Mode::Display,
                 pixels: Pixels::new(),
                 device_pixels: Pixels::new(),
                 has_device: false,
                 has_frame: false,
-                stage: None,
-                parameters: Vec::new(),
                 cuts: 0,
                 notes: Vec::new(),
             },
@@ -379,11 +337,6 @@ impl State {
         };
         let path = entry.path.clone();
         self.save_prefs();
-        self.player.profile = if entry.native() {
-            firmware::Profile::Fm1
-        } else {
-            firmware::Profile::Vibe
-        };
         self.player.status = Status::new(Tone::Busy, "Starting firmware…");
         let output = self.output();
         if self.player.headless {
@@ -464,15 +417,6 @@ impl State {
             Err(e) => self.player.status = Status::fault(&e),
         }
         self.relist();
-    }
-    fn mode(&mut self, mode: Mode) {
-        if self.player.mode == mode {
-            return;
-        }
-        if self.player.mode == Mode::Stage || mode == Mode::Stage {
-            self.event(Input::ShowStage(mode == Mode::Stage));
-        }
-        self.player.mode = mode;
     }
     fn import(&mut self, files: Vec<PathBuf>) {
         let imported = files
@@ -578,7 +522,6 @@ impl State {
         }
     }
     fn show(&mut self, echo: Echo) {
-        let native = self.player.profile == firmware::Profile::Fm1;
         let mut press = |control, down| {
             self.panel.held.retain(|&h| h != control);
             if down {
@@ -586,7 +529,7 @@ impl State {
             }
         };
         match echo {
-            Echo::Note(note, down) if native => {
+            Echo::Note(note, down) => {
                 let key = note - controls::KEY0 - 12 * self.panel.octave;
                 if (0..27).contains(&key) {
                     press(controls::Control::Key(key), down);
@@ -594,7 +537,6 @@ impl State {
             }
             Echo::Turn(id, steps) => self.spin(id, steps),
             Echo::Button(id, down) => press(controls::Control::Button(id), down),
-            Echo::Note(note, down) => press(controls::Control::Note(note), down),
             Echo::Master(value) => self.panel.master = value,
             Echo::Octave(octave) => self.panel.octave = octave.clamp(-2, 2),
             Echo::Reset => self.panel.release(),
@@ -651,22 +593,13 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.dev.seen = serial;
         tx.wake_at(now + 0.5);
     }
-    if let (Some(bridge), Some(i)) = (&s.link.bridge, s.library.selected)
+    if let Some(bridge) = &s.link.bridge
         && s.player.session.is_some()
+        && bridge.attached() != s.link.bridged
     {
-        if bridge.attached() != s.link.bridged {
-            let output = s.output();
-            if let Some(session) = &s.player.session {
-                session.switch_output(output);
-            }
-        }
-        if s.player
-            .session
-            .as_ref()
-            .is_some_and(Session::needs_restart)
-        {
-            s.start(i);
-            released = true;
+        let output = s.output();
+        if let Some(session) = &s.player.session {
+            session.switch_output(output);
         }
     }
     released |= s.serve_bridge();
@@ -839,8 +772,8 @@ fn scene_home() -> std::io::Result<()> {
     let _ = std::fs::remove_dir_all(&home);
     let library = home.join("Firmware");
     std::fs::create_dir_all(&library)?;
-    for (name, bytes) in firmware::fixtures::LIBRARY {
-        std::fs::write(library.join(format!("{name}.wasm")), bytes)?;
+    for (name, bytes) in firmware::fixture::LIBRARY {
+        std::fs::write(library.join(format!("{name}.fwsc")), bytes)?;
     }
     paths::isolate(home);
     Ok(())
@@ -913,8 +846,8 @@ pub fn run() {
             ("keylit", |s| {
                 scene(s, Some(SYNTH));
                 s.panel.octave = 1;
-                s.panel.held.push(controls::Control::Note(s.key_pitch(9)));
-                s.panel.held.push(controls::Control::Note(s.key_pitch(1)));
+                s.panel.held.push(controls::Control::Key(9));
+                s.panel.held.push(controls::Control::Key(1));
                 s.panel
                     .held
                     .push(controls::Control::Button(controls::Button::Save.id()));
@@ -941,16 +874,6 @@ pub fn run() {
                 s.look.finish = 1;
                 scene(s, Some(CHECKERBOARD));
             }),
-            ("parameters", |s| {
-                scene(s, Some(SYNTH));
-                s.mode(Mode::Parameters);
-                s.overlay.screen = true;
-            }),
-            ("stage", |s| {
-                scene(s, Some(SYNTH));
-                s.mode(Mode::Stage);
-                s.overlay.screen = true;
-            }),
             ("screen", |s| {
                 scene(s, Some(SYNTH));
                 s.overlay.screen = true;
@@ -964,10 +887,10 @@ pub fn run() {
                 s.overlay.menu = Some(Menu::Finishes);
             }),
             ("library", |s| {
-                s.library.favorites.insert("Test Synth.wasm".into());
+                s.library.favorites.insert("Test Synth.fwsc".into());
                 s.relist();
-                s.library.hover = Some("Test Synth.wasm".into());
-                s.library.confirm = Some("Checkerboard.wasm".into());
+                s.library.hover = Some("Test Synth.fwsc".into());
+                s.library.confirm = Some("Checkerboard.fwsc".into());
                 scene(s, Some(0));
             }),
             ("hub", |s| {

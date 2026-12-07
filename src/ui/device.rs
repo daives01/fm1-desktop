@@ -167,19 +167,13 @@ pub fn controls(s: &State, desk: &Desk) -> Vec<El> {
         for (i, &b) in line.iter().enumerate() {
             let [x, y] = scene::block_button(r, i);
             let rect = desk.face(mm(x), mm(y), mm(47.), mm(45.), scene::BUTTON_H);
-            out.push(at_rect(
-                rect,
-                parts::button(b, s.player.profile, rect[2], rect[3]),
-            ));
+            out.push(at_rect(rect, parts::button(b, rect[2], rect[3])));
         }
     }
     for (k, b) in [Button::OctDown, Button::OctUp].into_iter().enumerate() {
         let [x, y] = scene::OCT_CENTRES[k];
         let rect = desk.face(mm(x), mm(y), mm(64.), mm(34.), scene::BUTTON_H);
-        out.push(at_rect(
-            rect,
-            parts::button(b, s.player.profile, rect[2], rect[3]),
-        ));
+        out.push(at_rect(rect, parts::button(b, rect[2], rect[3])));
     }
     for k in 0..27 {
         let [x, y] = scene::key_centre(k);

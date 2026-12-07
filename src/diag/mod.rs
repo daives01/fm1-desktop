@@ -8,7 +8,7 @@ pub use watch::{Watch, Window};
 
 use crate::fs;
 use crate::{
-    firmware::{Fault, Input, Parameter},
+    firmware::Input,
     link::{Protocol, Stats},
     session::{Status, Tone},
 };
@@ -50,18 +50,12 @@ pub enum Event<'a> {
     Firmware(Value),
     Status(&'a Status),
     Log(&'a str),
-    Error(&'a Fault),
+    Error(&'a str),
     Halt(&'a str),
     Stats(&'a Window),
     Frame {
         hash: u64,
         draws: u64,
-    },
-    Param(&'a Parameter),
-    Store {
-        op: &'static str,
-        name: &'a str,
-        bytes: usize,
     },
     Input(Input),
     Panic,
@@ -84,7 +78,6 @@ pub enum Event<'a> {
     Output {
         output: &'a str,
         rate: u32,
-        switch: &'a str,
     },
     Screen {
         path: &'a Path,
@@ -92,7 +85,6 @@ pub enum Event<'a> {
     },
     Hub {
         id: &'a str,
-        source: &'a str,
         version: &'a str,
         bytes: u64,
         ms: f64,
@@ -119,7 +111,6 @@ pub struct Totals {
     pub inputs: u64,
     pub frames: u64,
     pub blocks: u64,
-    pub stores: u64,
     pub peak: f32,
 }
 
@@ -277,9 +268,9 @@ impl Digest {
                 }
                 self.logs.push_back((*text).to_owned());
             }
-            Event::Error(fault) => {
+            Event::Error(message) => {
                 totals.errors += 1;
-                self.error = Some(fault.message.clone());
+                self.error = Some((*message).to_owned());
             }
             Event::Stats(window) => {
                 totals.blocks += window.blocks;
@@ -291,7 +282,6 @@ impl Digest {
             }
             Event::Frame { .. } => totals.frames += 1,
             Event::Input(_) => totals.inputs += 1,
-            Event::Store { .. } => totals.stores += 1,
             _ => {}
         }
     }
@@ -310,8 +300,6 @@ impl Event<'_> {
             Event::Halt(_) => "halt",
             Event::Stats(_) => "stats",
             Event::Frame { .. } => "frame",
-            Event::Param(_) => "param",
-            Event::Store { .. } => "store",
             Event::Input(_) => "input",
             Event::Panic => "panic",
             Event::Record { .. } => "record",
@@ -339,16 +327,10 @@ impl Event<'_> {
                 json!({ "text": status.text, "tone": format!("{:?}", status.tone).to_lowercase() })
             }
             Event::Log(text) => json!({ "text": text }),
-            Event::Error(fault) => json!({
-                "message": fault.message,
-                "trap": fault.trap,
-                "backtrace": fault.backtrace,
-            }),
+            Event::Error(message) => json!({ "message": message }),
             Event::Halt(reason) => json!({ "reason": reason }),
             Event::Stats(window) => window.json(),
             Event::Frame { hash, draws } => json!({ "hash": hex(*hash), "draws": draws }),
-            Event::Param(p) => json!({ "index": p.index, "name": p.name, "value": p.value }),
-            Event::Store { op, name, bytes } => json!({ "op": op, "name": name, "bytes": bytes }),
             Event::Input(input) => json!({ "input": input_json(*input) }),
             Event::Panic => json!({}),
             Event::Record {
@@ -392,11 +374,7 @@ impl Event<'_> {
                 "rate": rate,
                 "underruns": underruns,
             }),
-            Event::Output {
-                output,
-                rate,
-                switch,
-            } => json!({ "output": output, "rate": rate, "switch": switch }),
+            Event::Output { output, rate } => json!({ "output": output, "rate": rate }),
             Event::Screen { path, hash } => json!({ "path": path, "hash": hex(*hash) }),
             Event::Update {
                 current,
@@ -412,14 +390,12 @@ impl Event<'_> {
             }),
             Event::Hub {
                 id,
-                source,
                 version,
                 bytes,
                 ms,
                 error,
             } => json!({
                 "id": id,
-                "source": source,
                 "version": version,
                 "bytes": bytes,
                 "ms": round(*ms),
@@ -440,7 +416,6 @@ impl Event<'_> {
                 "frames": totals.frames,
                 "logs": totals.logs,
                 "inputs": totals.inputs,
-                "stores": totals.stores,
                 "errors": totals.errors,
             }),
         }

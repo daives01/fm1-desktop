@@ -5,39 +5,17 @@ use std::{
     sync::OnceLock,
 };
 
-struct Roots {
-    home: PathBuf,
-    media: PathBuf,
-}
-
-static ROOTS: OnceLock<Roots> = OnceLock::new();
-
-fn roots() -> &'static Roots {
-    ROOTS.get_or_init(|| {
-        let home = std::env::var_os("FM1_HOME").map_or_else(platform_home, PathBuf::from);
-        let media = std::env::var_os("FM1_MEDIA").map_or_else(|| home.join("Media"), PathBuf::from);
-        Roots { home, media }
-    })
-}
+static HOME: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn isolate(home: PathBuf) {
-    let media = home.join("Media");
     assert!(
-        ROOTS.set(Roots { home, media }).is_ok(),
+        HOME.set(home).is_ok(),
         "app data paths are chosen before first use"
     );
 }
 
 pub fn home() -> &'static Path {
-    &roots().home
-}
-
-pub fn media() -> &'static Path {
-    &roots().media
-}
-
-pub fn compiled() -> PathBuf {
-    home().join("Compiled")
+    HOME.get_or_init(|| std::env::var_os("FM1_HOME").map_or_else(platform_home, PathBuf::from))
 }
 
 pub fn downloads() -> PathBuf {

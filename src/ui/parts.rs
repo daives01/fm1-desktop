@@ -3,7 +3,7 @@ use super::{
     controls::Button,
     finish::{Finish, c, ca},
 };
-use crate::{firmware::Profile, session::Tone};
+use crate::session::Tone;
 use rune::{Color, El, Key, Phase, TextStyle, col, el, text};
 
 pub const LETTERS: [&str; 18] = [
@@ -81,31 +81,23 @@ fn target(key: impl Into<String>, role: &'static str, w: f32, h: f32, radius: f3
         .focus_ring(2., 2., c(LOUD))
 }
 
-pub fn button(b: Button, profile: Profile, w: f32, h: f32) -> El {
-    let mut el = target(b.key(), "button", w, h, h * 0.24)
+pub fn button(b: Button, w: f32, h: f32) -> El {
+    target(b.key(), "button", w, h, h * 0.24)
         .label(b.legend().replace('\n', " / "))
         .on_drag(move |s: &mut State, d, _| match d.phase {
-            Phase::Down => {
-                d.data = s.button_down(b).map_or(-1., |id| id as f32);
-            }
-            Phase::Up => {
-                s.button_up((d.data >= 0.).then_some(d.data as i32));
-            }
+            Phase::Down => s.button_down(b),
+            Phase::Up => s.button_up(b),
             _ => (),
         })
         .on_key(move |s: &mut State, k, _| {
             if matches!(k.key, Key::Enter) || matches!(&k.key, Key::Text(t) if t == " ") {
-                let held = s.button_down(b);
-                s.button_up(held);
+                s.button_down(b);
+                s.button_up(b);
                 true
             } else {
                 false
             }
-        });
-    if !b.help(profile).is_empty() {
-        el = el.help(b.help(profile));
-    }
-    el
+        })
 }
 
 pub fn encoder_key(id: usize) -> String {
@@ -219,12 +211,8 @@ pub fn key(k: i32, s: &State, w: f32, h: f32) -> El {
         .label(note_name(s.key_pitch(k)))
         .checked(s.key_lit(k))
         .on_drag(move |s: &mut State, d, _| match d.phase {
-            Phase::Down => {
-                let note = s.key_note(k);
-                d.data = note as f32;
-                s.key(note, true);
-            }
-            Phase::Up => s.key(d.data as i32, false),
+            Phase::Down => s.key(k, true),
+            Phase::Up => s.key(k, false),
             _ => (),
         })
         .on_key(

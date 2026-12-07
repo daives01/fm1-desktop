@@ -14,7 +14,6 @@ use crate::{
         stream::Stream,
         wire::{self, Counters, Reply},
     },
-    session::letterbox,
 };
 use anyhow::{Context, Result, bail, ensure};
 use midir::{Ignore, MidiInput, MidiOutput};
@@ -35,18 +34,11 @@ fn firmware_frames(path: &Path, count: usize) -> Result<Timeline> {
     play(&mut fw)?;
     let mut audio = [[0.; 2]; BLOCK];
     let mut frames: Timeline = Vec::new();
-    let mut has_link_screen = false;
     for draw in 0..count as u32 * 8 {
         for _ in 0..6 {
             fw.audio(&mut audio)?;
         }
-        let picture = fw.picture()?;
-        has_link_screen |= picture.link.is_some();
-        let Some(frame) = picture
-            .link
-            .map(Frame::from)
-            .or_else(|| (!has_link_screen).then(|| letterbox(&picture.screen)))
-        else {
+        let Some(frame) = fw.picture()?.link.map(Frame::from) else {
             continue;
         };
         if frames.last().is_none_or(|(_, last)| *last != frame) {
@@ -183,7 +175,7 @@ fn hex(bytes: &[u8]) -> String {
 pub fn trace(args: &[String]) -> Result<()> {
     let (dir, rest) = args
         .split_first()
-        .context("Usage: fm1-desktop link-trace DIR [FIRMWARE.wasm]")?;
+        .context("Usage: fm1-desktop link-trace DIR [FIRMWARE.fwsc]")?;
     let dir = PathBuf::from(dir);
     std::fs::create_dir_all(&dir)?;
     let mut frames = workload(rest)?;

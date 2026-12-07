@@ -178,7 +178,6 @@ type Route = Arc<Mutex<Option<Controls>>>;
 enum Command {
     Frame(Frame),
     Mirror(bool),
-    Octave(i32),
     Reply(Arc<str>, wire::Reply),
     Stop,
 }
@@ -250,10 +249,6 @@ impl Midi {
 
     pub fn mirror(&self, on: bool) {
         let _ = self.commands.send(Command::Mirror(on));
-    }
-
-    pub fn octave(&self, octave: i32) {
-        let _ = self.commands.send(Command::Octave(octave));
     }
 
     pub fn status(&self) -> Status {
@@ -346,13 +341,6 @@ impl<P: Ports> Hub<P> {
                 self.mirror = on;
                 if !on {
                     self.output = None;
-                }
-            }
-            Command::Octave(octave) => {
-                if let Some(output) = &mut self.output
-                    && self.display.protocol() == Protocol::Frames
-                {
-                    P::send(&mut output.sending, &wire::octave(octave));
                 }
             }
             Command::Reply(source, reply) => {

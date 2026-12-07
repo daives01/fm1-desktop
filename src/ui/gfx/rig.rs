@@ -343,7 +343,7 @@ fn button(
     };
     let down = press((1, b as i32), target);
     let mut part = Part::new(mesh, [at[0], at[1], -down], 2., rubber, 0.6);
-    part.mat[2] = f32::from(u8::from(s.button_lit(b)));
+    part.mat[2] = f32::from(u8::from(s.button_pressed(b)));
     part.p2 = [0., 1., 0., 0.];
     part
 }
@@ -372,7 +372,7 @@ mod tests {
         let mut s = State::new();
         s.library.entries = (0..2)
             .map(|i| Entry {
-                path: format!("{i}.wasm").into(),
+                path: format!("{i}.fwsc").into(),
                 name: i.to_string(),
                 key: i.to_string(),
                 search: String::new(),

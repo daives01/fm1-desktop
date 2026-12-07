@@ -3,12 +3,7 @@ use super::{
     controls::{BLOCK, Button},
     scene::KNOBS,
 };
-use crate::{
-    catalog::Entry,
-    firmware::{HEIGHT, WIDTH},
-    fs, hub, paths,
-    session::Tone,
-};
+use crate::{catalog::Entry, diag, fs, hub, paths, session::Tone};
 use sha2::{Digest, Sha256};
 use std::{
     path::PathBuf,
@@ -26,17 +21,33 @@ struct Pinned {
     sha256: &'static str,
 }
 
-const SLOOPS: [Pinned; 2] = [
-    Pinned {
-        file: "sloop-2.8.5.wasm",
-        url: "https://play.thefirmwarehub.com/firmware/sloop.wasm?v=da93c3d17d",
-        sha256: "da93c3d17d0404f123c6fbaae69633153c833a2e46821ae3bd6fabff2792cc42",
-    },
-    Pinned {
-        file: "sloop-2.8.5.fwsc",
-        url: "https://thefirmwarehub.com/fw/sloop-2.8.5.fwsc",
-        sha256: "b0446effb840740a3aa5c386ce004e79334e4f833d48d82a9eb5edbfde92ae67",
-    },
+const SLOOP: Pinned = Pinned {
+    file: "sloop-2.8.5.fwsc",
+    url: "https://thefirmwarehub.com/fw/sloop-2.8.5.fwsc",
+    sha256: "b0446effb840740a3aa5c386ce004e79334e4f833d48d82a9eb5edbfde92ae67",
+};
+
+const BOOT_SCREEN: u64 = 0xc079_6b08_4180_91db;
+const SCREENS: [(&str, u64); 19] = [
+    ("SELECT", 0xc3a2_7d20_7d1c_9220),
+    ("PRESETS", 0xe593_bbea_ff44_b683),
+    ("ALGORITHM", 0xc07a_aca1_f446_01a9),
+    ("KNOB1", 0x613a_7afd_b271_bc0f),
+    ("KNOB2", 0x5347_d945_3576_7df4),
+    ("KNOB3", 0x44e2_80ac_36a8_479d),
+    ("KNOB4", 0x9247_e808_df57_32f3),
+    ("FX", 0x54c4_8da9_6d18_1edb),
+    ("SEL", 0x1721_a8cd_22cd_8160),
+    ("ENV", 0x9e83_c406_894b_2351),
+    ("LFO", 0x04d0_4c50_962f_3ff3),
+    ("EDIT", 0x0c0d_3117_2c8f_d999),
+    ("GLO", 0xcba2_4c7f_1ce4_467d),
+    ("HOME", 0x6e7b_8d7d_1081_5537),
+    ("SAVE", 0x8c83_4e0d_4137_a928),
+    ("ARP", 0x18d7_c9df_d7e4_fb3f),
+    ("SEQ", 0x4b77_c3bd_9409_1fd9),
+    ("PLAY\nSTOP", 0x7cfb_ab84_e67a_9842),
+    ("REC", 0x69e9_1fbb_53a1_82ea),
 ];
 
 const RATE: f32 = 48_000.;
@@ -77,7 +88,8 @@ struct Bench {
 }
 
 impl Bench {
-    fn boot(firmware: &Pinned) -> Self {
+    fn boot() -> Self {
+        let firmware = &SLOOP;
         let saves = std::env::temp_dir().join(format!(
             "fm1-e2e-{}-{}",
             std::process::id(),
@@ -128,17 +140,17 @@ impl Bench {
     }
 
     fn tap(&mut self, button: Button) {
-        let held = self.s.button_down(button);
+        self.s.button_down(button);
         self.wait(0.1);
-        self.s.button_up(held);
+        self.s.button_up(button);
         self.wait(0.2);
     }
 
     fn hold(&mut self, button: Button, during: impl FnOnce(&mut Self)) {
-        let held = self.s.button_down(button);
+        self.s.button_down(button);
         self.wait(0.2);
         during(self);
-        self.s.button_up(held);
+        self.s.button_up(button);
         self.wait(0.2);
     }
 
@@ -267,159 +279,110 @@ enum Act {
     Tap(Button),
 }
 
-struct Seen {
-    before: Vec<u16>,
-    after: Vec<u16>,
-}
-
-impl Seen {
-    fn changed(&self) -> Vec<bool> {
-        let mut cells = vec![false; (WIDTH / 8) * (HEIGHT / 8)];
-        for (i, (a, b)) in self.before.iter().zip(&self.after).enumerate() {
-            if a != b {
-                cells[(i / WIDTH / 8) * (WIDTH / 8) + (i % WIDTH) / 8] = true;
-            }
-        }
-        cells
-    }
-
-    fn ink(&self) -> Vec<bool> {
-        self.after
-            .iter()
-            .map(|&p| {
-                (p >> 11) * 255 / 31 > 150
-                    || ((p >> 5) & 63) * 255 / 63 > 150
-                    || (p & 31) * 255 / 31 > 150
-            })
-            .collect()
-    }
-}
-
-fn overlap(a: &[bool], b: &[bool]) -> f32 {
-    let count = |cells: &[bool]| cells.iter().filter(|c| **c).count();
-    let both = a.iter().zip(b).filter(|(a, b)| **a && **b).count();
-    both as f32 / count(a).min(count(b)).max(1) as f32
-}
-
-fn likeness(act: Act, vibe: &Seen, fm1: &Seen) -> f32 {
-    match act {
-        Act::Turn(_) => overlap(&vibe.changed(), &fm1.changed()),
-        Act::Tap(_) => {
-            let differ = vibe
-                .ink()
-                .iter()
-                .zip(fm1.ink())
-                .filter(|(a, b)| **a != *b)
-                .count();
-            -(differ as f32)
+impl Act {
+    fn label(self) -> &'static str {
+        match self {
+            Act::Turn(knob) => knob,
+            Act::Tap(button) => button.legend(),
         }
     }
 }
 
 #[test]
-fn every_knob_and_button_does_the_same_in_both_sloop_builds() {
+fn every_knob_and_button_shows_its_own_page_on_sloop() {
     let knobs = KNOBS
         .iter()
         .filter(|k| k.4.is_some())
         .map(|k| Act::Turn(k.3));
     let buttons = BLOCK.into_iter().flatten().map(Act::Tap);
     let acts: Vec<Act> = knobs.chain(buttons).collect();
-    let runs: Vec<(&Pinned, Act)> = SLOOPS
-        .iter()
-        .flat_map(|fw| acts.iter().map(move |&a| (fw, a)))
-        .collect();
-    let seen = each(&runs, |&(firmware, act)| {
-        let mut bench = Bench::boot(firmware);
-        let before = bench.screen();
+    assert_eq!(acts.len(), SCREENS.len());
+    let expected = |label: &str| SCREENS.iter().find(|s| s.0 == label).map(|s| s.1);
+    let seen = each(&acts, |&act| {
+        let mut bench = Bench::boot();
+        let before = diag::fnv(&bench.screen());
         match act {
             Act::Turn(knob) => bench.turn(knob, 1),
             Act::Tap(button) => bench.tap(button),
         }
         bench.wait(0.3);
-        Seen {
-            before,
-            after: bench.screen(),
-        }
+        (before, diag::fnv(&bench.screen()))
     });
-    let (vibe, fm1) = seen.split_at(acts.len());
     let mut wrong = Vec::new();
-    for (i, &act) in acts.iter().enumerate() {
-        assert!(fm1[i].changed().contains(&true), "{act:?} changes nothing");
-        let kind = |other: Act| std::mem::discriminant(&other) == std::mem::discriminant(&act);
-        let closest = (0..acts.len())
-            .filter(|&j| kind(acts[j]))
-            .max_by(|&a, &b| {
-                likeness(act, &vibe[i], &fm1[a]).total_cmp(&likeness(act, &vibe[i], &fm1[b]))
-            })
-            .unwrap();
-        if closest != i {
-            wrong.push(format!(
-                "{act:?} on VIBE does what {:?} does on the FM-1",
-                acts[closest]
-            ));
+    for (act, &(before, after)) in acts.iter().zip(&seen) {
+        let label = act.label();
+        assert_eq!(before, BOOT_SCREEN, "SLOOP booted to a different screen");
+        if expected(label) == Some(after) {
+            continue;
         }
+        wrong.push(match SCREENS.iter().find(|s| s.1 == after) {
+            Some((other, _)) => format!("{label} does what {other} does"),
+            None if after == before => format!("{label} changes nothing"),
+            None => format!("{label} shows a screen no control showed"),
+        });
     }
-    assert!(wrong.is_empty(), "{wrong:#?}");
+    let observed: Vec<String> = acts
+        .iter()
+        .zip(&seen)
+        .map(|(act, (_, after))| format!("({:?}, {:#x}),", act.label(), after))
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{wrong:#?}\nIf SLOOP or the emulator changed on purpose, check each control's page by hand \
+         (fm1-desktop run with --screen-at) and record these screens:\n{}",
+        observed.join("\n")
+    );
 }
 
 #[test]
-fn keys_and_octave_controls_play_the_hardware_pitch_in_both_sloop_builds() {
-    each(&SLOOPS, |firmware| {
-        let mut bench = Bench::boot(firmware);
-        let expect = |bench: &mut Bench, octave: i32, after: &str| {
-            let heard = bench.pitch_of("a");
-            let wanted = C2 * 2f32.powi(octave);
-            assert!(
-                near(heard, wanted),
-                "{}: {after}: {heard:.1} Hz, not {wanted:.1}",
-                firmware.file
-            );
-        };
-        expect(&mut bench, 0, "the A key");
-        let heard = bench.pitch_of("'");
-        let wanted = C2 * 2f32.powf(17. / 12.);
+fn keys_and_octave_controls_play_the_hardware_pitch() {
+    let mut bench = Bench::boot();
+    let expect = |bench: &mut Bench, octave: i32, after: &str| {
+        let heard = bench.pitch_of("a");
+        let wanted = C2 * 2f32.powi(octave);
         assert!(
             near(heard, wanted),
-            "{}: the ' key: {heard:.1} Hz, not {wanted:.1}",
-            firmware.file
+            "{after}: {heard:.1} Hz, not {wanted:.1}"
         );
-        bench.tap(Button::OctUp);
-        expect(&mut bench, 1, "OCT+");
-        bench.typed("x");
-        expect(&mut bench, 2, "x");
-        bench.typed("z");
-        bench.typed("z");
-        expect(&mut bench, 0, "z z");
-        bench.tap(Button::OctDown);
-        expect(&mut bench, -1, "OCT-");
-    });
+    };
+    expect(&mut bench, 0, "the A key");
+    let heard = bench.pitch_of("'");
+    let wanted = C2 * 2f32.powf(17. / 12.);
+    assert!(
+        near(heard, wanted),
+        "the ' key: {heard:.1} Hz, not {wanted:.1}"
+    );
+    bench.tap(Button::OctUp);
+    expect(&mut bench, 1, "OCT+");
+    bench.typed("x");
+    expect(&mut bench, 2, "x");
+    bench.typed("z");
+    bench.typed("z");
+    expect(&mut bench, 0, "z z");
+    bench.tap(Button::OctDown);
+    expect(&mut bench, -1, "OCT-");
 }
 
 #[test]
 fn a_beat_programmed_on_the_panel_plays_again_after_reopening() {
-    each(&SLOOPS, |firmware| {
-        let mut bench = Bench::boot(firmware);
-        bench.turn("ALGORITHM", 3);
-        bench.pill(WHITE_KEYS[0]);
-        bench.hold(Button::Seq, |bench| {
-            for step in [0, 4, 8, 12] {
-                bench.pill(WHITE_KEYS[step]);
-            }
-        });
-        let beat = |bench: &mut Bench, when: &str| {
-            let kicks = bench.bar();
-            let gaps: Vec<f32> = kicks.windows(2).map(|w| w[1] - w[0]).collect();
-            assert!(
-                kicks.len() == 4
-                    && kicks[0] < 0.1
-                    && gaps.iter().all(|&g| (g - 2. / 3.).abs() < 0.02),
-                "{} {when}: kicks at {kicks:?}, not every 2/3 s at 90 BPM",
-                firmware.file
-            );
-        };
-        beat(&mut bench, "as programmed");
-        bench.wait_until(22.);
-        bench.reopen();
-        beat(&mut bench, "after reopening");
+    let mut bench = Bench::boot();
+    bench.turn("ALGORITHM", 3);
+    bench.pill(WHITE_KEYS[0]);
+    bench.hold(Button::Seq, |bench| {
+        for step in [0, 4, 8, 12] {
+            bench.pill(WHITE_KEYS[step]);
+        }
     });
+    let beat = |bench: &mut Bench, when: &str| {
+        let kicks = bench.bar();
+        let gaps: Vec<f32> = kicks.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(
+            kicks.len() == 4 && kicks[0] < 0.1 && gaps.iter().all(|&g| (g - 2. / 3.).abs() < 0.02),
+            "{when}: kicks at {kicks:?}, not every 2/3 s at 90 BPM"
+        );
+    };
+    beat(&mut bench, "as programmed");
+    bench.wait_until(22.);
+    bench.reopen();
+    beat(&mut bench, "after reopening");
 }

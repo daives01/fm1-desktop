@@ -1,10 +1,10 @@
 mod flash;
 mod panel;
 
-use super::{BLOCK, HEIGHT, Host, Input, Picture, WIDTH, abi::LINK_SIDE, ms};
+use super::{BLOCK, HEIGHT, Host, Input, Picture, WIDTH, ms};
 use crate::{
     diag::{Diag, Event},
-    firmware::Fault,
+    link::SIDE as LINK_SIDE,
 };
 use anyhow::{Result, anyhow, bail, ensure};
 use flash::Flash;
@@ -64,7 +64,7 @@ impl Native {
             .map_err(|_| anyhow!("The emulator failed to start the firmware"))?;
         let flash = Flash::open(host.dir());
         if let Err(error) = flash.restore(&mut machine) {
-            diag.emit(Event::Error(&Fault::of(&error)));
+            diag.emit(Event::Error(&format!("{error:#}")));
         }
         diag.emit(Event::Boot {
             phase: "init",
@@ -96,9 +96,8 @@ impl Native {
         })
     }
 
-    pub fn set_rate(&mut self, rate: u32) -> bool {
+    pub fn set_rate(&mut self, rate: u32) {
         self.step = f64::from(SOURCE_RATE) / f64::from(rate);
-        true
     }
 
     pub fn input(&mut self, input: Input) -> Result<()> {
@@ -147,7 +146,6 @@ impl Native {
         Ok(Picture {
             screen: self.screen.clone(),
             link,
-            stage: None,
         })
     }
 

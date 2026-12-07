@@ -19,7 +19,6 @@ mod hub;
 mod link;
 #[cfg(not(target_arch = "wasm32"))]
 mod link_tools;
-mod media;
 mod midi;
 mod paths;
 #[cfg(not(target_arch = "wasm32"))]

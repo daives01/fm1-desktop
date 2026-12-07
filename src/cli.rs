@@ -69,15 +69,8 @@ fn hub_command(args: &[String]) -> Result<()> {
                     Some(_) => "installed",
                 };
                 println!(
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                    item.id,
-                    item.source().name(),
-                    item.version,
-                    item.installs,
-                    item.kind,
-                    item.author,
-                    status,
-                    item.name
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    item.id, item.version, item.installs, item.kind, item.author, status, item.name
                 );
             }
         }
@@ -117,17 +110,7 @@ pub const KEY_UP: Input = Input::Key {
     velocity: 0.,
 };
 
-pub const PLAY: [Input; 6] = [
-    Input::Pad {
-        id: 0,
-        down: true,
-        velocity: 0.8,
-    },
-    Input::Pad {
-        id: 0,
-        down: false,
-        velocity: 0.,
-    },
+pub const PLAY: [Input; 4] = [
     Input::Button { id: 23, down: true },
     Input::Button {
         id: 23,
@@ -178,7 +161,7 @@ fn replay(paths: Vec<PathBuf>) -> Result<()> {
                 fw.input(KEY_UP)?;
             }
         }
-        fw.save()?;
+        fw.flush()?;
         durations.sort();
         let p95 = durations[durations.len() * 95 / 100];
         println!(
@@ -226,7 +209,7 @@ fn live(paths: &[String]) -> Result<()> {
             s.take().status
         );
         let first = start.elapsed();
-        for input in &PLAY[..5] {
+        for input in &PLAY[..3] {
             s.event(*input);
         }
         thread::sleep(Duration::from_millis(500));
@@ -269,33 +252,24 @@ fn serve(args: &[String]) -> Result<()> {
     service.firmware(&name.to_string_lossy());
     service.library([&*name.to_string_lossy()].into_iter(), Some(0));
     let until = seconds.map(|s| Instant::now() + Duration::from_secs_f64(s));
-    let mut running = None;
-    let mut session = None;
+    let output =
+        |service: &crate::bridge::Service| service.sink().map_or(Output::Silent, Output::Bridge);
+    let mut running = service.attached();
+    let session = Session::start(
+        path.into(),
+        None,
+        output(&service),
+        Box::new(|_| {}),
+        Arc::new(|| {}),
+        diag.clone(),
+    );
+    service.route(session.controls());
     while until.is_none_or(|until| Instant::now() < until) {
-        let output = |service: &crate::bridge::Service| {
-            service.sink().map_or(Output::Silent, Output::Bridge)
-        };
-        let refused = session.as_ref().is_some_and(Session::needs_restart);
-        if running != Some(service.attached()) && !refused {
-            running = Some(service.attached());
-            if let Some(session) = &session {
-                session.switch_output(output(&service));
-            }
+        if running != service.attached() {
+            running = service.attached();
+            session.switch_output(output(&service));
         }
-        if session.is_none() || refused {
-            let output = output(&service);
-            running = Some(service.attached());
-            session = Some(Session::start(
-                path.into(),
-                session.take(),
-                output,
-                Box::new(|_| {}),
-                Arc::new(|| {}),
-                diag.clone(),
-            ));
-            service.route(session.as_ref().and_then(Session::controls));
-        }
-        if let Some(rgba) = session.as_ref().and_then(|s| s.take().rgba) {
+        if let Some(rgba) = session.take().rgba {
             service.frame(&rgba);
         }
         thread::sleep(Duration::from_millis(20));

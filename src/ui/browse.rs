@@ -97,37 +97,17 @@ impl Browse {
                 entry("pad-garden", "Pad Garden", "ola", "ambient", "0.3", 41),
             ],
         });
-        let web = |id: &str, name: &str, version: &str, kind: &str| {
-            serde_json::json!({
-                "id": id, "name": name, "version": version, "kind": kind, "author": "web",
-                "installs": 200, "file": format!("firmware/{id}.wasm?v=20261203125136"),
-            })
-        };
-        let web = serde_json::json!([
-            web("felucca-vibe", "Felucca", "1.8.4", "synth"),
-            web("atek303", "ATEK-303", "1.6.1", "bass"),
-            web("echofield-vibe", "ECHOFIELD", "1.0.0", "synth"),
-        ]);
-        let installed = |source, version: &str, stamp: &str| hub::Installed {
-            source,
+        let installed = |version: &str| hub::Installed {
             version: version.into(),
             sha256: "0".repeat(64),
-            stamp: stamp.into(),
         };
         Self {
             open: true,
-            catalog: hub::Catalog::parse(value.to_string().as_bytes(), web.to_string().as_bytes())
-                .unwrap_or_default(),
+            catalog: hub::Catalog::parse(value.to_string().as_bytes()).unwrap_or_default(),
             installed: BTreeMap::from([
-                (
-                    "felucca".into(),
-                    installed(hub::Source::Wasm, "1.8.0", "20261101000000"),
-                ),
-                ("zp12".into(), installed(hub::Source::Native, "3.0", "")),
-                (
-                    "atek303".into(),
-                    installed(hub::Source::Wasm, "1.6.1", "20261203125136"),
-                ),
+                ("felucca".into(), installed("1.8.0")),
+                ("zp12".into(), installed("3.0")),
+                ("atek303".into(), installed("1.6.1")),
             ]),
             queued: vec!["jiant".into()],
             expanded: Some("atek303".into()),

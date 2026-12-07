@@ -7,8 +7,6 @@ mod web;
 #[cfg(target_arch = "wasm32")]
 mod web_audio;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use engine::letterbox;
 pub use engine::{Display, Silent, Sink};
 #[cfg(not(target_arch = "wasm32"))]
 pub use record::Wav;
@@ -20,8 +18,7 @@ use web_time::Instant;
 use crate::{
     catalog,
     diag::{Diag, Event},
-    firmware::{self, Fault, Files, Firmware, Host, Input, Profile},
-    media::Media,
+    firmware::{Firmware, Host, Input},
     midi::Controls,
     paths, session_log,
 };
@@ -76,7 +73,7 @@ impl Status {
     }
 
     pub fn fault(error: &anyhow::Error) -> Self {
-        Self::new(Tone::Fault, Fault::of(error).message)
+        Self::new(Tone::Fault, format!("{error:#}"))
     }
 }
 
@@ -85,11 +82,7 @@ pub struct Updates {
     pub rgba: Option<Vec<u8>>,
     pub device: Option<Vec<u8>>,
     pub status: Option<Status>,
-    pub stage_size: Option<(u32, u32)>,
-    pub stage: Option<Vec<u8>>,
-    pub parameters: Option<Vec<firmware::Parameter>>,
     pub recording: Vec<Note>,
-    pub profile: Option<Profile>,
 }
 
 #[derive(Default)]
@@ -130,7 +123,6 @@ pub struct Shared {
     pub meters: Meters,
     record: Mutex<Option<Command>>,
     output: Mutex<Option<Output>>,
-    restart: AtomicBool,
     stop: AtomicBool,
     panic: Arc<AtomicBool>,
     audio_open: AtomicBool,
@@ -147,7 +139,6 @@ impl Shared {
             meters: Meters::default(),
             record: Mutex::default(),
             output: Mutex::default(),
-            restart: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             panic: Arc::default(),
             audio_open: AtomicBool::new(false),
@@ -258,7 +249,7 @@ impl Session {
     pub fn inline(path: &Path, saves: Option<&Path>, diag: Diag) -> Result<Self> {
         let bytes = catalog::bytes(path)?;
         let host = match saves {
-            Some(dir) => Host::new(Files::open(dir)?, Media::default()),
+            Some(dir) => Host::open(dir)?,
             None => Host::detached(),
         };
         let shared = Shared::new(Arc::new(|| {}), diag);
@@ -344,21 +335,13 @@ impl Session {
         }
     }
 
-    pub fn needs_restart(&self) -> bool {
-        self.shared.restart.load(Relaxed)
-    }
-
     pub fn take(&self) -> Updates {
         let mut updates = self.shared.updates();
         Updates {
             rgba: updates.rgba.take(),
             device: updates.device.take(),
             status: updates.status.take(),
-            stage_size: updates.stage_size,
-            stage: updates.stage.take(),
-            parameters: updates.parameters.take(),
             recording: std::mem::take(&mut updates.recording),
-            profile: updates.profile.take(),
         }
     }
 
@@ -445,7 +428,7 @@ fn work(
         run(engine, shared, rx)
     });
     if let Err(e) = result {
-        shared.diag.emit(Event::Error(&Fault::of(&e)));
+        shared.diag.emit(Event::Error(&format!("{e:#}")));
         shared.status(Status::fault(&e));
     }
     shared.stop.store(true, Relaxed);
@@ -513,8 +496,7 @@ fn open(output: Output, shared: &Arc<Shared>) -> Opened {
 fn boot(path: &Path, sink: Box<dyn Sink>, shared: &Arc<Shared>) -> Result<Engine> {
     let began = Instant::now();
     let bytes = catalog::bytes(path)?;
-    let files = Files::open(&catalog::state(paths::home(), path, &bytes))?;
-    let host = Host::new(files, Media::index(paths::media()));
+    let host = Host::open(&catalog::state(paths::home(), path, &bytes))?;
     let engine = engine(&bytes, host, sink, shared, Instant::now())?;
     session_log::write(format_args!("Firmware booted in {:.0} ms", ms(began)));
     Ok(engine)
@@ -528,7 +510,6 @@ fn engine(
     now: Instant,
 ) -> Result<Engine> {
     let fw = Firmware::boot(bytes, host.with_diag(shared.diag.clone()), sink.rate())?;
-    shared.updates().profile = Some(Profile::of(bytes));
     Ok(Engine::new(fw, sink, shared.clone(), now))
 }
 
@@ -612,19 +593,15 @@ fn run(mut engine: Engine, shared: &Arc<Shared>, rx: &Receiver<Input>) -> Result
         let pending = shared.output.lock().unwrap().take();
         if let Some(output) = pending {
             let opened = open(output, shared);
-            if engine.switch(
+            shared
+                .audio_open
+                .store(opened.kind != Kind::Silent, Relaxed);
+            engine.switch(
                 opened.sink,
                 opened.kind.name(),
                 opened.status,
                 Instant::now(),
-            ) {
-                shared
-                    .audio_open
-                    .store(opened.kind != Kind::Silent, Relaxed);
-            } else {
-                shared.restart.store(true, Relaxed);
-                shared.status(Status::new(Tone::Busy, "Restarting for a new sample rate…"));
-            }
+            );
         }
         let next = engine.step(Instant::now())?;
         match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {

@@ -3,8 +3,7 @@
 use crate::{
     catalog,
     diag::{self, Diag, Event, Script, Target},
-    firmware::{Fault, Files, HEIGHT, Host, WIDTH},
-    media::Media,
+    firmware::{HEIGHT, Host, WIDTH},
     session::{Format, Offline, Silent, Sink, Wav},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -18,10 +17,9 @@ use std::{
 
 const RATE: u32 = 48_000;
 const SLICE: f64 = 0.01;
-const USAGE: &str =
-    "Usage: fm1-desktop run FIRMWARE.wasm|.fwsc [--for SECONDS] [--script FILE.json]
+const USAGE: &str = "Usage: fm1-desktop run FIRMWARE.fwsc [--for SECONDS] [--script FILE.json]
     [--out DIR] [--events FILE.ndjson|-] [--screen-at T,T,...|end] [--wav FILE.wav]
-    [--state DIR] [--media DIR] [--realtime] [--timeout SECONDS]";
+    [--state DIR] [--realtime] [--timeout SECONDS]";
 
 struct Options {
     firmware: PathBuf,
@@ -32,7 +30,6 @@ struct Options {
     screens: Vec<f64>,
     wav: Option<PathBuf>,
     state: Option<PathBuf>,
-    media: Option<PathBuf>,
     realtime: bool,
     timeout: Duration,
 }
@@ -77,30 +74,25 @@ pub fn main(args: &[String]) -> Result<()> {
             totals,
         });
         eprintln!(
-            "ok {t:.3} s · {} blocks · peak {:.3} · {} frames · {} logs · {} inputs · {} stores",
-            totals.blocks, totals.peak, totals.frames, totals.logs, totals.inputs, totals.stores
+            "ok {t:.3} s · {} blocks · peak {:.3} · {} frames · {} logs · {} inputs",
+            totals.blocks, totals.peak, totals.frames, totals.logs, totals.inputs
         );
         return Ok(());
     };
-    let fault = Fault::of(&error);
+    let message = format!("{error:#}");
     let reason = if error.is::<TimedOut>() {
         "timeout"
-    } else if fault.trap.is_some() {
-        "trap"
     } else {
         "error"
     };
-    diag.emit(Event::Error(&fault));
+    diag.emit(Event::Error(&message));
     diag.emit(Event::Exit {
         ok: false,
         reason,
-        message: Some(&fault.message),
+        message: Some(&message),
         totals: diag.digest().totals,
     });
-    for frame in fault.backtrace.iter().take(8) {
-        eprintln!("  at {frame}");
-    }
-    Err(anyhow!("{reason} at {t:.3} s: {}", fault.message))
+    Err(anyhow!("{reason} at {t:.3} s: {message}"))
 }
 
 impl Options {
@@ -114,7 +106,6 @@ impl Options {
         let mut screens = None;
         let mut wav = None;
         let mut state = None;
-        let mut media = None;
         let mut realtime = false;
         let mut timeout = 120.;
         while let Some(arg) = args.next() {
@@ -136,7 +127,6 @@ impl Options {
                 "--screen-at" => screens = Some(value()?.clone()),
                 "--wav" => wav = Some(PathBuf::from(value()?)),
                 "--state" => state = Some(PathBuf::from(value()?)),
-                "--media" => media = Some(PathBuf::from(value()?)),
                 "--realtime" => realtime = true,
                 "--timeout" => timeout = number(value()?)?,
                 flag if flag.starts_with("--") => bail!("Unknown option {flag}"),
@@ -184,7 +174,6 @@ impl Options {
             screens,
             wav,
             state,
-            media,
             realtime,
             timeout: Duration::from_secs_f64(timeout),
         })
@@ -204,11 +193,7 @@ fn drive(options: &Options, state: &Path, diag: &Diag) -> Result<()> {
         firmware: &options.firmware,
     });
     let bytes = catalog::bytes(&options.firmware)?;
-    let media = options
-        .media
-        .as_deref()
-        .map_or_else(Media::default, Media::index);
-    let host = Host::new(Files::open(state)?, media).with_diag(diag.clone());
+    let host = Host::open(state)?.with_diag(diag.clone());
     if let Some(out) = &options.out {
         fs::create_dir_all(out)?;
     }
@@ -310,7 +295,7 @@ impl Sink for WavSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::firmware::fixtures;
+    use crate::firmware::fixture;
     use serde_json::{Value, json};
 
     fn pixel(path: &Path) -> Result<[u8; 3]> {
@@ -323,38 +308,41 @@ mod tests {
     }
 
     #[test]
-    fn a_scripted_run_records_stream_audio_and_screens_up_to_a_trap() -> Result<()> {
+    fn a_scripted_run_records_stream_audio_saves_and_screens_up_to_a_halt() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("fm1-run-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir)?;
-        let firmware = dir.join("synth.wasm");
-        fs::write(&firmware, fixtures::SYNTH)?;
+        let firmware = dir.join("synth.fwsc");
+        fs::write(&firmware, fixture::SYNTH)?;
         let script = dir.join("script.json");
         let steps = json!([
             {"at": 0.25, "note": 60, "for": 0.5},
-            {"at": 0.3, "param": 2, "value": 8},
-            {"at": 0.4, "button": 21, "for": 0.05},
-            {"at": 1.25, "button": 31},
+            {"at": 0.3, "encoder": 2, "steps": -1},
+            {"at": 0.4, "button": fixture::SAVE_BUTTON, "for": 0.05},
+            {"at": 2.25, "button": fixture::CRASH_BUTTON},
         ]);
         fs::write(&script, steps.to_string())?;
-        let out = dir.join("out");
+        let (out, state) = (dir.join("out"), dir.join("state"));
         let arg = |p: &Path| p.display().to_string();
         let args = [
             arg(&firmware),
             "--script".into(),
             arg(&script),
             "--for".into(),
-            "2".into(),
+            "3".into(),
             "--out".into(),
             arg(&out),
             "--screen-at".into(),
             "0.5,1".into(),
+            "--state".into(),
+            arg(&state),
         ];
         let error = main(&args).unwrap_err().to_string();
         assert!(
-            error.starts_with("trap at 1.250 s: vibe_wasm_event failed"),
+            error.starts_with("error at 2.250 s: Firmware halted"),
             "{error}"
         );
+        assert_eq!(fs::read(state.join("preset"))?, b"sound");
 
         let events: Vec<Value> = fs::read_to_string(out.join("events.ndjson"))?
             .lines()
@@ -373,13 +361,6 @@ mod tests {
             .collect::<Vec<_>>();
         let original = Script::parse(&steps.to_string())?;
         assert_eq!(Script::parse(&Value::from(replayed).to_string())?, original);
-        assert!(
-            of("param")
-                .iter()
-                .any(|p| p["name"] == "Steps" && p["value"] == 8.)
-        );
-        assert_eq!(of("store")[0]["name"], "preset");
-        assert_eq!(of("store")[0]["bytes"], 5);
         let stats = of("stats");
         assert_eq!(stats[0]["t"], 1.);
         assert_eq!(stats[0]["peak"], 0.5);
@@ -399,18 +380,16 @@ mod tests {
         assert_eq!(pixel(&out.join("screen-0.500.png"))?, [0, 0, 8]);
         assert_eq!(pixel(&out.join("screen-1.000.png"))?, [0, 0, 0]);
 
-        let error = of("error")[0];
-        assert_eq!(error["trap"], "UnreachableCodeReached");
         assert!(
-            error["backtrace"][0]
+            of("error")[0]["message"]
                 .as_str()
                 .unwrap()
-                .starts_with("crash @")
+                .contains("crash button")
         );
         let exit = events.last().unwrap();
         assert_eq!(
             (&exit["kind"], &exit["ok"], &exit["reason"], &exit["errors"]),
-            (&json!("exit"), &json!(false), &json!("trap"), &json!(1))
+            (&json!("exit"), &json!(false), &json!("error"), &json!(1))
         );
 
         let wav = fs::read(out.join("audio.wav"))?;

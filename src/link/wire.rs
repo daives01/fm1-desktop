@@ -9,7 +9,6 @@ const ACK: u8 = 0x0b;
 const LCD_CLOCK: u8 = 0x0c;
 const SHOWN: u8 = 0x0d;
 const STATS: u8 = 0x0e;
-const OCTAVE: u8 = 0x0f;
 const COUNTERS: usize = 10;
 pub const SEQUENCES: u16 = 1 << 14;
 const ENVELOPE: usize = HEADER.len() + 7 + 3 + 1;
@@ -98,10 +97,6 @@ pub fn hello() -> Vec<u8> {
 
 pub fn stats() -> Vec<u8> {
     message(STATS, &[])
-}
-
-pub fn octave(octave: i32) -> Vec<u8> {
-    message(OCTAVE, &[(64 + octave.clamp(-2, 2)) as u8])
 }
 
 pub fn lcd_clock(divider: u8) -> Vec<u8> {

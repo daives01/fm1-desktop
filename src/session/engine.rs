@@ -4,8 +4,8 @@ use super::{
 };
 use crate::{
     diag::{self, Event, Watch},
-    firmware::{self, BLOCK, Firmware, Input, Parameter},
-    link::{self, Frame},
+    firmware::{self, BLOCK, Firmware, Input},
+    link::Frame,
 };
 use anyhow::Result;
 use std::{
@@ -18,6 +18,8 @@ const DRAW_EVERY: Duration = Duration::from_micros(16_667);
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 const BLOCKS_PER_TURN: usize = 4;
 const LONGEST_CATCH_UP: Duration = Duration::from_millis(24);
+const KEYS: i32 = 27;
+const BUTTONS: i32 = 25;
 
 pub type Display = Box<dyn Fn(Frame) + Send>;
 
@@ -79,10 +81,7 @@ pub struct Engine {
     ahead: usize,
     draw_at: Instant,
     save_at: Instant,
-    linked: bool,
     screen: Vec<u16>,
-    stage: Vec<u16>,
-    params: Vec<Parameter>,
     recorder: Recorder,
 }
 
@@ -90,7 +89,6 @@ impl Engine {
     pub fn new(fw: Firmware, sink: Box<dyn Sink>, shared: Arc<Shared>, now: Instant) -> Self {
         let rate = sink.rate();
         let ahead = sink.ahead();
-        shared.updates().stage_size = fw.stage_size();
         Self {
             fw,
             pacing: Pacing::of(&*sink, now),
@@ -104,27 +102,16 @@ impl Engine {
             ahead,
             draw_at: now,
             save_at: now + SAVE_EVERY,
-            linked: false,
             screen: Vec::new(),
-            stage: Vec::new(),
-            params: Vec::new(),
             recorder: Recorder::new(rate),
         }
     }
 
-    pub fn switch(&mut self, sink: Box<dyn Sink>, name: &str, ready: Status, now: Instant) -> bool {
+    pub fn switch(&mut self, sink: Box<dyn Sink>, name: &str, ready: Status, now: Instant) {
         let rate = sink.rate();
-        let changed = rate != self.sink.rate();
-        let live = !changed || self.fw.set_rate(rate);
-        self.shared.diag.emit(Event::Output {
-            output: name,
-            rate,
-            switch: if live { "live" } else { "restart" },
-        });
-        if !live {
-            return false;
-        }
-        if changed {
+        self.shared.diag.emit(Event::Output { output: name, rate });
+        if rate != self.sink.rate() {
+            self.fw.set_rate(rate);
             self.stop_recording();
             self.recorder = Recorder::new(rate);
         }
@@ -133,7 +120,6 @@ impl Engine {
         self.ahead = sink.ahead();
         self.sink = sink;
         self.shared.status(ready);
-        true
     }
 
     pub fn display(mut self, display: Display) -> Self {
@@ -164,21 +150,14 @@ impl Engine {
         for note in 0..128 {
             self.fw.input(Input::midi(&[0x80, note, 0]))?;
         }
-        for id in 0..25 {
+        for id in 0..KEYS {
             self.fw.input(Input::Key {
                 id,
                 down: false,
                 velocity: 0.,
             })?;
         }
-        for id in 0..16 {
-            self.fw.input(Input::Pad {
-                id,
-                down: false,
-                velocity: 0.,
-            })?;
-        }
-        for id in 0..25 {
+        for id in 0..BUTTONS {
             self.fw.input(Input::Button { id, down: false })?;
         }
         for channel in 0..16 {
@@ -317,44 +296,23 @@ impl Engine {
         self.draw_at = now + DRAW_EVERY;
         let began = Instant::now();
         let pic = self.fw.picture()?;
-        let params = self.fw.parameters()?;
-        self.linked |= pic.link.is_some();
         let changed = self.screen != pic.screen;
         let device = pic.link.as_deref().map(firmware::rgba);
         let device_changed = device.is_some();
-        let link = pic
-            .link
-            .map(Frame::from)
-            .or_else(|| (!self.linked && changed).then(|| letterbox(&pic.screen)));
-        if let Some(link) = link {
-            (self.display)(link);
+        if let Some(link) = pic.link {
+            (self.display)(Frame::from(link));
         }
-        let stage = pic.stage.filter(|stage| *stage != self.stage);
-        let params_changed = params != self.params;
         if self.shared.diag.on() {
-            self.trace(changed, &pic.screen, &params);
+            self.trace(changed, &pic.screen);
         }
         {
             let mut updates = self.shared.updates();
-            if let Some(stage) = stage.as_ref() {
-                updates.stage = Some(firmware::rgba(stage));
-            }
-            if params_changed {
-                updates.parameters = Some(params.clone());
-            }
             if changed {
                 updates.rgba = Some(firmware::rgba(&pic.screen));
             }
             if device.is_some() {
                 updates.device = device;
             }
-        }
-        let stage_changed = stage.is_some();
-        if let Some(stage) = stage {
-            self.stage = stage;
-        }
-        if params_changed {
-            self.params = params;
         }
         if changed {
             self.screen = pic.screen;
@@ -372,22 +330,19 @@ impl Engine {
                 None => status.text,
             };
             self.shared.status(Status::new(status.tone, text));
-        } else if changed || stage_changed || params_changed || device_changed {
+        } else if changed || device_changed {
             (self.shared.wake)();
         }
         Ok(())
     }
 
-    fn trace(&mut self, changed: bool, screen: &[u16], params: &[Parameter]) {
+    fn trace(&mut self, changed: bool, screen: &[u16]) {
         let draws = self.watch.draw(changed);
         if changed {
             self.shared.diag.emit(Event::Frame {
                 hash: diag::fnv(screen),
                 draws,
             });
-        }
-        for p in params.iter().filter(|p| !self.params.contains(p)) {
-            self.shared.diag.emit(Event::Param(p));
         }
     }
 
@@ -396,7 +351,7 @@ impl Engine {
     }
 
     pub fn save(&mut self) -> Result<()> {
-        self.fw.save()
+        self.fw.flush()
     }
 }
 
@@ -406,25 +361,12 @@ impl Drop for Engine {
     }
 }
 
-pub fn letterbox(screen: &[u16]) -> Frame {
-    let top = (link::SIDE - firmware::HEIGHT / 2) / 2;
-    (0..link::PIXELS)
-        .map(|i| {
-            let (x, y) = (i % link::SIDE, i / link::SIDE);
-            y.checked_sub(top)
-                .filter(|row| *row < firmware::HEIGHT / 2)
-                .map_or(0, |row| screen[row * 2 * firmware::WIDTH + x * 2])
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         diag::Diag,
-        firmware::{Files, Host, fixtures},
-        media::Media,
+        firmware::{Host, fixture},
     };
     use std::{cell::RefCell, fs, rc::Rc, sync::atomic::AtomicUsize};
 
@@ -483,7 +425,7 @@ mod tests {
                 }),
                 Diag::default(),
             );
-            let fw = Firmware::boot(fixtures::SYNTH, host, 48000).unwrap();
+            let fw = Firmware::boot(fixture::SYNTH, host, 48000).unwrap();
             let t0 = Instant::now();
             let engine = Engine::new(fw, Box::new(Fake(device.clone())), shared.clone(), t0);
             Self {
@@ -569,11 +511,7 @@ mod tests {
             down: true,
             velocity: 1.,
         })?;
-        rig.engine.input(Input::Pad {
-            id: 2,
-            down: true,
-            velocity: 1.,
-        })?;
+        rig.engine.input(Input::Button { id: 2, down: true })?;
         rig.engine.draw(rig.t0)?;
         assert_eq!((held(&rig), counts(&rig)), (Some(3), (2, 2)));
 
@@ -584,8 +522,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_the_sink_keeps_the_firmware_and_refuses_a_new_rate_it_cannot_follow() -> Result<()>
-    {
+    fn switching_the_sink_keeps_the_firmware_running() -> Result<()> {
         let mut rig = Rig::new(Some(0), Host::detached());
         let held = |rig: &Rig| rig.shared.updates().rgba.take().map(|rgba| rgba[2] >> 3);
         let ready = || Status::new(Tone::Running, "Switched");
@@ -601,10 +538,8 @@ mod tests {
 
         let next = device(48000, Some(0));
         let now = rig.t0 + Duration::from_millis(10);
-        assert!(
-            rig.engine
-                .switch(Box::new(Fake(next.clone())), "bridge", ready(), now)
-        );
+        rig.engine
+            .switch(Box::new(Fake(next.clone())), "bridge", ready(), now);
         rig.engine.step(now)?;
         rig.engine.draw(now)?;
         assert_eq!(held(&rig), None);
@@ -620,14 +555,10 @@ mod tests {
         assert_eq!(held(&rig), Some(0));
 
         let other = device(44100, Some(0));
-        assert!(
-            !rig.engine
-                .switch(Box::new(Fake(other.clone())), "device", ready(), now)
-        );
-        let before = next.borrow().queued;
+        rig.engine
+            .switch(Box::new(Fake(other.clone())), "device", ready(), now);
         rig.engine.step(now)?;
-        assert!(next.borrow().queued >= before);
-        assert_eq!(other.borrow().queued, Some(0));
+        assert!(other.borrow().queued > Some(0));
         Ok(())
     }
 
@@ -635,9 +566,11 @@ mod tests {
     fn dirty_state_reaches_disk_on_the_two_second_cadence() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("fm1-engine-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let host = Host::new(Files::open(&dir)?, Media::default());
-        let mut rig = Rig::new(None, host);
-        rig.engine.input(Input::Button { id: 21, down: true })?;
+        let mut rig = Rig::new(None, Host::open(&dir)?);
+        rig.engine.input(Input::Button {
+            id: fixture::SAVE_BUTTON,
+            down: true,
+        })?;
         rig.engine.step(rig.t0 + Duration::from_secs(1))?;
         assert!(!dir.join("preset").exists());
         rig.engine.step(rig.t0 + Duration::from_secs(2))?;

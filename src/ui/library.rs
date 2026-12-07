@@ -41,7 +41,7 @@ pub fn import(tx: &mut rune::Tx) {
     tx.pick_files(
         FileDialogOptions {
             title: "Import firmware".into(),
-            filters: vec![("FM-1 firmware".into(), vec!["wasm".into(), "fwsc".into()])],
+            filters: vec![("FM-1 firmware".into(), vec!["fwsc".into()])],
             ..Default::default()
         },
         |s: &mut State, result, _| match result {
@@ -57,7 +57,7 @@ pub fn import(tx: &mut rune::Tx) {
     tx.open_files(
         FileDialogOptions {
             title: "Import firmware".into(),
-            filters: vec![("FM-1 firmware".into(), vec!["wasm".into(), "fwsc".into()])],
+            filters: vec![("FM-1 firmware".into(), vec!["fwsc".into()])],
             ..Default::default()
         },
         |s: &mut State, result, _| match result {
@@ -366,7 +366,7 @@ fn entries(s: &State) -> El {
     }
     if matches == 0 {
         let hint = if s.library.entries.is_empty() {
-            "No firmware yet. Get some from the Firmware Hub, import a .wasm or .fwsc file, or drop one anywhere.".to_string()
+            "No firmware yet. Get some from the Firmware Hub, import a .fwsc file, or drop one anywhere.".to_string()
         } else {
             format!("Nothing matches “{}”.", s.library.query.text.trim())
         };
@@ -413,7 +413,7 @@ fn library_footer(s: &State) -> El {
         .child(
             footer_button("import", "Import", &icons::PLUS)
                 .w(HALF)
-                .help("Import .wasm or .fwsc files, or drop them anywhere on the window")
+                .help("Import .fwsc files, or drop them anywhere on the window")
                 .on_press_tx(|_: &mut State, tx| import(tx)),
         )
         .child(
