@@ -1,0 +1,775 @@
+diff --git a/LICENSING.md b/LICENSING.md
+index eb4d0e9..10f7991 100644
+--- a/LICENSING.md
++++ b/LICENSING.md
+@@ -51,6 +51,7 @@ assets, is entirely governed by the GPL.
+ | klattsch by Tony Gies (<https://github.com/tgies/klattsch>): design reference for the VOICE (formant) engine; no code copied. Formant data from Klatt (1980) / Hillenbrand et al. (1995) | MIT (klattsch) | credit only |
+ | msfa by Google Inc. and Pascal Gauthier, from Dexed (<https://github.com/asb2m10/dexed>): the FM6 engine's synthesis (SLOOP 2.4), ported to integer C for Felucca 1.0 by Leo Kuroshita (Dexed itself is GPL-3.0; only msfa is used; the FM6 factory patches are Felucca's own) | Apache-2.0 | `firmware/src/fm6_core.c`, `LICENSES/Apache-2.0-msfa.txt` |
+ | DaisySP (Electrosmith, Emilie Gillet) and Rings' sympathetic strings (Emilie Gillet): the PHYS engine's models (SLOOP 2.5, from Felucca 1.0, ported to fixed point by Leo Kuroshita) | MIT | `firmware/src/phys_dsp.c`, `firmware/src/phys_symp.c` (the notice is in each file) |
++| Desktop mode (`firmware/src/desktop.c`, the `SLOOP_DESKTOP` parts of `usb.c`, `audio.c`, `main.c`): the Link frames receiver of FM-1 Desktop's connector, and the controller profile of VIBE FM Link by Sven Trogus (<https://github.com/zvenson/vibe-link>), written again for SLOOP's panel | GPL-3.0 | `firmware/src/desktop.c` |
+ | JieLi AC79 SDK: `uboot.boot`, `cfg_tool.bin`, `eq_cfg_hw.bin` are read from your SDK checkout at build time and placed in the package; no SDK files are in this tree | Apache-2.0 | <https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK> |
+ 
+ ## Contributions
+diff --git a/firmware/src/audio.c b/firmware/src/audio.c
+index d0c3286..0c6e2dd 100644
+--- a/firmware/src/audio.c
++++ b/firmware/src/audio.c
+@@ -59,6 +59,15 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S)
+     if (p & FM1_AUDIO_HALF) {
+         uint32_t half = fm1_audio_free_half(), b, us;
+         int32_t *o = &abuf[half * HALF_WORDS];
++#ifdef SLOOP_DESKTOP
++        if (desk_on) {                                  /* Desktop mode: SLOOP paused, silent (desktop.c) */
++            for (b = 0; b < HALF_WORDS; b++)
++                o[b] = 0;
++            fm1_audio_ack_half();
++            felucca_dbg.in_audio = 0;
++            return;
++        }
++#endif
+         if (shed_req) {
+             shed_req = 0;
+             shed_voice();
+diff --git a/firmware/src/desktop.c b/firmware/src/desktop.c
+new file mode 100644
+index 0000000..7a5d468
+--- /dev/null
++++ b/firmware/src/desktop.c
+@@ -0,0 +1,532 @@
++/* SPDX-License-Identifier: GPL-3.0-only */
++/* Desktop mode: SLOOP as the FM-1 Desktop Connector, without flashing another firmware.
++ * FM-1 Desktop (the Mac app) says hello over USB-MIDI (F0 7D 56 4C 08 F7, the Link frames protocol); SLOOP then
++ * pauses (the audio render stops, every part, pattern and setting stays as it is), the screen shows the
++ * computer's 240 x 240 frames and the keys, knobs, buttons and MASTER go out as MIDI in VIBE FM Link's controller
++ * profile. No frame for 3 s (the app quit, its mirror off), the cable out, or OCT- + OCT+ held 2 s: back to
++ * SLOOP as it was. After OCT- + OCT+ the hellos are ignored until they stop for 3 s (the mirror turned off).
++ * The framebuffer and the receive ring borrow the delay line (silent meanwhile, cleared on the way back).
++ *
++ * The receiver is FM-1 Desktop's connector (its firmware/link-frames.patch, link_frames.h: receiver version 2, as
++ * in connector 0.10; the legacy 02 pictures and the 01 page are left out). The controller profile is VIBE FM
++ * Link's (github.com/zvenson/vibe-link, Sven Trogus), written again for SLOOP's panel table:
++ *   keys       notes, channel 1, velocity 100, F3 + 12 x octave (OCT- / OCT+, -2..+2; CC 58 = 64 + octave)
++ *   knobs      CC 20-23 (KNOB 1-4), 24 SELECT, 25 ALGORITHM, 26 PRESETS: relative, two's complement, faster
++ *              turns count 2 / 3 / 6 a detent
++ *   MASTER     CC 7 (0..127)
++ *   buttons    CC 40 + Link id, 127 / 0: FX 42 SEL 43 ENV 44 LFO 45 EDIT 46 GLO 47 (tapped alone) HOME 48
++ *              SAVE 49 ARP 50 SEQ 51 PLAY 52 REC 53; SAVE + PLAY = 54, SAVE + OCT- / OCT+ = 56 / 57,
++ *              GLO + EDIT ENV LFO ARP FX SEQ = 60..65 */
++
++#define LF_SIDE 240u
++#define LF_PIXELS (LF_SIDE * LF_SIDE)
++#define LF_MSG 1024u                                    /* (the app's messages stay under 700 bytes) */
++#define LF_VERSION 2u
++#define LF_COLUMN 8u
++#define LF_FULL 0x3FFFFFFFu
++#define LF_BAUD 3u                                      /* 15 MHz, as the connector; the app may ask for more (0C) */
++#define lf_fb ((uint16_t *)(void *)dly_buf)
++
++static uint8_t lf_msg[LF_MSG], lf_data[LF_MSG];
++static uint32_t lf_mask[LF_SIDE];
++static uint16_t lf_slot[64];
++static uint32_t lf_token, lf_seq, lf_scan, lf_last_ms, lf_shown_seq;
++static uint8_t lf_synced, lf_show, lf_dirty;
++enum { LF_PRESENTS, LF_WINDOWS, LF_DMAS, LF_SENT, LF_UPDATES, LF_BYTES, LF_HELD, LF_PRESENT_US, LF_DECODE_US, LF_NOW, LF_COUNTERS };
++static uint32_t lf_count[LF_COUNTERS];
++static uint32_t lf_us(uint32_t since) { return (fm1_ticks() - since) / FM1_TICKS_PER_US; }
++static uint16_t lf_swap(uint32_t c) { return (uint16_t)((c >> 8 & 255u) | (c & 255u) << 8); }
++static uint32_t lf_hash(uint32_t c) { return ((c >> 11) * 3u + (c >> 5 & 63u) * 5u + (c & 31u) * 7u) & 63u; }
++
++static void lf_mark_all(void)
++{
++    for (uint32_t y = 0; y < LF_SIDE; y++)
++        lf_mask[y] = LF_FULL;
++    lf_dirty = 1;
++}
++
++static uint32_t lf_columns(uint32_t a, uint32_t b) { return (2u << (b / LF_COLUMN)) - (1u << (a / LF_COLUMN)); }
++
++static void lf_mark(uint32_t pos, uint32_t n)
++{
++    uint32_t end = pos + n - 1u, y0 = pos / LF_SIDE, y1 = end / LF_SIDE;
++    if (y0 == y1)
++        lf_mask[y0] |= lf_columns(pos % LF_SIDE, end % LF_SIDE);
++    else {
++        lf_mask[y0] |= lf_columns(pos % LF_SIDE, LF_SIDE - 1u);
++        for (uint32_t y = y0 + 1u; y < y1; y++)
++            lf_mask[y] = LF_FULL;
++        lf_mask[y1] |= lf_columns(0, end % LF_SIDE);
++    }
++    lf_dirty = 1;
++}
++
++static void lf_new_token(void)
++{
++    lf_token = ((lf_token + 1u) * 2654435761u ^ fm1_ticks()) & 0x1FFFFFu;
++    if (!lf_token)
++        lf_token = 1;
++}
++
++static void lf_send(const uint8_t *body, uint32_t n)
++{
++    uint8_t m[64] = {0xF0, 0x7D, 0x56, 0x4C};
++    for (uint32_t i = 0; i < n; i++)
++        m[4 + i] = body[i];
++    m[4 + n] = 0xF7;
++    ota_wire_send(m, 5u + n);
++}
++
++static void lf_hello(void)
++{
++    const uint32_t cap = LS_N - 256u;
++    const uint8_t m[] = {0x09, LF_VERSION, (uint8_t)(cap >> 14 & 127u), (uint8_t)(cap >> 7 & 127u), (uint8_t)(cap & 127u),
++                         (uint8_t)(lf_token >> 14), (uint8_t)(lf_token >> 7 & 127u), (uint8_t)(lf_token & 127u),
++                         (uint8_t)(lf_seq >> 7 & 127u), (uint8_t)(lf_seq & 127u)};
++    lf_synced = 1;
++    lf_send(m, sizeof m);
++}
++
++static void lf_answer(uint32_t seq, uint32_t refused)
++{
++    const uint8_t m[] = {0x0B, (uint8_t)(seq >> 7 & 127u), (uint8_t)(seq & 127u), (uint8_t)refused};
++    lf_send(m, sizeof m);
++}
++
++static void lf_stats(void)
++{
++    uint8_t m[1u + LF_COUNTERS * 5u] = {0x0E};
++    lf_count[LF_HELD] = ls_held;
++    lf_count[LF_NOW] = fm1_ms;
++    for (uint32_t i = 0; i < LF_COUNTERS; i++)
++        for (uint32_t d = 0; d < 5u; d++)
++            m[1u + i * 5u + d] = (uint8_t)(lf_count[i] >> (7u * (4u - d)) & 127u);
++    lf_send(m, sizeof m);
++}
++
++static uint32_t lf_crc(const uint8_t *p, uint32_t n)
++{
++    uint32_t crc = 0xFFFFu;
++    for (uint32_t i = 0; i < n; i++) {
++        crc ^= (uint32_t)p[i] << 8;
++        for (uint32_t b = 0; b < 8u; b++)
++            crc = (crc << 1 ^ (crc & 0x8000u ? 0x1021u : 0)) & 0xFFFFu;
++    }
++    return crc;
++}
++
++static uint32_t lf_unpack(const uint8_t *p, uint32_t n, uint8_t *out)
++{
++    uint32_t w = 0;
++    for (uint32_t i = 0; i < n; i += 8u) {
++        uint32_t top = p[i];
++        for (uint32_t k = 1; k < 8u && i + k < n; k++)
++            out[w++] = (uint8_t)(p[i + k] | (top >> (k - 1u) & 1u) << 7);
++    }
++    return w;
++}
++
++/* an update's ops from pos on: 00-3F skip n+1, 40-7F the last colour n+1 times, 80-BF the colour in slot n,
++ * C0-DF n+1 from the row above, E0-EF n+1 colours (RGB565 LE, each into slot hash(c)), F0 / F1 / F2 hi lo: skip /
++ * last colour / above, (hi lo)+1 */
++static int lf_decode(const uint8_t *p, uint32_t n, uint32_t pos)
++{
++    uint32_t i = 0, last = 0;
++    for (uint32_t k = 0; k < 64u; k++)
++        lf_slot[k] = 0;
++    while (i < n) {
++        uint32_t op = p[i++], len, kind;
++        if (op < 0xC0u && op >= 0x80u) {
++            if (pos >= LF_PIXELS)
++                return 0;
++            last = lf_slot[op & 63u];
++            lf_fb[pos] = (uint16_t)last;
++            lf_mark(pos++, 1);
++            continue;
++        }
++        if (op >= 0xE0u && op < 0xF0u) {
++            len = (op & 15u) + 1u;
++            if (i + 2u * len > n || pos + len > LF_PIXELS)
++                return 0;
++            for (uint32_t k = 0; k < len; k++, i += 2u) {
++                uint32_t c = p[i] | (uint32_t)p[i + 1u] << 8;
++                last = lf_swap(c);
++                lf_slot[lf_hash(c)] = (uint16_t)last;
++                lf_fb[pos + k] = (uint16_t)last;
++            }
++            lf_mark(pos, len);
++            pos += len;
++            continue;
++        }
++        if (op >= 0xF0u) {
++            if (op > 0xF2u || i + 2u > n)
++                return 0;
++            len = ((uint32_t)p[i] << 8 | p[i + 1u]) + 1u;
++            i += 2u;
++            kind = op - 0xF0u;
++        } else if (op < 0x40u) {
++            len = op + 1u;
++            kind = 0;
++        } else if (op < 0x80u) {
++            len = (op & 63u) + 1u;
++            kind = 1;
++        } else {
++            len = (op & 31u) + 1u;
++            kind = 2;
++        }
++        if (pos + len > LF_PIXELS)
++            return 0;
++        if (kind == 1) {
++            for (uint32_t k = 0; k < len; k++)
++                lf_fb[pos + k] = (uint16_t)last;
++            lf_mark(pos, len);
++        } else if (kind == 2) {
++            if (pos < LF_SIDE)
++                return 0;
++            for (uint32_t k = 0; k < len; k++)
++                lf_fb[pos + k] = lf_fb[pos + k - LF_SIDE];
++            lf_mark(pos, len);
++        }
++        pos += len;
++    }
++    return 1;
++}
++
++static void lf_refuse(uint32_t seq)
++{
++    lf_synced = 0;
++    lf_new_token();
++    lf_answer(seq, 1);
++}
++
++static void lf_update(const uint8_t *b, uint32_t n)
++{
++    uint32_t seq, pos, crc, w, t0 = fm1_ticks();
++    if (n < 10u)
++        return;
++    seq = (uint32_t)b[1] << 7 | b[2];
++    if (!lf_synced) {
++        lf_answer(seq, 1);
++        return;
++    }
++    crc = (uint32_t)b[n - 3u] << 14 | (uint32_t)b[n - 2u] << 7 | b[n - 1u];
++    pos = (uint32_t)b[4] << 14 | (uint32_t)b[5] << 7 | b[6];
++    if (crc != lf_crc(b, n - 3u) || seq != ((lf_seq + 1u) & 0x3FFFu) || pos > LF_PIXELS) {
++        lf_refuse(seq);
++        return;
++    }
++    w = lf_unpack(b + 7, n - 10u, lf_data);
++    if (!lf_decode(lf_data, w, pos)) {
++        lf_refuse(seq);
++        return;
++    }
++    lf_seq = seq;
++    lf_last_ms = fm1_ms;
++    if (b[3] & 1u) {
++        lf_show = 1;
++        lf_shown_seq = seq;
++    }
++    lf_count[LF_UPDATES]++;
++    lf_count[LF_BYTES] += n;
++    lf_count[LF_DECODE_US] += lf_us(t0);
++    lf_answer(seq, 0);
++}
++
++static void lf_take(const uint8_t *b, uint32_t n)
++{
++    if (b[0] == 0x08u)
++        lf_hello();
++    else if (b[0] == 0x0Au)
++        lf_update(b, n);
++    else if (b[0] == 0x0Cu && n == 2u && b[1] >= 1u && b[1] <= 8u) {
++        lcd_sync();
++        fm1_lcd_baud(b[1]);
++    } else if (b[0] == 0x0Eu)
++        lf_stats();
++}
++
++/* complete messages from the ring; none between a frame's last update and its present (the next frame waits in
++ * the ring, USB holds when it is full), so the screen never shows a mix of two */
++static void lf_pump(void)
++{
++    for (uint32_t guard = 0; guard < 8u && !lf_show; guard++) {
++        uint32_t r = ls_r, w = ls_w, end, n;
++        RING_PUBLISH();
++        while (r != w && LS_RING[r % LS_N] != 0xF0u)
++            r++;
++        if (r != ls_r) {
++            ls_r = r;
++            lf_scan = 0;
++        }
++        if (r == w)
++            break;
++        for (end = r + 1u + lf_scan; end != w && LS_RING[end % LS_N] < 0x80u; end++)
++            ;
++        if (end == w) {
++            lf_scan = end - r - 1u;
++            break;
++        }
++        n = end - r - 1u;
++        if (LS_RING[end % LS_N] == 0xF7u && n && n <= LF_MSG) {
++            for (uint32_t k = 0; k < n; k++)
++                lf_msg[k] = LS_RING[(r + 1u + k) % LS_N];
++            RING_PUBLISH();
++            ls_r = end + 1u;
++            lf_scan = 0;
++            lf_take(lf_msg, n);
++        } else {
++            RING_PUBLISH();
++            ls_r = end + 1u;
++            lf_scan = 0;
++        }
++    }
++}
++
++/* the dirty 8-pixel columns to the LCD: rows that share a column pattern go out together, one window per run of
++ * columns (a one-column gap is sent rather than paying for another window); full rows in one DMA */
++static uint32_t lf_bridged(uint32_t m) { return (m | (m << 1 & m >> 1)) & LF_FULL; }
++
++static void lf_present(void)
++{
++    uint32_t y = 0, seq = lf_shown_seq, told = lf_show, t0 = fm1_ticks();
++    lf_show = 0;
++    lf_dirty = 0;
++    lf_count[LF_PRESENTS]++;
++    while (y < LF_SIDE) {
++        uint32_t y0 = y, m = lf_bridged(lf_mask[y]);
++        if (!m) {
++            y++;
++            continue;
++        }
++        while (y < LF_SIDE && lf_bridged(lf_mask[y]) == m)
++            lf_mask[y++] = 0;
++        if (m == LF_FULL) {
++            lcd_window(0, y0, LF_SIDE - 1u, y - 1u);
++            for (uint32_t r = y0; r < y; r += 16u) {
++                uint32_t rows = y - r < 16u ? y - r : 16u;
++                lcd_data(lf_fb + r * LF_SIDE, rows * LF_SIDE * 2u);
++                lf_count[LF_DMAS]++;
++            }
++            lf_count[LF_WINDOWS]++;
++            lf_count[LF_SENT] += (y - y0) * LF_SIDE;
++            continue;
++        }
++        for (uint32_t c = 0; c < LF_SIDE / LF_COLUMN;) {
++            uint32_t c0 = c, x0, w;
++            if (!(m >> c & 1u)) {
++                c++;
++                continue;
++            }
++            while (c < LF_SIDE / LF_COLUMN && (m >> c & 1u))
++                c++;
++            x0 = c0 * LF_COLUMN;
++            w = (c - c0) * LF_COLUMN;
++            lcd_window(x0, y0, x0 + w - 1u, y - 1u);
++            for (uint32_t r = y0; r < y; r++)
++                lcd_data(lf_fb + r * LF_SIDE + x0, w * 2u);
++            lf_count[LF_WINDOWS]++;
++            lf_count[LF_DMAS] += y - y0;
++            lf_count[LF_SENT] += (y - y0) * w;
++        }
++    }
++    lcd_sync();
++    lf_count[LF_PRESENT_US] += lf_us(t0);
++    if (told) {
++        const uint8_t m[] = {0x0D, (uint8_t)(seq >> 7 & 127u), (uint8_t)(seq & 127u)};
++        lf_send(m, sizeof m);
++    }
++}
++
++static int lf_due(void) { return lf_show || (lf_dirty && fm1_ms - lf_last_ms > 100u); }
++
++/* ---- the controls */
++enum { DK_MASTER = 7, DK_KNOB1 = 20, DK_BTN0 = 40, DK_STOP = 54, DK_LEFT = 56, DK_RIGHT = 57, DK_OCTAVE = 58, DK_F1 = 60 };
++static const uint8_t DK_ENC_CC[NE] = {24, 25, 26, 20, 21, 22, 23};   /* SELECT ALGORITHM PRESETS KNOB 1-4 */
++static const uint8_t DK_F_OF[NB] = {5, 0, 2, 3, 1, 0, 0, 0, 4, 6, 0, 0, 0, 0};   /* GLO + button = F n */
++static uint32_t desk_declined_ms;
++static uint8_t desk_declined;
++
++static void desk_cc(uint32_t n, uint32_t v) { midi_out_event(0x0Bu | 0xB0u << 8 | n << 16 | (v & 127u) << 24); }
++static int desk_held(uint32_t label) { return (fm1_in.buttons >> panel.btn[label] & 1u) != 0u; }
++
++static struct {
++    int32_t oct, enc_acc[NE];
++    uint32_t keys, master, glo_t, both_t, enc_t[NE], enc_last[NE];
++    uint8_t note[27], glo_used;
++} dk;
++
++static void desk_keys(void)
++{
++    uint32_t keys = fm1_in.notes, down = keys & ~dk.keys, up = dk.keys & ~keys, k;
++    dk.keys = keys;
++    for (k = 0; k < 27u; k++) {
++        if (up >> k & 1u)
++            midi_out_event(0x08u | 0x80u << 8 | (uint32_t)dk.note[k] << 16);
++        if (down >> k & 1u) {
++            dk.note[k] = (uint8_t)(53 + 12 * dk.oct + (int32_t)k);
++            midi_out_event(0x09u | 0x90u << 8 | (uint32_t)dk.note[k] << 16 | 100u << 24);
++        }
++        fm1_led_key(14u + k, keys >> k & 1u);
++    }
++}
++
++static void desk_buttons(void)
++{
++    uint32_t rel, pressed = fm1_input_edges(&rel), l, shift = desk_held(B_SAVE), glo = desk_held(B_GLO);
++    for (l = 0; l < NB; l++) {
++        uint32_t bit = 1u << panel.btn[l], down = (pressed & bit) != 0u, v = down ? 127u : 0u;
++        if (!down && !(rel & bit))
++            continue;
++        if (l == B_OCTDN || l == B_OCTUP) {
++            if (shift)
++                desk_cc(l == B_OCTDN ? DK_LEFT : DK_RIGHT, v);
++            else if (down) {
++                dk.oct += l == B_OCTDN ? (dk.oct > -2 ? -1 : 0) : (dk.oct < 2 ? 1 : 0);
++                desk_cc(DK_OCTAVE, (uint32_t)(64 + dk.oct));
++            }
++        } else if (l == B_GLO) {
++            if (down) {
++                dk.glo_used = 0;
++                dk.glo_t = fm1_ms;
++            } else if (!dk.glo_used && fm1_ms - dk.glo_t < 500u) {
++                desk_cc(DK_BTN0 + PANEL_DEFAULT.btn[B_GLO], 127);
++                desk_cc(DK_BTN0 + PANEL_DEFAULT.btn[B_GLO], 0);
++            }
++        } else if (glo && DK_F_OF[l]) {
++            dk.glo_used = 1;
++            desk_cc(DK_F1 + DK_F_OF[l] - 1u, v);
++        } else if (l == B_PLAY && shift)
++            desk_cc(DK_STOP, v);
++        else
++            desk_cc(DK_BTN0 + PANEL_DEFAULT.btn[l], v);
++    }
++    for (l = 0; l < NB; l++)
++        fm1_led_key(panel.btn[l], l == B_OCTDN ? dk.oct < 0 : l == B_OCTUP ? dk.oct > 0 : desk_held(l));
++}
++
++static void desk_knobs(void)
++{
++    int32_t a = fm1_adc_read(FM1_ADC_MASTER);
++    for (uint32_t r = 0; r < NE; r++) {
++        int32_t d = fm1_enc_take(panel.enc[r]) * panel.dir[r], e;
++        if (d) {
++            uint32_t gap = fm1_ms - dk.enc_last[r];
++            dk.enc_last[r] = fm1_ms;
++            dk.enc_acc[r] += d * (gap < 25u ? 6 : gap < 45u ? 3 : gap < 90u ? 2 : 1);
++        }
++        if (!dk.enc_acc[r] || fm1_ms - dk.enc_t[r] < 20u)
++            continue;
++        e = dk.enc_acc[r] > 63 ? 63 : dk.enc_acc[r] < -63 ? -63 : dk.enc_acc[r];
++        dk.enc_acc[r] = 0;
++        dk.enc_t[r] = fm1_ms;
++        desk_cc(DK_ENC_CC[r], (uint32_t)(e & 127));
++    }
++    if (a >= 0) {
++        uint32_t v = (uint32_t)a >> 3, d = v > dk.master ? v - dk.master : dk.master - v;
++        if (dk.master > 127u)
++            dk.master = v;
++        else if (d >= 2u || ((v == 0u || v == 127u) && d)) {
++            desk_cc(DK_MASTER, v);
++            dk.master = v;
++        }
++    }
++}
++
++static void desk_lights_off(void)
++{
++    for (uint32_t c = 0; c < FM1_NCOL; c++)
++        fm1_led[c] = fm1_led_dim[c] = fm1_led_bg[c] = 0;
++}
++
++/* 0: still on; 1: the app went quiet or away; 2: OCT- + OCT+ held 2 s; 3: an update or UBOOT asked for */
++static uint32_t desk_step(void)
++{
++    uint32_t both = desk_held(B_OCTDN) && desk_held(B_OCTUP);
++    fm1_wdt_feed();
++    usb_retry(fm1_ms);
++    mi_r = mi_w;                                        /* MIDI in waits for SLOOP: dropped, so EP1 never holds */
++    desk_keys();
++    desk_buttons();
++    desk_knobs();
++    lf_pump();
++    if (lf_due())
++        lf_present();
++    if (!both)
++        dk.both_t = fm1_ms;
++    if (usb.ota_req || usb.uboot_req)
++        return 3;
++    if (fm1_ms - dk.both_t > 2000u)
++        return 2;
++    return !usb.config || usb.suspended || fm1_ms - lf_last_ms > 3000u;
++}
++
++static void desk_run(void)
++{
++    uint32_t k, why;
++    lcd_sync();
++    desk_on = 1;                                        /* the audio interrupt renders silence from here on */
++    ls_w = ls_r = 0;
++    ls_on = 0;
++    lf_scan = 0;
++    lf_show = 0;
++    for (k = 0; k < LF_PIXELS; k++)
++        lf_fb[k] = 0;
++    lf_mark_all();
++    lf_new_token();
++    lf_seq = 0;
++    lf_last_ms = fm1_ms;
++    usb_div = 1;
++    desk_rx = 1;
++    fm1_lcd_baud(LF_BAUD);
++    lf_hello();
++    desk_lights_off();
++    for (k = 0; k < sizeof dk; k++)
++        ((uint8_t *)&dk)[k] = 0;
++    dk.master = 0xFFFFu;
++    dk.keys = fm1_in.notes;
++    dk.both_t = fm1_ms;
++    fm1_input_edges(0);
++    desk_cc(DK_OCTAVE, 64);
++    while (!(why = desk_step()))
++        ;
++    for (k = 0; k < 27u; k++)
++        if (dk.keys >> k & 1u)
++            midi_out_event(0x08u | 0x80u << 8 | (uint32_t)dk.note[k] << 16);
++    desk_rx = 0;
++    ls_on = 0;
++    usb_div = 5;
++    lcd_sync();
++    fm1_lcd_baud(LCD_BAUD);
++    lcd_fill(0, 0, 240, 240, C_BLACK);
++    if (why == 2) {
++        desk_declined = 1;
++        draw_text_box(0, 112, 240, &FONT_S, "BACK TO SLOOP", C_WHITE, 1);
++        while (desk_held(B_OCTDN) || desk_held(B_OCTUP))
++            fm1_wdt_feed();
++        desk_declined_ms = fm1_ms;
++        lcd_fill(0, 0, 240, 240, C_BLACK);
++    }
++    for (k = 0; k < sizeof dly_buf / sizeof dly_buf[0]; k++)
++        dly_buf[k] = 0;
++    desk_lights_off();
++    fm1_input_edges(0);
++    fm1_input_note_edges();
++    for (k = 0; k < 7u; k++)
++        fm1_enc_take(k);
++    desk_on = 0;
++    ui.force = 1;
++}
++
++/* the main loop's: FM-1 Desktop said hello */
++static void desk_poll(void)
++{
++    if (!desk_hello)
++        return;
++    desk_hello = 0;
++    if (desk_declined && fm1_ms - desk_declined_ms < 3000u) {
++        desk_declined_ms = fm1_ms;
++        return;
++    }
++    desk_declined = 0;
++    desk_run();
++}
+diff --git a/firmware/src/felucca.c b/firmware/src/felucca.c
+index 9b0d354..bbf87ef 100644
+--- a/firmware/src/felucca.c
++++ b/firmware/src/felucca.c
+@@ -44,6 +44,7 @@
+ #ifndef FELUCCA_UAC                      /* (before usb.c: it defaults to 0) */
+ #define FELUCCA_UAC 1            /* USB audio input: the master output, 16-bit stereo 44.1 kHz (usb.c, after Felucca 1.0) */
+ #endif
++#define SLOOP_DESKTOP 1           /* Desktop mode: the FM-1 Desktop Connector inside SLOOP (desktop.c) */
+ #ifndef FELUCCA_UAC_TONE
+ #define FELUCCA_UAC_TONE 0       /* bench: the USB input sends test triangles instead of the music */
+ #endif
+@@ -199,4 +200,5 @@ static void ota_commit(const uint8_t *parm)
+ #include "recovery.c"        /* early, polled USB updater; no synth or settings */
+ #endif
+ #include "splash.c"          /* SLOOP boot logo (build/gen/sloop_logo.h) */
++#include "desktop.c"         /* Desktop mode: FM-1 Desktop's screen and controls over USB-MIDI */
+ #include "main.c"
+diff --git a/firmware/src/fx.c b/firmware/src/fx.c
+index 75fc88c..b1fe94f 100644
+--- a/firmware/src/fx.c
++++ b/firmware/src/fx.c
+@@ -4,7 +4,7 @@
+  * Stereo dry mix; the chorus and the reverb come back in stereo, the delay in the middle. */
+ #define DLY_LEN 65536u           /* 1.49 s: 1/4 down to 41 BPM, 1/8 dotted down to 31, 1/4 dotted down to 61 (clamped below) */
+ #define CHO_LEN 2048u
+-static int16_t dly_buf[DLY_LEN] __attribute__((section(".pool")));
++static int16_t dly_buf[DLY_LEN] __attribute__((section(".pool"), aligned(4)));   /* (also Desktop mode's framebuffer) */
+ static int16_t cho_buf[CHO_LEN] __attribute__((section(".pool")));
+ /* the reverb: two input diffusers, then four delay lines mixed by a Hadamard matrix (a feedback delay
+  * network: every echo feeds all four, so it thickens instead of ringing like a comb), damped in the
+diff --git a/firmware/src/main.c b/firmware/src/main.c
+index be0702d..2b44801 100644
+--- a/firmware/src/main.c
++++ b/firmware/src/main.c
+@@ -69,7 +69,11 @@ UI_SMALL static uint32_t stack_sp(void) { return fm1_sp(); }
+ void fm1_timer5_irq(void)
+ {
+     static uint32_t sub, owed;
++#ifdef SLOOP_DESKTOP
++    uint32_t t0 = fm1_ticks(), usb_due = sub % usb_div == 0u;   /* (Desktop mode: 10 kHz) */
++#else
+     uint32_t t0 = fm1_ticks(), usb_due = sub % 5u == 0u;
++#endif
+     fm1_timer5_ack();
+     felucca_dbg.timer_irqs++;
+     fm1_input_tick();
+@@ -343,6 +347,9 @@ UI_SMALL static void fm1_main(void)
+         }
+ #if FELUCCA_CDC
+         cdc_task();
++#endif
++#ifdef SLOOP_DESKTOP
++        desk_poll();                                    /* FM-1 Desktop said hello: Desktop mode until it leaves */
+ #endif
+         felucca_dbg.ui_frames++;
+         felucca_dbg.page = ui.page;
+diff --git a/firmware/src/ui.c b/firmware/src/ui.c
+index 5d33b97..b713d7f 100644
+--- a/firmware/src/ui.c
++++ b/firmware/src/ui.c
+@@ -3,7 +3,7 @@
+ /* Felucca user interface. Four columns map to KNOB 1..4. Rendering is lazy:
+  * every element remembers what it last drew and is redrawn only on change. */
+ #ifndef FELUCCA_VERSION
+-#define FELUCCA_VERSION "SLOOP 2.8.5"  /* the beat machine firmware for the FM-1 (based on Felucca) */
++#define FELUCCA_VERSION "SLOOP 2.8.5 DESK"  /* the beat machine firmware for the FM-1 (based on Felucca) */
+ #endif
+ static void project_save(uint32_t slot);
+ static void arrangement_save(void);
+diff --git a/firmware/src/usb.c b/firmware/src/usb.c
+index d9a0db8..f764125 100644
+--- a/firmware/src/usb.c
++++ b/firmware/src/usb.c
+@@ -155,6 +155,31 @@ static uint32_t sx_out_q[SXQ];
+ static volatile uint32_t so_w, so_r;
+ #endif
+ 
++#ifdef SLOOP_DESKTOP
++/* Desktop mode (desktop.c): SysEx F0 7D 56 4C 08..0F bypass the editor's frame. While desk_rx is set the ISR
++ * appends their bytes to a ring (F0 and F7 included, F8: the message was cut short) and holds EP1 (NAK) while it
++ * has no room; otherwise a hello (08) only raises desk_hello. The ring lives behind the framebuffer in the delay
++ * line, which is silent in Desktop mode. */
++#define LS_N 8192u
++#define LS_RING ((uint8_t *)(void *)dly_buf + 240u * 240u * 2u)
++_Static_assert(240u * 240u * 2u + LS_N <= sizeof dly_buf, "the framebuffer and the ring fit the delay line");
++static volatile uint32_t ls_w, ls_r, ls_held;
++static volatile uint8_t desk_rx, desk_on, desk_hello, usb_div = 5;
++static uint8_t ls_on;
++static void ls_put(uint8_t b)
++{
++    LS_RING[ls_w % LS_N] = b;
++    RING_PUBLISH();
++    ls_w++;
++}
++static void ls_abort(void)
++{
++    if (ls_on)
++        ls_put(0xF8u);
++    ls_on = 0;
++}
++#endif
++
+ /* MIDI rings: 4-byte USB-MIDI event packets */
+ #define MQ 64u
+ static uint32_t midi_in_q[MQ], midi_out_q[MQ];
+@@ -279,6 +304,9 @@ static const uint8_t STR1[] = {42, 3, 'H', 0, 0xFC, 0, 'g', 0, 'e', 0, 'l', 0, '
+ #ifdef FELUCCA_LOADER
+ static const uint8_t STR2[] = {30, 3, 'F', 0, 'e', 0, 'l', 0, 'u', 0, 'c', 0, 'c', 0, 'a', 0, ' ', 0, 'U', 0, 'p', 0,
+                                'd', 0, 'a', 0, 't', 0, 'e', 0};
++#elif defined SLOOP_DESKTOP
++static const uint8_t STR2[] = {28, 3, 'S', 0, 'L', 0, 'O', 0, 'O', 0, 'P', 0, ' ', 0, 'D', 0, 'e', 0, 's', 0, 'k', 0,
++                               't', 0, 'o', 0, 'p', 0};   /* (FM-1 Desktop finds Desktop mode by this name) */
+ #else
+ static const uint8_t STR2[] = {16, 3, 'F', 0, 'e', 0, 'l', 0, 'u', 0, 'c', 0, 'c', 0, 'a', 0};
+ #endif
+@@ -749,6 +777,19 @@ static void sysex_byte(uint8_t b)
+     static const uint8_t UBOOT_KEY[6] = {0xF0, 0x22, 0x24, 0x35, 0x7D, 0xF7};
+     if (b >= 0xF8u)
+         return;                                        /* realtime may occur anywhere in SysEx */
++#ifdef SLOOP_DESKTOP
++    if (ls_on) {
++        if (!(b & 0x80u)) {
++            ls_put(b);
++            return;
++        }
++        ls_put(b == 0xF7u ? 0xF7u : 0xF8u);
++        ls_on = 0;
++        usb.sx_on = 0;
++        if (b != 0xF0u)
++            return;
++    }
++#endif
+     if ((b & 0x80u) && b != 0xF0u && b != 0xF7u) {
+         usb.sx_on = 0;
+ #if FELUCCA_OTA
+@@ -776,6 +817,23 @@ static void sysex_byte(uint8_t b)
+ #endif
+     if (usb.sx_len < sizeof usb.sysex)
+         usb.sysex[usb.sx_len++] = b;
++#ifdef SLOOP_DESKTOP
++    if (usb.sx_len == 5u && usb.sysex[1] == 0x7Du && usb.sysex[2] == 0x56u && usb.sysex[3] == 0x4Cu &&
++        (usb.sysex[4] & 0x78u) == 0x08u) {
++        if (desk_rx) {
++            ls_put(0xF0u);
++            ls_put(b);
++            ls_on = 1;
++        } else if (b == 0x08u) {
++            desk_hello = 1;
++        }
++        usb.sx_on = 0;
++#if FELUCCA_OTA
++        sx_collect = 0;
++#endif
++        return;
++    }
++#endif
+     if (b == 0xF7) {
+         uint32_t i, ok = usb.sx_len == 6u;
+         for (i = 0; ok && i < 6u; i++)
+@@ -810,6 +868,9 @@ static void midi_in_event(uint32_t pkt)
+         return;
+     }
+     if (st >= 0x80u && st < 0xF8u) {                   /* channel / system common also ends a SysEx */
++#ifdef SLOOP_DESKTOP
++        ls_abort();
++#endif
+         usb.sx_on = 0;
+ #if FELUCCA_OTA
+         sx_collect = 0;
+@@ -850,6 +911,12 @@ static int ep1_take(const uint8_t *b, uint32_t n)
+ #ifndef FELUCCA_LOADER
+     if (MQ - (mi_w - mi_r) < EP1_ROOM)
+         return 0;
++#endif
++#ifdef SLOOP_DESKTOP
++    if (desk_rx && LS_N - (ls_w - ls_r) < 64u) {
++        ls_held++;
++        return 0;
++    }
+ #endif
+     for (i = 0; i + 3u < n; i += 4u)
+         midi_in_event((uint32_t)b[i] | (uint32_t)b[i + 1] << 8 | (uint32_t)b[i + 2] << 16 | (uint32_t)b[i + 3] << 24);
+@@ -1245,7 +1312,11 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
+     }
+     if (usb.config) {                                   /* the frame number only advances with a real host */
+         static uint32_t tick;
++#ifdef SLOOP_DESKTOP
++        if (++tick >= 100u / usb_div) {                 /* 10 ms (Desktop mode polls at 10 kHz) */
++#else
+         if (++tick >= 20u) {                            /* every 20 polls = 10 ms */
++#endif
+             uint16_t f;
+             tick = 0;
+             f = (uint16_t)(sie_rd(S_FRAME1) | (sie_rd(S_FRAME2) & 7u) << 8);
+@@ -1279,6 +1350,9 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
+         usb.config = 0;
+         usb.suspended = 0;
+         mo_r = mo_w;                                    /* nothing stale for the next host */
++#ifdef SLOOP_DESKTOP
++        ls_abort();
++#endif
+         usb.sx_on = 0;
+ #if FELUCCA_OTA
+         so_r = so_w;

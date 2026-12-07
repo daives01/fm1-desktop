@@ -187,7 +187,7 @@ pub fn trace(args: &[String]) -> Result<()> {
     let mut stream = Stream::default();
     let mut device = Device::new(1);
     let (mut schedule, mut marks) = (Vec::new(), Vec::new());
-    let mut at = 1300;
+    let mut at = 2000;
     let mut exchange = |stream: &mut Stream, at: u64, schedule: &mut Vec<String>| {
         while let Some(message) = stream.poll(now) {
             schedule.push(format!("{at}:{}", hex(&message)));

@@ -21,9 +21,14 @@ const LINK_EVERY: Duration = Duration::from_secs(1);
 
 pub fn is_link(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    ["fm-1 desktop connector", "vibe fm link", "felucca"]
-        .iter()
-        .any(|known| name.contains(known))
+    [
+        "fm-1 desktop connector",
+        "sloop desktop",
+        "vibe fm link",
+        "felucca",
+    ]
+    .iter()
+    .any(|known| name.contains(known))
 }
 
 fn relative(value: u8) -> f32 {
@@ -484,6 +489,7 @@ mod tests {
         assert!(translate(&[], false).is_none());
         assert!(is_link("FM-1 Desktop Connector"));
         assert!(is_link("VIBE FM Link (emu)"));
+        assert!(is_link("SLOOP Desktop"));
         assert!(!is_link("IAC Driver Bus 1"));
     }
 
