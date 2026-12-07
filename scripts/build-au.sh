@@ -2,6 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+au_version=$(echo "$version" | awk -F. '{ print $1 * 65536 + $2 * 256 + $3 }')
 profile=${1:-release}
 dest=${2:?Usage: build-au.sh release|debug DESTINATION_DIR}
 case "$profile" in
@@ -30,7 +31,7 @@ cat > "$component/Contents/Info.plist" <<PLIST
     <key>manufacturer</key><string>FmDk</string>
     <key>name</key><string>FM-1 Desktop: FM-1 Desktop</string>
     <key>description</key><string>Plays the firmware running in FM-1 Desktop</string>
-    <key>version</key><integer>256</integer>
+    <key>version</key><integer>$au_version</integer>
     <key>factoryFunction</key><string>Fm1DesktopFactory</string>
     <key>sandboxSafe</key><true/>
     <key>tags</key><array><string>Synthesizer</string></array>
