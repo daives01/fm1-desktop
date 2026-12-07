@@ -10,6 +10,7 @@ use std::{
 
 const GREETING_RETRY: Duration = Duration::from_millis(250);
 const GREETINGS: u8 = 4;
+const REGREET: Duration = Duration::from_secs(1);
 const ACK_TIMEOUT: Duration = Duration::from_millis(400);
 const KEEPALIVE: Duration = Duration::from_secs(1);
 const SHOW_PARTIAL_AFTER: Duration = Duration::from_millis(100);
@@ -43,6 +44,7 @@ pub struct Stats {
 
 pub struct Stream {
     phase: Phase,
+    spoken: bool,
     model: Vec<Option<u16>>,
     confirmed: Vec<Option<u16>>,
     token: Option<u32>,
@@ -68,6 +70,7 @@ impl Default for Stream {
                 since: None,
                 tries: 0,
             },
+            spoken: false,
             model: vec![None; PIXELS],
             confirmed: vec![None; PIXELS],
             token: None,
@@ -171,16 +174,17 @@ impl Stream {
         match self.phase {
             Phase::Unsupported => None,
             Phase::Greeting { since, tries } => {
-                if since.is_some_and(|since| now.duration_since(since) < GREETING_RETRY) {
+                if since.is_some_and(|since| now.duration_since(since) < self.greeting_retry(tries))
+                {
                     return None;
                 }
-                if tries == GREETINGS {
+                if tries == GREETINGS && !self.spoken {
                     self.phase = Phase::Unsupported;
                     return None;
                 }
                 self.phase = Phase::Greeting {
                     since: Some(now),
-                    tries: tries + 1,
+                    tries: (tries + 1).min(GREETINGS),
                 };
                 Some(wire::hello())
             }
@@ -191,7 +195,9 @@ impl Stream {
     pub fn deadline(&self) -> Option<Instant> {
         match self.phase {
             Phase::Unsupported => None,
-            Phase::Greeting { since, .. } => since.map(|since| since + GREETING_RETRY),
+            Phase::Greeting { since, tries } => {
+                since.map(|since| since + self.greeting_retry(tries))
+            }
             Phase::Streaming => self
                 .flights
                 .front()
@@ -200,7 +206,16 @@ impl Stream {
         }
     }
 
+    fn greeting_retry(&self, tries: u8) -> Duration {
+        if tries == GREETINGS {
+            REGREET
+        } else {
+            GREETING_RETRY
+        }
+    }
+
     fn welcome(&mut self, capacity: usize, token: u32, sequence: u16, now: Instant) {
+        self.spoken = true;
         if self.token == Some(token) {
             let reached = after(self.acked, sequence);
             for flight in std::mem::take(&mut self.flights) {
@@ -244,8 +259,6 @@ impl Stream {
 
     fn resync(&mut self) {
         self.stats.resyncs += 1;
-        self.token = None;
-        self.flights.clear();
         self.reconnect();
     }
 
@@ -487,6 +500,24 @@ pub mod tests {
             now += GREETING_RETRY;
         }
         assert_eq!(greetings, usize::from(GREETINGS));
+    }
+
+    #[test]
+    fn a_panel_that_spoke_frames_keeps_frames_through_a_long_silence() {
+        let start = Instant::now();
+        let (mut stream, mut device) = (Stream::default(), Device::new(1));
+        stream.frame(scene(5).into(), start);
+        run(&mut stream, &mut device, start);
+        stream.frame(scene(6).into(), start);
+        let mut now = start;
+        for _ in 0..40 {
+            while stream.poll(now).is_some() {}
+            now += GREETING_RETRY;
+        }
+        assert_ne!(stream.phase(), Phase::Unsupported);
+        run(&mut stream, &mut device, now + REGREET);
+        assert_eq!(stream.phase(), Phase::Streaming);
+        assert_eq!(device.shown, scene(6));
     }
 
     #[test]
