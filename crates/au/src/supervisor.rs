@@ -1,4 +1,4 @@
-use fm1_bridge::{Bridge, Pulse};
+use fm1_bridge::{Bridge, Pulse, Token};
 use std::{
     path::Path,
     process::{Command, Stdio},
@@ -19,7 +19,7 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
-    pub fn start(bridge: Arc<OnceLock<Bridge>>, token: u64, rate: u32, max_frames: u32) -> Self {
+    pub fn start(bridge: Arc<OnceLock<Bridge>>, token: Token, rate: u32, max_frames: u32) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let thread = thread::spawn(move || run(&bridge, &flag, token, rate, max_frames));
@@ -40,7 +40,7 @@ impl Drop for Supervisor {
     }
 }
 
-fn run(bridge: &OnceLock<Bridge>, stop: &AtomicBool, token: u64, rate: u32, max_frames: u32) {
+fn run(bridge: &OnceLock<Bridge>, stop: &AtomicBool, token: Token, rate: u32, max_frames: u32) {
     let began = Instant::now();
     let mut launched = false;
     let mut pulses = None;
@@ -60,8 +60,8 @@ fn run(bridge: &OnceLock<Bridge>, stop: &AtomicBool, token: u64, rate: u32, max_
                 )
             });
             app_alive = app.alive(bridge.app_beat(), now);
-            let owner_stale = !owner.alive(bridge.plugin_beat(), now);
-            if bridge.claim(token, owner_stale) {
+            let owner_gone = !owner.alive(bridge.plugin_beat(), now);
+            if bridge.claim(token, owner_gone) {
                 bridge.request(rate, max_frames);
             }
         }

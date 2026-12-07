@@ -3,7 +3,7 @@ mod supervisor;
 mod view;
 
 use ffi::*;
-use fm1_bridge::{AHEAD, Bridge, Pulse};
+use fm1_bridge::{AHEAD, Bridge, Pulse, Token};
 use std::{
     ffi::c_void,
     mem::{size_of, transmute},
@@ -114,7 +114,7 @@ struct Plugin {
     config: Mutex<Config>,
     initialized: AtomicBool,
     max_frames: AtomicU32,
-    token: u64,
+    token: Token,
     bridge: Arc<OnceLock<Bridge>>,
     supervisor: Mutex<Option<Supervisor>>,
     realtime: Mutex<Realtime>,
@@ -147,11 +147,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn token() -> u64 {
-    static COUNTER: AtomicU32 = AtomicU32::new(0);
-    (u64::from(std::process::id()) << 32) | u64::from(COUNTER.fetch_add(1, Relaxed) + 1)
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn Fm1DesktopFactory(_: *const Description) -> *mut Interface {
     let plugin = Box::new(Plugin {
@@ -170,7 +165,7 @@ pub extern "C" fn Fm1DesktopFactory(_: *const Description) -> *mut Interface {
         }),
         initialized: AtomicBool::new(false),
         max_frames: AtomicU32::new(DEFAULT_FRAMES),
-        token: token(),
+        token: Token::new(),
         bridge: Arc::new(OnceLock::new()),
         supervisor: Mutex::new(None),
         realtime: Mutex::new(Realtime {
@@ -642,7 +637,7 @@ impl Plugin {
         let app = rt
             .app
             .get_or_insert_with(|| Pulse::stale(bridge.app_beat(), now));
-        let live = app.alive(bridge.app_beat(), now) && bridge.owner() == self.token;
+        let live = app.alive(bridge.app_beat(), now) && bridge.owner() == Some(self.token);
         if !live {
             rt.flowing = false;
             return false;
@@ -749,7 +744,11 @@ unsafe extern "C" fn midi_event(
     _: u32,
 ) -> OSStatus {
     let plugin = me(this);
-    let Some(bridge) = plugin.bridge.get().filter(|b| b.owner() == plugin.token) else {
+    let Some(bridge) = plugin
+        .bridge
+        .get()
+        .filter(|b| b.owner() == Some(plugin.token))
+    else {
         return NO_ERR;
     };
     let length = match status & 0xf0 {

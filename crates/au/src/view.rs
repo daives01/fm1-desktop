@@ -3,7 +3,7 @@ use crate::{
     supervisor,
 };
 use block2::RcBlock;
-use fm1_bridge::{Bridge, Pulse, SCREEN_HEIGHT, SCREEN_PIXELS, SCREEN_WIDTH};
+use fm1_bridge::{Bridge, Pulse, SCREEN_HEIGHT, SCREEN_PIXELS, SCREEN_WIDTH, Token};
 use objc2::{
     AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
     msg_send,
@@ -34,9 +34,9 @@ const COLUMN: f64 = MARGIN * 2. + SCREEN.0;
 const INTERVAL: f64 = 1. / 30.;
 const FACTORY: &str = "FM1DesktopAUFactory";
 
-static UNITS: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+static UNITS: Mutex<Vec<(usize, Token)>> = Mutex::new(Vec::new());
 
-pub fn register(unit: *mut c_void, token: u64) {
+pub fn register(unit: *mut c_void, token: Token) {
     UNITS.lock().unwrap().push((unit as usize, token));
 }
 
@@ -44,7 +44,7 @@ pub fn forget(unit: *mut c_void) {
     UNITS.lock().unwrap().retain(|u| u.0 != unit as usize);
 }
 
-fn token_of(unit: usize) -> Option<u64> {
+fn token_of(unit: usize) -> Option<Token> {
     UNITS
         .lock()
         .unwrap()
@@ -108,7 +108,7 @@ impl Drop for Live {
 }
 
 struct Ivars {
-    token: Option<u64>,
+    token: Option<Token>,
     parts: Parts,
     live: RefCell<Live>,
 }
@@ -221,7 +221,7 @@ fn place(view: &NSView, x: f64, top: f64, width: f64, height: f64) {
 }
 
 impl PluginView {
-    fn create(mtm: MainThreadMarker, token: Option<u64>) -> Retained<Self> {
+    fn create(mtm: MainThreadMarker, token: Option<Token>) -> Retained<Self> {
         let name = label(mtm, 18., true, 0xcfc9c4);
         let status = label(mtm, 12., false, 0xcfc9c4);
         let caption = label(mtm, 10., true, 0x8a847f);
@@ -311,9 +311,9 @@ impl PluginView {
         let owner = bridge.owner();
         live.link = if !alive {
             Link::Offline
-        } else if owner == 0 {
+        } else if owner.is_none() {
             Link::Connecting
-        } else if ivars.token.is_none_or(|token| token == owner) {
+        } else if ivars.token.is_none_or(|token| Some(token) == owner) {
             Link::Playing
         } else {
             Link::Taken

@@ -164,7 +164,7 @@ impl Inner {
             }
             beat_at = now;
             bridge.beat_app();
-            let alive = bridge.owner() != 0 && pulse.alive(bridge.plugin_beat(), now);
+            let alive = bridge.owner().is_some() && pulse.alive(bridge.plugin_beat(), now);
             let rate = if alive { bridge.rate() } else { 0 };
             let watching = viewer.alive(bridge.view_beat(), now);
             self.watched.store(rate > 0 || watching, Relaxed);

@@ -1,6 +1,7 @@
 use std::{
     ffi::CString,
     io,
+    num::NonZeroU64,
     sync::atomic::{
         AtomicU32, AtomicU64,
         Ordering::{AcqRel, Acquire, Relaxed, Release},
@@ -63,6 +64,23 @@ struct Layout {
 
 pub struct Bridge {
     layout: *const Layout,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Token(NonZeroU64);
+
+impl Token {
+    pub fn new() -> Self {
+        static COUNTER: AtomicU32 = AtomicU32::new(1);
+        let id = (u64::from(std::process::id()) << 32) | u64::from(COUNTER.fetch_add(1, Relaxed));
+        Self(NonZeroU64::new(id).unwrap_or(NonZeroU64::MIN))
+    }
+}
+
+impl Default for Token {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // SAFETY: the mapping holds only atomics and the pointer stays valid until drop.
@@ -176,26 +194,29 @@ impl Bridge {
         self.l().plugin_beat.fetch_add(1, Release);
     }
 
-    pub fn owner(&self) -> u64 {
-        self.l().owner.load(Acquire)
+    pub fn owner(&self) -> Option<Token> {
+        NonZeroU64::new(self.l().owner.load(Acquire)).map(Token)
     }
 
-    pub fn claim(&self, token: u64, stale: bool) -> bool {
+    pub fn claim(&self, token: Token, owner_gone: bool) -> bool {
         let owner = &self.l().owner;
         let current = owner.load(Acquire);
-        if current == token {
+        if current == token.0.get() {
             return true;
         }
-        if current != 0 && !stale {
+        if current != 0 && !owner_gone {
             return false;
         }
         owner
-            .compare_exchange(current, token, AcqRel, Acquire)
+            .compare_exchange(current, token.0.get(), AcqRel, Acquire)
             .is_ok()
     }
 
-    pub fn release(&self, token: u64) {
-        let _ = self.l().owner.compare_exchange(token, 0, AcqRel, Relaxed);
+    pub fn release(&self, token: Token) {
+        let _ = self
+            .l()
+            .owner
+            .compare_exchange(token.0.get(), 0, AcqRel, Relaxed);
     }
 
     pub fn rate(&self) -> u32 {
@@ -555,9 +576,15 @@ mod tests {
         plugin.request_select(1);
         assert_eq!((app.select_seq(), app.selected()), (asked + 1, 1));
 
-        assert!(plugin.claim(7, false));
-        assert!(!app.claim(8, false));
-        assert!(app.claim(8, true));
+        let (first, second) = (Token::new(), Token::new());
+        assert_eq!(plugin.owner(), None);
+        assert!(plugin.claim(first, false));
+        assert!(!app.claim(second, false));
+        assert!(app.claim(second, true));
+        assert_eq!(plugin.owner(), Some(second));
+        plugin.release(first);
+        app.release(second);
+        assert_eq!(plugin.owner(), None);
 
         plugin.l().version.store(VERSION - 1, Relaxed);
         assert!(Bridge::open_at(&name).is_err());
