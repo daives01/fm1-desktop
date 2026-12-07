@@ -1,6 +1,8 @@
+<img src="assets/icon.png" width="160" alt="">
+
 # FM-1 Desktop
 
-A local Apple Silicon macOS player for VIBE WASM firmware and native FM-1 `.fwsc` packages. It runs firmware and audio on the Mac, and can use an FM-1 running Link as a MIDI controller and secondary display. The native window uses Rune and Metal. See [the compatibility and benchmark notes](docs/COMPATIBILITY.md).
+An Apple Silicon macOS player for FM-1 firmware: VIBE WebAssembly and native `.fwsc` packages. It runs firmware and audio on the Mac, mirrors the screen to an FM-1 running SLOOP Desktop (still a full SLOOP groovebox on its own) so the device's keys and knobs play it, and plays inside MainStage and Logic through an Audio Unit. The native window uses Rune and Metal. See [the compatibility and benchmark notes](docs/COMPATIBILITY.md).
 
 ## Run
 

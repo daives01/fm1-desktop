@@ -904,6 +904,12 @@ pub fn run() {
                 s.browse = browse::Browse::demo();
                 scene(s, None);
             }),
+            ("icon", |s| {
+                s.look.finish = 2;
+                s.look.sidebar = false;
+                s.look.calm = true;
+                scene(s, None);
+            }),
             ("folded", |s| {
                 s.look.sidebar = false;
                 scene(s, Some(SYNTH));
