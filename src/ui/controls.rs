@@ -212,6 +212,9 @@ impl State {
         self.panel.pressed == Some(b) || self.panel.held.contains(&Control::Button(b.id()))
     }
     pub fn button_lit(&self, b: Button) -> bool {
+        if self.panel.pressed == Some(b) {
+            return true;
+        }
         match b {
             Button::OctDown if self.panel.profile == Profile::Vibe => self.panel.octave < 0,
             Button::OctUp if self.panel.profile == Profile::Vibe => self.panel.octave > 0,

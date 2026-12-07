@@ -4,7 +4,7 @@ use super::{
     finish::{Finish, c, is_light},
     gfx::{self, LABELS, PRINT},
     library,
-    parts::{self, LOUD, black, in_trouble, legend, print_style},
+    parts::{self, LOUD, black, in_trouble, legend},
     scene::{self, Desk, mm},
 };
 use crate::firmware;
@@ -24,7 +24,7 @@ fn at_rect(r: [f32; 4], child: El) -> El {
 
 pub fn print(s: &State, f: &Finish, desk: &Desk, window: (f32, f32)) -> El {
     let p = desk.ppm;
-    let silk = |t: &str| text(t).font(print_style(mm(13.) * p)).color(c(f.print));
+    let silk = |t: &str| super::dots::text(t, mm(13.) * p, c(f.print));
     let mut layer = el()
         .key("print")
         .mark(PRINT)
@@ -40,17 +40,6 @@ pub fn print(s: &State, f: &Finish, desk: &Desk, window: (f32, f32)) -> El {
             silk(name),
         ));
     }
-    let wordmark = text("M-VAVE")
-        .font(TextStyle::new(mm(19.) * p, 500.).tracking(mm(2.) * p))
-        .color(c(f.print));
-    layer = layer.child(on_plate(
-        desk,
-        mm(scene::WORDMARK[0]),
-        mm(scene::WORDMARK[1]),
-        mm(200.) * p,
-        mm(26.) * p,
-        wordmark,
-    ));
     let ink = black(if is_light(c(f.rubber)) { 0.5 } else { 0.75 });
     let dot = mm(5.) * p;
     for [x, y] in scene::SEAMS {

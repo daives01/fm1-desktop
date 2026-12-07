@@ -49,13 +49,9 @@ pub fn black(a: f32) -> Color {
     ca("#000000", a)
 }
 
-pub fn print_style(size: f32) -> TextStyle {
-    TextStyle::new(size, 500.).mono()
-}
-
 pub fn legend(s: &str, f: &Finish, size: f32) -> El {
     let ink = c(f.legend);
-    let t = |s: &str| text(s).font(print_style(size)).color(ink);
+    let t = |s: &str| text(s).font(TextStyle::new(size, 500.).mono()).color(ink);
     match s.split_once('\n') {
         Some((a, b)) => col()
             .items_center()

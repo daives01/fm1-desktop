@@ -20,6 +20,7 @@ mod chrome;
 mod controls;
 mod dev;
 mod device;
+mod dots;
 mod finish;
 mod gfx;
 mod icons;
@@ -842,6 +843,10 @@ pub fn run() {
                 scene(s, Some(SYNTH));
                 s.panel.octave = 1;
                 s.panel.held.push(controls::Control::Note(s.key_pitch(9)));
+                s.panel.held.push(controls::Control::Note(s.key_pitch(1)));
+                s.panel
+                    .held
+                    .push(controls::Control::Button(controls::Button::Save.id()));
             }),
             ("calm", |s| {
                 s.look.calm = true;

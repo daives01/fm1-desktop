@@ -228,7 +228,7 @@ fn fs_main(in: Vout) -> @location(0) vec4f {
                 s.rough = mix(s.rough, 0.3, inside);
             }
         }
-        if in.mat.z > 0.5 && in.p2.y > 0.5 {
+        if in.mat.z > 0.5 {
             s.emit += vec3f(1.0, 0.93, 0.82) * 2.4 * d.a + in.albedo.rgb * 0.04;
         }
     } else if id == 3 {
