@@ -49,14 +49,29 @@ impl Sink for Silent {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Pacing {
+    Device,
+    Clock(Instant),
+    Lost(Instant),
+}
+
+impl Pacing {
+    fn of(sink: &dyn Sink, now: Instant) -> Self {
+        match sink.queued() {
+            Some(_) => Pacing::Device,
+            None => Pacing::Clock(now),
+        }
+    }
+}
+
 pub struct Engine {
     fw: Firmware,
     sink: Box<dyn Sink>,
     shared: Arc<Shared>,
     display: Display,
     ready: Option<(Status, Option<Instant>)>,
-    clock: Option<Instant>,
-    muted: bool,
+    pacing: Pacing,
     origin: Instant,
     watch: Watch,
     tick: Duration,
@@ -77,8 +92,7 @@ impl Engine {
         shared.updates().stage_size = fw.stage_size();
         Self {
             fw,
-            clock: sink.queued().is_none().then_some(now),
-            muted: false,
+            pacing: Pacing::of(&*sink, now),
             origin: now,
             watch: Watch::new(Duration::ZERO, shared.meters.underruns.load(Relaxed)),
             sink,
@@ -113,8 +127,7 @@ impl Engine {
             self.stop_recording();
             self.recorder = Recorder::new(rate);
         }
-        self.clock = sink.queued().is_none().then_some(now);
-        self.muted = false;
+        self.pacing = Pacing::of(&*sink, now);
         self.tick = Duration::from_secs_f64(BLOCK as f64 / f64::from(rate));
         self.ahead = sink.ahead();
         self.sink = sink;
@@ -180,9 +193,8 @@ impl Engine {
             let note = self.recorder.command(command);
             self.recorded(note);
         }
-        if self.clock.is_none() && self.sink.failed() {
-            self.clock = Some(now);
-            self.muted = true;
+        if matches!(self.pacing, Pacing::Device) && self.sink.failed() {
+            self.pacing = Pacing::Lost(now);
             self.stop_recording();
             self.shared.status(Status::new(
                 Tone::Fault,
@@ -227,7 +239,7 @@ impl Engine {
         let mut rendered = 0;
         let began = Instant::now();
         let watching = self.shared.diag.on();
-        let next = if let Some(mut clock) = self.clock {
+        let next = if let Pacing::Clock(mut clock) | Pacing::Lost(mut clock) = self.pacing {
             while now >= clock && rendered < BLOCKS_PER_TURN {
                 self.render(&mut blocks[rendered], watching)?;
                 rendered += 1;
@@ -236,7 +248,10 @@ impl Engine {
                     clock = now;
                 }
             }
-            self.clock = Some(clock);
+            self.pacing = match self.pacing {
+                Pacing::Lost(_) => Pacing::Lost(clock),
+                _ => Pacing::Clock(clock),
+            };
             clock
         } else {
             let mut queued = self.sink.queued().unwrap_or(0);
@@ -255,7 +270,7 @@ impl Engine {
                 .meters
                 .recorded_ms
                 .store(self.recorder.elapsed_ms(), Relaxed);
-            if !self.muted {
+            if !matches!(self.pacing, Pacing::Lost(_)) {
                 self.sink.push(blocks[..rendered].as_flattened());
             }
             let meters = &self.shared.meters;
