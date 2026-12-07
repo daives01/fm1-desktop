@@ -411,6 +411,11 @@ impl Bridge {
         true
     }
 
+    pub fn drop_midi(&self) {
+        let l = self.l();
+        l.midi_read.0.store(l.midi_write.0.load(Acquire), Release);
+    }
+
     pub fn pop_midi(&self) -> Option<([u8; 3], usize)> {
         let l = self.l();
         let read = l.midi_read.0.load(Relaxed);

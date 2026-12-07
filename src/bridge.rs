@@ -50,6 +50,7 @@ pub struct BridgeSink {
 impl Service {
     pub fn start(diag: Diag, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
         let bridge = Bridge::create()?;
+        bridge.drop_midi();
         let inner = Arc::new(Inner {
             bridge,
             attached: AtomicU32::new(0),
