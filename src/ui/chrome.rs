@@ -315,3 +315,20 @@ pub fn status(s: &State) -> El {
         .opacity(0.)
         .child(text(&s.player.status.text).font(TextStyle::new(1., 400.)))
 }
+
+pub fn update(s: &State, corner: [f32; 2]) -> Option<El> {
+    let release = s.update.lock().unwrap().clone()?;
+    let label = format!("v{} available", release.version);
+    Some(
+        row()
+            .key("update-link")
+            .href(release.url)
+            .label(label.clone())
+            .absolute(corner[0] - 144., corner[1] - 26.)
+            .w(130.)
+            .h(20.)
+            .justify_end()
+            .items_center()
+            .child(text(label).font(caption()).color(c(QUIET))),
+    )
+}

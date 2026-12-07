@@ -6,9 +6,14 @@ use crate::{
     midi::{Echo, Midi},
     paths,
     session::{Note, Output, Session, Sink, Status, Tone},
+    update,
 };
 use rune::{App, AppSpec, Cx, El, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, el, prefs::Prefs};
-use std::{collections::BTreeSet, path::PathBuf, sync::atomic::Ordering::Relaxed};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::{Arc, Mutex, atomic::Ordering::Relaxed},
+};
 
 mod browse;
 mod chrome;
@@ -33,6 +38,7 @@ pub(crate) struct State {
     record: record::Record,
     overlay: Overlay,
     dev: Dev,
+    update: Arc<Mutex<Option<update::Release>>>,
 }
 
 struct Dev {
@@ -250,6 +256,7 @@ impl State {
                 diag: dev::diag(),
                 seen: 0,
             },
+            update: Arc::default(),
         }
     }
     fn save_prefs(&self) {
@@ -601,7 +608,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(device::labels(s))
         .child(el().absolute(dx, 0.).size(dw, band).window_drag())
         .children(device::controls(s, &desk))
-        .child(chrome::status(s));
+        .child(chrome::status(s))
+        .children(chrome::update(s, [dx + dw, window.1]));
     if s.dev.diag.on() {
         root = root.child(dev::panel(
             s,
@@ -770,6 +778,19 @@ pub fn run() {
             s.link.midi = Some(midi);
             if !scene_run() && hub::stale(paths::home()) {
                 s.refresh_hub();
+            }
+            if !scene_run() && !update::disabled() {
+                let (found, diag) = (s.update.clone(), s.dev.diag.clone());
+                let wake = s.player.wake.clone();
+                std::thread::spawn(move || {
+                    let release = update::check(paths::home(), env!("CARGO_PKG_VERSION"), &diag);
+                    if release.is_some() {
+                        *found.lock().unwrap() = release;
+                        if let Some(wake) = wake {
+                            wake();
+                        }
+                    }
+                });
             }
         }),
         poll: Some(poll),

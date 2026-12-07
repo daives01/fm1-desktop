@@ -95,6 +95,12 @@ pub enum Event<'a> {
         ms: f64,
         error: Option<&'a str>,
     },
+    Update {
+        current: &'a str,
+        latest: Option<&'a str>,
+        fetched: bool,
+        error: Option<&'a str>,
+    },
     Exit {
         ok: bool,
         reason: &'a str,
@@ -311,6 +317,7 @@ impl Event<'_> {
             Event::Output { .. } => "output",
             Event::Screen { .. } => "screen",
             Event::Hub { .. } => "hub",
+            Event::Update { .. } => "update",
             Event::Exit { .. } => "exit",
         }
     }
@@ -388,6 +395,18 @@ impl Event<'_> {
                 switch,
             } => json!({ "output": output, "rate": rate, "switch": switch }),
             Event::Screen { path, hash } => json!({ "path": path, "hash": hex(*hash) }),
+            Event::Update {
+                current,
+                latest,
+                fetched,
+                error,
+            } => json!({
+                "current": current,
+                "latest": latest,
+                "fetched": fetched,
+                "ok": error.is_none(),
+                "error": error,
+            }),
             Event::Hub {
                 id,
                 source,

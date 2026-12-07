@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 test "$(uname -sm)" = "Darwin arm64" || { echo 'Apple Silicon macOS is required.' >&2; exit 1; }
 profile=${FM1_BUILD_PROFILE:-release}
 case "$profile" in
@@ -12,7 +13,7 @@ app='dist/FM-1 Desktop.app'
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 644 docs/COMPATIBILITY.md "$app/Contents/Resources/COMPATIBILITY.md"
 install -m 755 "${CARGO_TARGET_DIR:-target}/$profile/fm1-desktop" "$app/Contents/MacOS/fm1-desktop"
-cat > "$app/Contents/Info.plist" <<'PLIST'
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -20,7 +21,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIdentifier</key><string>local.fm1.desktop</string>
   <key>CFBundleExecutable</key><string>fm1-desktop</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
@@ -29,6 +30,10 @@ plutil -lint "$app/Contents/Info.plist"
 mkdir -p "$app/Contents/PlugIns"
 rm -rf "$app/Contents/PlugIns/FM-1 Desktop.component"
 scripts/build-au.sh "$profile" "$app/Contents/PlugIns"
-codesign --force --sign - "$app"
+if [ -n "${SIGN_ID:-}" ]; then
+  codesign --force --timestamp --options runtime --entitlements scripts/entitlements.plist --sign "$SIGN_ID" "$app"
+else
+  codesign --force --sign - "$app"
+fi
 codesign --verify --strict "$app"
 printf '%s\n' "$PWD/$app"

@@ -40,6 +40,27 @@ The SDK synth, sequencer and stage examples installed separately on the Mac mini
 
 Native `.fwsc` packages run in-process on the embedded, MIT-licensed [fm1-emu](https://github.com/joakimeriksson/fm1-emu) emulator (its pi32v2 JIT on Apple Silicon); their screen mirrors 1:1 to an FM-1 over Link.
 
+### Install a release
+
+Download `FM-1-Desktop-VERSION.dmg` from [Releases](https://github.com/daives01/fm1-desktop/releases), check it against `SHA256SUMS` and drag the app to Applications. A build that is not notarized is blocked by Gatekeeper on first open: right-click the app and choose Open, or allow it under System Settings, Privacy & Security, Open Anyway (or run `xattr -dr com.apple.quarantine "/Applications/FM-1 Desktop.app"`). The app checks GitHub once a day for a newer release and shows a "vX available" link; set `FM1_NO_UPDATE_CHECK=1` to turn that off. A firmware `.fwsc` for the FM-1 itself (the FM-1 Desktop Connector) is attached to releases as a separate file.
+
+### Releasing
+
+```sh
+# unsigned local test: produces dist/release/FM-1-Desktop-0.1.0.dmg and SHA256SUMS
+scripts/release.sh 0.1.0
+
+# signed and notarized, as a draft GitHub release with the connector attached
+SIGN_ID='Developer ID Application: Name (TEAMID)' NOTARY_PROFILE=fm1-notary \
+  scripts/release.sh 0.1.0 --publish --asset /path/to/FM-1-Desktop-Connector.fwsc
+```
+
+1. Bump `version` in `Cargo.toml` (and the workspace crates) and add a `## vX.Y.Z - DATE` section to `CHANGELOG.md`. The script refuses a version that does not match.
+2. Without `SIGN_ID` the bundle is signed ad hoc. With it, the app and the embedded Audio Unit get the hardened runtime and `scripts/entitlements.plist` (the app needs unsigned executable memory for the Wasmtime and emulator JITs). With `NOTARY_PROFILE` as well, the app and the dmg are notarized and stapled.
+3. `--publish` runs `gh release create vX.Y.Z --draft` on the current commit with the dmg, `SHA256SUMS` and each `--asset`; nothing goes public until you publish the draft. Tag and push afterwards as you like. `.github/workflows/release.yml` builds an unsigned dmg and attaches it to a draft release when a `v*` tag is pushed.
+
+You provide an Apple Developer ID Application certificate in the login keychain (`security find-identity -v -p codesigning`) and a notarytool profile: `xcrun notarytool store-credentials fm1-notary --apple-id ID --team-id TEAMID --password APP_SPECIFIC_PASSWORD`. Builds are arm64 only.
+
 ### Set up on another Mac
 
 If you received the private `fm1-desktop.bundle`, clone it into a new folder and build locally. The Mac needs Apple Silicon, Command Line Tools, Rust 1.99.1 or newer, and Python 3.

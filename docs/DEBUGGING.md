@@ -100,6 +100,7 @@ Every line has `t` (seconds on the session clock: virtual in `run`, since the en
 | `output` | `output` (`bridge`, `device`, `silent`), `rate`, `switch` (`live`: the running firmware moved to the new audio output, nothing rebooted; `restart`: the firmware cannot follow the new sample rate, so the app restarts it) | The audio output of a running session changes (the AU connects or disconnects). Wasm firmware is booted for one sample rate and restarts when the rate changes; native `.fwsc` firmware resamples and always switches live |
 | `screen` | `path`, `hash` | `run` wrote a PNG |
 | `hub` | `id`, `source`, `version`, `bytes`, `ms`, `ok`, `error` | A Firmware Hub download finished (the app, or `fm1-desktop hub get` and `hub update` with `FM1_DEV` set). `source` is `wasm` (Web Player build) or `native` (`.fwsc`). `error` says which check failed: curl, size, SHA-256 or module/package validation |
+| `update` | `current`, `latest`, `fetched`, `ok`, `error` | The app's daily update check ran at launch. `fetched` is false when the cached answer in `Update.json` (data folder) was under a day old; otherwise it asks `api.github.com` for the latest release and sends no personal data. Off with `FM1_NO_UPDATE_CHECK=1` and in `--scene` runs |
 | `exit` | `ok`, `reason` (`done`, `trap`, `timeout`, `error`), `message`, `blocks`, `peak`, `frames`, `logs`, `inputs`, `stores`, `errors` | `run` ends. Always the last line |
 
 `t`, frames, inputs, parameters, stores and logs are deterministic in `run`. `wall`, boot milliseconds and block timings measure the machine.

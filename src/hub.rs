@@ -365,6 +365,10 @@ pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
+    fetch_with(url, limit, &[])
+}
+
+pub fn fetch_with(url: &str, limit: u64, extra: &[&str]) -> Result<Vec<u8>> {
     let output = Command::new("/usr/bin/curl")
         .args(["-q", "--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https", "--proto-redir", "=https"])
@@ -376,6 +380,8 @@ fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
             "--retry",
             "2",
         ])
+        .args(["--user-agent", "fm1-desktop"])
+        .args(extra)
         .args(["--max-filesize", &limit.to_string(), url])
         .output()
         .context("Run curl")?;

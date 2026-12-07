@@ -14,6 +14,7 @@ mod run;
 mod session;
 mod session_log;
 mod ui;
+mod update;
 
 fn main() {
     if let Some(result) = cli::dispatch(&std::env::args().skip(1).collect::<Vec<_>>()) {

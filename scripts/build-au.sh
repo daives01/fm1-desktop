@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 profile=${1:-release}
 dest=${2:?Usage: build-au.sh release|debug DESTINATION_DIR}
 case "$profile" in
@@ -12,7 +13,7 @@ component="$dest/FM-1 Desktop.component"
 rm -rf "$component"
 mkdir -p "$component/Contents/MacOS"
 install -m 755 "${CARGO_TARGET_DIR:-target}/$profile/libfm1_desktop_au.dylib" "$component/Contents/MacOS/FM-1 Desktop"
-cat > "$component/Contents/Info.plist" <<'PLIST'
+cat > "$component/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -20,7 +21,7 @@ cat > "$component/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIdentifier</key><string>local.fm1.desktop.au</string>
   <key>CFBundleExecutable</key><string>FM-1 Desktop</string>
   <key>CFBundlePackageType</key><string>BNDL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>AudioComponents</key>
   <array><dict>
@@ -37,5 +38,9 @@ cat > "$component/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 plutil -lint "$component/Contents/Info.plist"
-codesign --force --sign - "$component"
+if [ -n "${SIGN_ID:-}" ]; then
+  codesign --force --timestamp --options runtime --sign "$SIGN_ID" "$component"
+else
+  codesign --force --sign - "$component"
+fi
 codesign --verify --strict "$component"
