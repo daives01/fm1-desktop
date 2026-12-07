@@ -1,5 +1,6 @@
 {
   "name": "fm1-desktop",
+  "account_id": "b2855290d1abfb92bf0e654335d141e2",
   "compatibility_date": "2026-12-01",
   "assets": { "directory": "./dist/web" },
   "routes": [{ "pattern": "fm1.daniel-ives.com", "custom_domain": true }]

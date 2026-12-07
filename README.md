@@ -32,7 +32,7 @@ The packaging script builds a local release and verifies its ad-hoc signature. `
 
 ### Play in the browser
 
-The same app runs as a static web page at https://fm1.daniel-ives.com, a Cloudflare Worker serving static assets (`wrangler.jsonc`), built and deployed by `.github/workflows/web.yml` on every push to `main` (repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`). It needs WebGPU: a current Chrome or Edge, or Safari 26. Everything runs locally in the tab: VIBE firmware on the browser's WebAssembly engine, `.fwsc` packages on fm1-emu with its WebAssembly JIT, and audio through an AudioWorklet. The library, firmware saves and settings stay in the browser (IndexedDB and local storage), per site and per browser; clearing the site's data removes them.
+The same app runs as a static web page at https://fm1.daniel-ives.com, a Cloudflare Worker serving static assets (`wrangler.jsonc`), built and deployed by `.github/workflows/web.yml` on every push to `main` (repository secret `CLOUDFLARE_API_TOKEN`). It needs WebGPU: a current Chrome or Edge, or Safari 26. Everything runs locally in the tab: VIBE firmware on the browser's WebAssembly engine, `.fwsc` packages on fm1-emu with its WebAssembly JIT, and audio through an AudioWorklet. The library, firmware saves and settings stay in the browser (IndexedDB and local storage), per site and per browser; clearing the site's data removes them.
 
 What differs from the Mac app:
 
