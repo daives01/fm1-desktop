@@ -70,11 +70,15 @@ struct Player {
     device_pixels: Pixels,
     has_device: bool,
     has_frame: bool,
-    stage_pixels: Pixels,
-    stage_size: Option<(u32, u32)>,
+    stage: Option<Stage>,
     parameters: Vec<firmware::Parameter>,
     cuts: u64,
     notes: Vec<Note>,
+}
+
+struct Stage {
+    size: (u32, u32),
+    pixels: Pixels,
 }
 
 struct Panel {
@@ -131,8 +135,7 @@ impl Player {
     fn clear(&mut self) {
         self.has_frame = false;
         self.has_device = false;
-        self.stage_size = None;
-        self.stage_pixels = Pixels::new();
+        self.stage = None;
         self.parameters.clear();
         self.mode = Mode::Display;
         self.cuts = 0;
@@ -145,11 +148,18 @@ impl Player {
         };
         let updates = session.take();
         let cuts = session.meters().underruns.load(Relaxed);
-        let mut changed = cuts != self.cuts || self.stage_size != updates.stage_size;
+        let mut changed =
+            cuts != self.cuts || self.stage.as_ref().map(|stage| stage.size) != updates.stage_size;
         self.cuts = cuts;
-        self.stage_size = updates.stage_size;
-        if let (Some((w, h)), Some(rgba)) = (updates.stage_size, updates.stage) {
-            self.stage_pixels.set(w, h, rgba);
+        self.stage = updates.stage_size.map(|size| {
+            let pixels = self.stage.take().map(|stage| stage.pixels);
+            Stage {
+                size,
+                pixels: pixels.unwrap_or_default(),
+            }
+        });
+        if let (Some(stage), Some(rgba)) = (&mut self.stage, updates.stage) {
+            stage.pixels.set(stage.size.0, stage.size.1, rgba);
         }
         if let Some(params) = updates.parameters {
             self.parameters = params;
@@ -237,8 +247,7 @@ impl State {
                 device_pixels: Pixels::new(),
                 has_device: false,
                 has_frame: false,
-                stage_pixels: Pixels::new(),
-                stage_size: None,
+                stage: None,
                 parameters: Vec::new(),
                 cuts: 0,
                 notes: Vec::new(),

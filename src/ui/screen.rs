@@ -119,11 +119,14 @@ fn surface(s: &State, w: f32, h: f32) -> El {
                 });
             }),
         Mode::Stage => {
-            let (sw, sh) = s.player.stage_size.unwrap_or((480, 320));
+            let Some(stage) = &s.player.stage else {
+                return surface;
+            };
+            let (sw, sh) = stage.size;
             let scale = (w / sw as f32).min(h / sh as f32);
             surface.child(
                 el().size(sw as f32 * scale, sh as f32 * scale)
-                    .pixels(&s.player.stage_pixels)
+                    .pixels(&stage.pixels)
                     .on_drag(move |s: &mut State, d, _| {
                         let x = (d.x / scale).clamp(0., (sw - 1) as f32) as i32;
                         let y = (d.y / scale).clamp(0., (sh - 1) as f32) as i32;
@@ -163,7 +166,7 @@ fn modes(s: &State) -> El {
     let mut tabs = row().gap(4.).items_center();
     let options = [
         ("panel", "Display", Mode::Display, true),
-        ("stage", "Stage", Mode::Stage, s.player.stage_size.is_some()),
+        ("stage", "Stage", Mode::Stage, s.player.stage.is_some()),
         (
             "parameters",
             "Parameters",
