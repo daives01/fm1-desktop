@@ -19,7 +19,7 @@ use std::{
 
 mod browse;
 mod chrome;
-mod controls;
+pub(crate) mod controls;
 mod dev;
 mod device;
 mod dots;
@@ -29,7 +29,7 @@ mod icons;
 mod library;
 mod parts;
 mod record;
-mod scene;
+pub(crate) mod scene;
 mod screen;
 
 #[cfg(target_arch = "wasm32")]

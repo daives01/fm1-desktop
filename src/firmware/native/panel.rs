@@ -42,16 +42,15 @@ impl Panel {
                 }
                 self.key(machine, (NOTE_KEY0 + id) as u8, down);
             }
-            Input::Encoder { id, steps }
-                if (0..ENCODERS as i32).contains(&id) && steps.is_finite() =>
-            {
-                let turns = &mut self.turns[id as usize];
+            Input::Encoder { id, steps } if steps.is_finite() => {
+                let Some(enc) = encoder(id) else { return };
+                let turns = &mut self.turns[usize::from(enc)];
                 *turns += steps;
                 let clicks = turns.trunc();
                 *turns -= clicks;
                 if clicks != 0. {
                     let action = Action::Enc {
-                        enc: id as u8,
+                        enc,
                         clicks: clicks as i32,
                     };
                     machine.soc.periph.apply(&action);
@@ -84,6 +83,16 @@ impl Panel {
     }
 }
 
+fn encoder(vibe: i32) -> Option<u8> {
+    Some(match vibe {
+        6 => 0,
+        4 => 1,
+        0..=3 => vibe as u8 + 2,
+        5 => 6,
+        _ => return None,
+    })
+}
+
 fn button(vibe: i32) -> Option<u8> {
     Some(match vibe {
         7 | 18 => 0,
@@ -110,5 +119,65 @@ fn midi_len(status: u8) -> usize {
         0xc0..=0xdf | 0xf1 | 0xf3 => 2,
         0xf4.. => 1,
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{button, encoder};
+    use crate::ui::{
+        controls::{BLOCK, Button},
+        scene::KNOBS,
+    };
+
+    const MATRIX_ENCODERS: [(&str, u8); 7] = [
+        ("SELECT", 0),
+        ("ALGORITHM", 1),
+        ("KNOB1", 2),
+        ("KNOB2", 3),
+        ("KNOB3", 4),
+        ("KNOB4", 5),
+        ("PRESETS", 6),
+    ];
+    const MATRIX_BUTTONS: [(&str, u8); 14] = [
+        ("OCT-", 0),
+        ("OCT+", 1),
+        ("FX", 2),
+        ("SEL", 3),
+        ("ENV", 4),
+        ("LFO", 5),
+        ("EDIT", 6),
+        ("GLO", 7),
+        ("HOME", 8),
+        ("SAVE", 9),
+        ("ARP", 10),
+        ("SEQ", 11),
+        ("PLAY\nSTOP", 12),
+        ("REC", 13),
+    ];
+
+    fn line(table: &[(&str, u8)], label: &str) -> Option<u8> {
+        table.iter().find(|&&(l, _)| l == label).map(|&(_, m)| m)
+    }
+
+    #[test]
+    fn every_panel_control_reaches_its_fm1_matrix_line() {
+        let knobs: Vec<_> = KNOBS
+            .iter()
+            .filter_map(|&(.., label, id)| Some((label, i32::try_from(id?).ok()?)))
+            .collect();
+        assert_eq!(knobs.len(), MATRIX_ENCODERS.len());
+        for (label, id) in knobs {
+            assert_eq!(encoder(id), line(&MATRIX_ENCODERS, label), "{label}");
+        }
+        let buttons: Vec<_> = [Button::OctDown, Button::OctUp]
+            .into_iter()
+            .chain(BLOCK.into_iter().flatten())
+            .collect();
+        assert_eq!(buttons.len(), MATRIX_BUTTONS.len());
+        for b in buttons {
+            let label = b.legend();
+            assert_eq!(button(b.id()), line(&MATRIX_BUTTONS, label), "{label}");
+        }
     }
 }

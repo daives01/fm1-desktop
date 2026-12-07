@@ -5,6 +5,7 @@
 - FM-1 Desktop runs in the browser at https://fm1.daniel-ives.com (WebGPU, Web Audio, Web MIDI). See "Play in the browser" in the README for what differs from the Mac app.
 - A first launch with an empty library gets SLOOP from the Firmware Hub and inserts it.
 - "Get more firmware…" at the end of the library opens the Firmware Hub.
+- Native `.fwsc` firmware (in the browser, and SLOOP or JIANT on the Mac) gets each knob's turns on the right encoder; SELECT, PRESETS, ALGORITHM and KNOB1–4 were crossed.
 
 ## v0.1.0 - 2026-12-07
 
