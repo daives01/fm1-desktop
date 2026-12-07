@@ -8,7 +8,7 @@ use objc2::{
     AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
     msg_send,
     rc::{Retained, Weak},
-    runtime::{AnyObject, NSObject, NSObjectProtocol},
+    runtime::{AnyClass, AnyObject, NSObjectProtocol},
     sel,
 };
 use objc2_app_kit::{
@@ -17,7 +17,7 @@ use objc2_app_kit::{
     NSImageInterpolation, NSLineBreakMode, NSMenuItem, NSPopUpButton, NSRectFill, NSTextField,
     NSView,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer, NSUInteger};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer};
 use std::{
     cell::RefCell,
     ffi::{CStr, CString, c_void},
@@ -33,6 +33,10 @@ const SCREEN: (f64, f64) = (288., 192.);
 const COLUMN: f64 = MARGIN * 2. + SCREEN.0;
 const INTERVAL: f64 = 1. / 30.;
 const FACTORY: &str = "FM1DesktopAUFactory";
+
+unsafe extern "C" {
+    fn fm1_au_factory() -> *const AnyClass;
+}
 
 static UNITS: Mutex<Vec<(usize, Token)>> = Mutex::new(Vec::new());
 
@@ -54,7 +58,8 @@ fn token_of(unit: usize) -> Option<Token> {
 }
 
 pub fn cocoa_info() -> Option<CocoaViewInfo> {
-    let _ = (Factory::class(), PluginView::class());
+    // SAFETY: fm1_au_factory only returns the class object compiled into this image.
+    let _ = (unsafe { fm1_au_factory() }, PluginView::class());
     let mut info = std::mem::MaybeUninit::<libc::Dl_info>::uninit();
     // SAFETY: dladdr only reads the address and fills info.
     let found =
@@ -435,26 +440,11 @@ fn fill_rep(live: &mut Live) {
     }
 }
 
-define_class!(
-    #[unsafe(super(NSObject))]
-    #[name = "FM1DesktopAUFactory"]
-    struct Factory;
-
-    unsafe impl NSObjectProtocol for Factory {}
-
-    impl Factory {
-        #[unsafe(method(interfaceVersion))]
-        fn interface_version(&self) -> NSUInteger {
-            0
-        }
-
-        #[unsafe(method(uiViewForAudioUnit:withSize:))]
-        fn ui_view(&self, unit: *mut c_void, _size: NSSize) -> *mut NSView {
-            let Some(mtm) = MainThreadMarker::new() else {
-                return std::ptr::null_mut();
-            };
-            let view = PluginView::create(mtm, token_of(unit as usize));
-            Retained::autorelease_ptr(Retained::into_super(view))
-        }
-    }
-);
+#[unsafe(no_mangle)]
+extern "C" fn fm1_au_view(unit: *mut c_void) -> *mut NSView {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return std::ptr::null_mut();
+    };
+    let view = PluginView::create(mtm, token_of(unit as usize));
+    Retained::autorelease_ptr(Retained::into_super(view))
+}
