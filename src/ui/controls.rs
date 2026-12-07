@@ -1,6 +1,5 @@
 use super::State;
 use crate::firmware::Input;
-use rune::Tx;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Profile {
@@ -47,63 +46,31 @@ impl Button {
             Rec => "REC",
         }
     }
-    pub fn vibe(self) -> Option<i32> {
+    pub fn id(self) -> i32 {
         use Button::*;
-        Some(match self {
-            Fx => 14,
-            Sel => 9,
-            Env => 11,
-            Lfo => 12,
-            Edit => 10,
-            Glo => 19,
-            Home => 17,
-            Save => 6,
-            Arp => 13,
-            Seq => 15,
-            Play => 23,
+        match self {
+            Seq => 0,
+            Glo => 1,
+            Save => 2,
+            OctDown => 7,
+            OctUp => 8,
+            Fx => 10,
+            Sel => 11,
+            Env => 12,
+            Lfo => 13,
+            Arp => 14,
+            Edit => 15,
+            Home => 16,
             Rec => 21,
-            OctDown | OctUp => return None,
-        })
-    }
-    pub fn raw(self) -> i32 {
-        match self {
-            Button::OctDown => 18,
-            Button::OctUp => 20,
-            b => b.vibe().unwrap_or(0),
-        }
-    }
-    pub fn f_key(self) -> Option<i32> {
-        use Button::*;
-        match self {
-            Edit => Some(0),
-            Env => Some(1),
-            Lfo => Some(2),
-            Arp => Some(3),
-            Fx => Some(4),
-            Seq => Some(5),
-            _ => None,
+            Play => 23,
         }
     }
     pub fn key(self) -> String {
-        match self {
-            Button::OctDown => "oct-down".into(),
-            Button::OctUp => "oct-up".into(),
-            Button::Save => "shift".into(),
-            b => format!("panel-{}", b.vibe().unwrap_or(0)),
-        }
+        format!("panel-{}", self.id())
     }
     pub fn help(self, profile: Profile) -> &'static str {
-        if profile == Profile::Native {
-            return "";
-        }
-        match self {
-            Button::Save => {
-                "SAVE: Shift. Click to latch. With OCT−/OCT+ it moves left/right; with PLAY it stops."
-            }
-            Button::Glo => "GLO: tap for Menu. Hold, then press EDIT ENV LFO ARP FX SEQ for F1–F6.",
-            Button::OctDown | Button::OctUp => {
-                "Octave for the keys. With SAVE latched: left/right."
-            }
+        match (self, profile) {
+            (Button::OctDown | Button::OctUp, Profile::Vibe) => "Octave for the keys",
             _ => "",
         }
     }
@@ -129,7 +96,6 @@ pub const BLOCK: [[Button; 6]; 2] = [
 ];
 
 pub const KEY0: i32 = 53;
-const GLO_HOLD: f64 = 0.45;
 const VELOCITY: u8 = 100;
 
 #[derive(Default)]
@@ -224,77 +190,29 @@ impl State {
     pub fn shift_octave(&mut self, up: bool) {
         self.panel.octave = (self.panel.octave + if up { 1 } else { -1 }).clamp(-2, 2);
     }
-    pub fn button_down(&mut self, b: Button, now: f64) -> Option<i32> {
-        if self.panel.profile == Profile::Native {
-            let id = b.raw();
-            self.hold(Control::Button(id), true);
-            return Some(id);
+    pub fn button_down(&mut self, b: Button) -> Option<i32> {
+        self.panel.pressed = Some(b);
+        if self.panel.profile == Profile::Vibe && matches!(b, Button::OctDown | Button::OctUp) {
+            self.shift_octave(b == Button::OctUp);
+            return None;
         }
-        match b {
-            Button::Save => {
-                self.toggle_shift();
-                None
-            }
-            Button::Glo => {
-                self.panel.glo_down = Some(now);
-                None
-            }
-            Button::OctDown | Button::OctUp => {
-                let up = b == Button::OctUp;
-                if self.panel.shift {
-                    let id = if up { 20 } else { 18 };
-                    self.hold(Control::Button(id), true);
-                    Some(id)
-                } else {
-                    self.shift_octave(up);
-                    None
-                }
-            }
-            _ => {
-                let id = match (self.panel.f_layer, b.f_key()) {
-                    (true, Some(f)) => f,
-                    _ if b == Button::Play && self.panel.shift => 22,
-                    _ => b.vibe()?,
-                };
-                self.hold(Control::Button(id), true);
-                Some(id)
-            }
-        }
+        self.hold(Control::Button(b.id()), true);
+        Some(b.id())
     }
-    pub fn button_up(&mut self, b: Button, held: Option<i32>, now: f64, tx: &mut Tx) {
+    pub fn button_up(&mut self, held: Option<i32>) {
+        self.panel.pressed = None;
         if let Some(id) = held {
             self.hold(Control::Button(id), false);
         }
-        if b == Button::Glo
-            && self.panel.profile == Profile::Vibe
-            && let Some(at) = self.panel.glo_down.take()
-        {
-            if self.panel.f_layer {
-                self.panel.f_layer = false;
-            } else if now - at >= GLO_HOLD {
-                self.panel.f_layer = true;
-            } else {
-                self.pulse(Control::Button(19), tx);
-            }
-        }
+    }
+    pub fn button_pressed(&self, b: Button) -> bool {
+        self.panel.pressed == Some(b) || self.panel.held.contains(&Control::Button(b.id()))
     }
     pub fn button_lit(&self, b: Button) -> bool {
-        let octave = match b {
-            Button::OctDown => self.panel.octave < 0,
-            Button::OctUp => self.panel.octave > 0,
-            _ => false,
-        };
-        if self.panel.profile == Profile::Native {
-            return octave || self.panel.held.contains(&Control::Button(b.raw()));
-        }
         match b {
-            Button::Save => self.panel.shift,
-            Button::Glo => self.panel.f_layer,
-            Button::OctDown | Button::OctUp => octave,
-            _ => [b.vibe(), b.f_key(), (b == Button::Play).then_some(22)]
-                .into_iter()
-                .flatten()
-                .any(|id| self.panel.held.contains(&Control::Button(id))),
+            Button::OctDown if self.panel.profile == Profile::Vibe => self.panel.octave < 0,
+            Button::OctUp if self.panel.profile == Profile::Vibe => self.panel.octave > 0,
+            _ => self.panel.held.contains(&Control::Button(b.id())),
         }
     }
     pub fn set_master(&mut self, value: i32) {
@@ -337,11 +255,9 @@ mod tests {
     fn native_panel_sends_raw_buttons_and_matrix_keys() {
         let mut s = State::new();
         s.panel.profile = Profile::Native;
-        assert_eq!(s.button_down(Button::Save, 0.), Some(6));
-        assert!(!s.panel.shift);
-        assert_eq!(s.button_down(Button::OctUp, 0.), Some(20));
+        assert_eq!(s.button_down(Button::OctUp), Some(8));
         assert_eq!(s.panel.octave, 0);
-        assert!(s.button_lit(Button::Save) && s.button_lit(Button::OctUp));
+        assert!(s.button_lit(Button::OctUp));
         let key = s.key_control(s.key_note(3));
         assert_eq!(
             key.input(true),
@@ -353,5 +269,7 @@ mod tests {
         );
         s.panel.profile = Profile::Vibe;
         assert_eq!(s.key_control(s.key_note(3)), Control::Note(56));
+        assert_eq!(s.button_down(Button::OctUp), None);
+        assert!(s.button_lit(Button::OctUp) && !s.button_lit(Button::Save));
     }
 }

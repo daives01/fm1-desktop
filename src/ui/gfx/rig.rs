@@ -1,7 +1,7 @@
 use super::{
     super::{
         State,
-        controls::{BLOCK, Button, Control},
+        controls::{BLOCK, Button},
         finish::{FINISHES, c, shade},
         parts::lamp_color,
         scene::{self, mm},
@@ -348,15 +348,8 @@ fn button(
     rubber: rune::Color,
     press: &mut dyn FnMut((u8, i32), f32) -> f32,
 ) -> Part {
-    let held = [b.vibe(), b.f_key(), (b == Button::Play).then_some(22)]
-        .into_iter()
-        .flatten()
-        .any(|id| s.panel.held.contains(&Control::Button(id)));
-    let latched = s.button_lit(b) && !held;
-    let target = if held {
+    let target = if s.button_pressed(b) {
         scene::TRAVEL
-    } else if latched {
-        scene::TRAVEL * 0.45
     } else {
         0.
     };

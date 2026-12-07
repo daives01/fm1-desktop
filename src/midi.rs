@@ -41,16 +41,16 @@ fn relative(value: u8) -> f32 {
 
 fn link_button(cc: u8) -> Option<i32> {
     Some(match cc {
-        42 => 14,
-        43 => 9,
-        44 => 11,
-        45 => 12,
-        46 => 10,
-        47 => 19,
-        48 => 17,
-        49 => 6,
-        50 => 13,
-        51 => 15,
+        42 => 10,
+        43 => 11,
+        44 => 12,
+        45 => 13,
+        46 => 15,
+        47 => 1,
+        48 => 16,
+        49 => 2,
+        50 => 14,
+        51 => 0,
         52 => 23,
         53 => 21,
         54 => 22,
@@ -480,6 +480,11 @@ mod tests {
         assert_eq!(translate(&[0xb0, 20, 127], true), encoder(0, -1.));
         assert_eq!(translate(&[0xb0, 24, 3], true), encoder(6, 3.));
         assert_eq!(translate(&[0xb0, 52, 127], true), button(23, true));
+        assert_eq!(
+            translate(&[0xb0, 42, 127], true),
+            button(10, true),
+            "FX is K1 in the FM-1 ports"
+        );
         assert_eq!(translate(&[0xb0, 61, 0], true), button(1, false));
         assert_eq!(
             translate(&[0xb0, 20, 1], false),
@@ -497,7 +502,7 @@ mod tests {
     fn device_input_echoes_onto_the_panel() {
         let seen = |bytes: &[u8], link| translate(bytes, link).and_then(echo);
         assert_eq!(seen(&[0xb0, 24, 126], true), Some(Echo::Turn(6, -2)));
-        assert_eq!(seen(&[0xb0, 49, 127], true), Some(Echo::Button(6, true)));
+        assert_eq!(seen(&[0xb0, 49, 127], true), Some(Echo::Button(2, true)));
         assert_eq!(seen(&[0xb0, 60, 0], true), Some(Echo::Button(0, false)));
         assert_eq!(seen(&[0x93, 60, 90], false), Some(Echo::Note(60, true)));
         assert_eq!(seen(&[0x90, 60, 0], false), Some(Echo::Note(60, false)));

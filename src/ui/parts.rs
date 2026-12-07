@@ -79,21 +79,19 @@ fn target(key: impl Into<String>, role: &'static str, w: f32, h: f32, radius: f3
 pub fn button(b: Button, profile: Profile, w: f32, h: f32) -> El {
     let mut el = target(b.key(), "button", w, h, h * 0.24)
         .label(b.legend().replace('\n', " / "))
-        .on_drag(move |s: &mut State, d, tx| match d.phase {
+        .on_drag(move |s: &mut State, d, _| match d.phase {
             Phase::Down => {
-                d.data = s.button_down(b, tx.clock()).map_or(-1., |id| id as f32);
+                d.data = s.button_down(b).map_or(-1., |id| id as f32);
             }
             Phase::Up => {
-                let held = (d.data >= 0.).then_some(d.data as i32);
-                s.button_up(b, held, tx.clock(), tx);
+                s.button_up((d.data >= 0.).then_some(d.data as i32));
             }
             _ => (),
         })
-        .on_key(move |s: &mut State, k, tx| {
+        .on_key(move |s: &mut State, k, _| {
             if matches!(k.key, Key::Enter) || matches!(&k.key, Key::Text(t) if t == " ") {
-                let now = tx.clock();
-                let held = s.button_down(b, now);
-                s.button_up(b, held, now, tx);
+                let held = s.button_down(b);
+                s.button_up(held);
                 true
             } else {
                 false

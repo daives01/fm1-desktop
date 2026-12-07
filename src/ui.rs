@@ -84,9 +84,7 @@ struct Stage {
 struct Panel {
     profile: controls::Profile,
     typing: controls::Typing,
-    shift: bool,
-    f_layer: bool,
-    glo_down: Option<f64>,
+    pressed: Option<controls::Button>,
     notes: Vec<(f64, controls::Control)>,
     held: Vec<controls::Control>,
     octave: i32,
@@ -194,9 +192,7 @@ impl Panel {
         self.notes.clear();
         self.held.clear();
         self.typing.clear();
-        self.shift = false;
-        self.f_layer = false;
-        self.glo_down = None;
+        self.pressed = None;
     }
 }
 
@@ -224,6 +220,7 @@ pub(crate) enum Mode {
 const PREF_FINISH: &str = "finish";
 const PREF_CALM: &str = "reduceMotion";
 const PREF_LIBRARY: &str = "library";
+const PREF_MIRROR: &str = "mirror";
 
 impl State {
     fn new() -> Self {
@@ -255,9 +252,7 @@ impl State {
             panel: Panel {
                 profile: controls::Profile::default(),
                 typing: controls::Typing::default(),
-                shift: false,
-                f_layer: false,
-                glo_down: None,
+                pressed: None,
                 notes: Vec::new(),
                 held: Vec::new(),
                 octave: 0,
@@ -265,7 +260,10 @@ impl State {
                 angles: [0.; 7],
                 wheel: [0.; 7],
             },
-            link: Link::default(),
+            link: Link {
+                mirror: prefs.get::<bool>(PREF_MIRROR).unwrap_or(true),
+                ..Link::default()
+            },
             look: Look {
                 finish: prefs
                     .get::<String>(PREF_FINISH)
@@ -289,12 +287,14 @@ impl State {
         let name = finish::FINISHES[self.look.finish].name;
         let calm = self.look.calm;
         let library = self.look.sidebar;
+        let mirror = self.link.mirror;
         let record = self.record.clone();
         std::thread::spawn(move || {
             let mut prefs = Prefs::at(paths::interface());
             let _ = prefs.set(PREF_FINISH, name);
             let _ = prefs.set(PREF_CALM, &calm);
             let _ = prefs.set(PREF_LIBRARY, &library);
+            let _ = prefs.set(PREF_MIRROR, &mirror);
             record.save(&mut prefs);
         });
     }
@@ -524,6 +524,7 @@ impl State {
         if let Some(midi) = &self.link.midi {
             midi.mirror(self.link.mirror);
         }
+        self.save_prefs();
     }
     fn toggle_dev(&mut self) {
         let on = !self.dev.diag.on();
@@ -533,13 +534,6 @@ impl State {
                 format!("Developer mode could not open its event file: {error}"),
             );
         }
-    }
-    fn toggle_shift(&mut self) {
-        self.panel.shift = !self.panel.shift;
-        self.event(Input::Button {
-            id: 6,
-            down: self.panel.shift,
-        });
     }
 }
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
@@ -798,6 +792,7 @@ pub fn run() {
                 au_install::install_in_background(s.dev.diag.clone());
                 let wake = w.clone();
                 s.link.bridge = bridge::Service::start(s.dev.diag.clone(), move || wake()).ok();
+                midi.mirror(s.link.mirror);
             }
             s.player.wake = Some(w);
             s.link.midi = Some(midi);
