@@ -57,7 +57,7 @@ SIGN_ID='Developer ID Application: Name (TEAMID)' NOTARY_PROFILE=fm1-notary \
 
 1. Bump `version` in `Cargo.toml` (and the workspace crates) and add a `## vX.Y.Z - DATE` section to `CHANGELOG.md`. The script refuses a version that does not match.
 2. Without `SIGN_ID` the bundle is signed ad hoc. With it, the app and the embedded Audio Unit get the hardened runtime and `scripts/entitlements.plist` (the app needs unsigned executable memory for the Wasmtime and emulator JITs). With `NOTARY_PROFILE` as well, the app and the dmg are notarized and stapled.
-3. `--publish` runs `gh release create vX.Y.Z --draft` on the current commit with the dmg, `SHA256SUMS` and each `--asset`; nothing goes public until you publish the draft. Tag and push afterwards as you like. `.github/workflows/release.yml` builds an unsigned dmg and attaches it to a draft release when a `v*` tag is pushed.
+3. `--publish` runs `gh release create vX.Y.Z --draft` on the current commit with the dmg, `SHA256SUMS` and each `--asset`; nothing goes public until you publish the draft.
 
 You provide an Apple Developer ID Application certificate in the login keychain (`security find-identity -v -p codesigning`) and a notarytool profile: `xcrun notarytool store-credentials fm1-notary --apple-id ID --team-id TEAMID --password APP_SPECIFIC_PASSWORD`. Builds are arm64 only.
 
