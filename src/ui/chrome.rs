@@ -3,6 +3,7 @@ use super::record::{pick_folder, tilde};
 use super::{
     Menu, State,
     finish::{FINISHES, c},
+    icons,
     library::icon_button,
     parts::{LOUD, MENU_PADDING, PANEL, QUIET, RADIUS, black, body, caption, strong, white},
 };
@@ -10,6 +11,10 @@ use rune::{El, Key, Shadow, TextStyle, col, el, row, text};
 use std::f32::consts::PI;
 
 const MENU_W: f32 = 248.;
+const SOURCE: &str = "https://github.com/daives01/fm1-desktop";
+#[cfg(target_arch = "wasm32")]
+const RELEASES: &str = "https://github.com/daives01/fm1-desktop/releases/latest";
+const SUPPORT: &str = "https://buymeacoffee.com/danielives";
 const SWATCH: f32 = 14.;
 
 fn dots() -> El {
@@ -188,6 +193,27 @@ fn options(s: &State) -> El {
                 .py(3.),
         )
         .children(recording(s))
+        .child(el().w_full().h(1.).my(4.).fill(white(0.06)))
+        .children(links())
+}
+
+fn link(key: &str, url: &'static str, title: &str) -> El {
+    item(key.into(), "link", title, false)
+        .href(url)
+        .help(url)
+        .child(label(title).grow(1.))
+        .child(rune::icon(&icons::LINK, 10.).color(c(QUIET)))
+}
+
+fn links() -> impl Iterator<Item = El> {
+    #[cfg(target_arch = "wasm32")]
+    let app = Some(link("get-mac-app", RELEASES, "Get the Mac app"));
+    #[cfg(not(target_arch = "wasm32"))]
+    let app = None;
+    app.into_iter().chain([
+        link("source", SOURCE, "Source code"),
+        link("support", SUPPORT, "Buy me a coffee"),
+    ])
 }
 
 fn recording(s: &State) -> Vec<El> {
