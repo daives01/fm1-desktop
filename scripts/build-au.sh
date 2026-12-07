@@ -18,7 +18,7 @@ cat > "$component/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleName</key><string>FM-1 Desktop</string>
-  <key>CFBundleIdentifier</key><string>local.fm1.desktop.au</string>
+  <key>CFBundleIdentifier</key><string>io.github.daives01.fm1desktop.au</string>
   <key>CFBundleExecutable</key><string>FM-1 Desktop</string>
   <key>CFBundlePackageType</key><string>BNDL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>

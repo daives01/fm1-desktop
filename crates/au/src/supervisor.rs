@@ -9,7 +9,7 @@ use std::{
 
 const TICK: Duration = Duration::from_millis(100);
 const GRACE: Duration = Duration::from_millis(600);
-const BUNDLE_ID: &str = "local.fm1.desktop";
+const BUNDLE_ID: &str = "io.github.daives01.fm1desktop";
 const INSTALLED: &str = "/Applications/FM-1 Desktop.app";
 const NO_LAUNCH: &str = "FM1_AU_NO_LAUNCH";
 

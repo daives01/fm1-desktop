@@ -42,7 +42,7 @@ Native `.fwsc` packages run in-process on the embedded, MIT-licensed [fm1-emu](h
 
 ### Install a release
 
-Download `FM-1-Desktop-VERSION.dmg` from [Releases](https://github.com/daives01/fm1-desktop/releases), check it against `SHA256SUMS` and drag the app to Applications. A build that is not notarized is blocked by Gatekeeper on first open: right-click the app and choose Open, or allow it under System Settings, Privacy & Security, Open Anyway (or run `xattr -dr com.apple.quarantine "/Applications/FM-1 Desktop.app"`). The app checks GitHub once a day for a newer release and shows a "vX available" link; set `FM1_NO_UPDATE_CHECK=1` to turn that off. A firmware `.fwsc` for the FM-1 itself (the FM-1 Desktop Connector) is attached to releases as a separate file.
+Download `FM-1-Desktop-VERSION.dmg` from [Releases](https://github.com/daives01/fm1-desktop/releases), check it against `SHA256SUMS` and drag the app to Applications. Releases are not notarized, so macOS blocks the first open: open it once, then click Open Anyway under System Settings, Privacy & Security (or run `xattr -dr com.apple.quarantine "/Applications/FM-1 Desktop.app"`). The app checks GitHub once a day for a newer release and shows a "vX available" link; set `FM1_NO_UPDATE_CHECK=1` to turn that off. For the FM-1 itself, each release attaches SLOOP Desktop (`sloop-desktop-*.fwsc`); install it the way you install any `.fwsc` firmware.
 
 ### Releasing
 
@@ -50,9 +50,9 @@ Download `FM-1-Desktop-VERSION.dmg` from [Releases](https://github.com/daives01/
 # unsigned local test: produces dist/release/FM-1-Desktop-0.1.0.dmg and SHA256SUMS
 scripts/release.sh 0.1.0
 
-# signed and notarized, as a draft GitHub release with the connector attached
-SIGN_ID='Developer ID Application: Name (TEAMID)' NOTARY_PROFILE=fm1-notary \
-  scripts/release.sh 0.1.0 --publish --asset /path/to/FM-1-Desktop-Connector.fwsc
+# a draft GitHub release with SLOOP Desktop attached (add SIGN_ID and NOTARY_PROFILE to sign and notarize)
+scripts/build-sloop-desktop.sh "$(mktemp -d)/sloop"
+scripts/release.sh 0.1.0 --publish --asset dist/connector/sloop-desktop-2.8.5-d1.fwsc
 ```
 
 1. Bump `version` in `Cargo.toml` (and the workspace crates) and add a `## vX.Y.Z - DATE` section to `CHANGELOG.md`. The script refuses a version that does not match.
@@ -78,3 +78,7 @@ The first command runs tests, two real firmware replays, the Link byte compariso
 ## Physical validation
 
 Flash SLOOP Desktop or the FM-1 Desktop Connector (see [the compatibility notes](docs/COMPATIBILITY.md#link-frames-receivers-08-to-010)), then run `fm1-desktop link-check /path/to/Firmware.wasm` with the FM-1 connected. It reports the handshake, a full-screen test card, small-change latency and animation rate as acknowledged by the device. Then enable the mirror in the app, switch between firmware and play while the screen repaints. The menu shows the protocol and the latest time to screen. Record the Link revision and FM-1 hardware variant with any results.
+
+## License
+
+GPL-3.0-or-later (see `LICENSE`). SLOOP Desktop is built from [SLOOP](https://github.com/isod89/sloop-fm1) by isod89 and the FM-1 Desktop Connector from [Link](https://github.com/zvenson/vibe-link) by zvenson; both are GPL-3.0, and their patches live in `firmware/`.

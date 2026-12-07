@@ -1,15 +1,17 @@
 # FM-1 Desktop
 
-A native Rust macOS app (Rune UI on wgpu/Metal, Wasmtime, cpal, midir) that runs VIBE FM firmware (WebAssembly) and mirrors its screen to an FM-1 over USB-MIDI. On the FM-1 runs the FM-1 Desktop Connector, our patch of Link (`firmware/link-frames.patch`); stock Link also works. Start with README.md, docs/COMPATIBILITY.md and docs/DEBUGGING.md.
+A native Rust macOS app (Rune UI on wgpu/Metal, Wasmtime, cpal, midir) that runs FM-1 firmware (VIBE WebAssembly, or native `.fwsc` on the embedded fm1-emu) and mirrors its screen to an FM-1 over USB-MIDI. On the FM-1 runs SLOOP Desktop (`firmware/sloop-desktop.patch`) or the FM-1 Desktop Connector (`firmware/link-frames.patch`); stock Link also works. An Audio Unit plays the app inside hosts like MainStage. Start with README.md, docs/COMPATIBILITY.md and docs/DEBUGGING.md.
 
 ## Layout
 
-- `src/firmware`: the VIBE ABI (`abi.rs`), the guest seam (`mod.rs`), Wasmtime (`wasm.rs`) and the host imports, saves and media (`host.rs`).
+- `src/firmware`: the VIBE ABI (`abi.rs`), the guest seam (`mod.rs`), Wasmtime (`wasm.rs`), the host imports, saves and media (`host.rs`) and native `.fwsc` on fm1-emu (`native/`).
 - `src/session`: `Engine` steps a firmware on an injected clock into an audio `Sink`; `Session` runs it on a worker for the app, `Offline` on a virtual clock for `run`. `audio.rs` holds the CoreAudio callback.
 - `src/diag`: the NDJSON event stream, its stats window and the script/input JSON form.
 - `src/run.rs`: `fm1-desktop run`. `src/cli.rs`: the other subcommands.
 - `src/link`: the Link wire protocol and display stream. `src/midi.rs`: the MIDI hub thread.
 - `src/ui`: the Rune window. `fixtures/*.wat`: test firmware built by `build.rs`.
+- `src/hub.rs`, `src/catalog.rs`: Firmware Hub downloads and the local library.
+- `crates/bridge`: the shared-memory protocol between the app (`src/bridge.rs`) and `crates/au`, the Audio Unit.
 
 ## Verify a change
 
