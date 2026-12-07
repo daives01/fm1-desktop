@@ -144,7 +144,7 @@ fn format(rate: f64, interleaved: bool) -> StreamFormat {
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn token() -> u64 {
@@ -339,7 +339,7 @@ impl Plugin {
             prop::HOST_CALLBACKS => {
                 // SAFETY: out holds at least HOST_CALLBACKS_SIZE bytes, checked by the caller.
                 unsafe {
-                    ptr::copy_nonoverlapping(config.host.as_ptr(), out.cast(), config.host.len())
+                    ptr::copy_nonoverlapping(config.host.as_ptr(), out.cast(), config.host.len());
                 };
                 NO_ERR
             }
@@ -400,7 +400,7 @@ impl Plugin {
                 }
                 // SAFETY: data holds size bytes and config.host is at least that long.
                 unsafe {
-                    ptr::copy_nonoverlapping(data.cast(), config.host.as_mut_ptr(), size as usize)
+                    ptr::copy_nonoverlapping(data.cast(), config.host.as_mut_ptr(), size as usize);
                 };
                 NO_ERR
             }

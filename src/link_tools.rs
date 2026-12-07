@@ -1,3 +1,9 @@
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "command-line output"
+)]
+
 use crate::{
     catalog,
     cli::{ms, play},

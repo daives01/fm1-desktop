@@ -1,4 +1,4 @@
-use crate::{firmware, hub};
+use crate::{firmware, hub, paths};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -45,7 +45,7 @@ pub fn favorites(home: &Path) -> BTreeSet<String> {
 }
 
 pub fn save_favorites(home: &Path, keys: &BTreeSet<String>) -> Result<()> {
-    hub::write(
+    paths::replace(
         &home.join("Favorites.json"),
         &serde_json::to_vec_pretty(keys)?,
     )
@@ -163,9 +163,7 @@ pub fn import(home: &Path, path: &Path) -> Result<PathBuf> {
     if dst.exists() {
         return Ok(dst);
     }
-    let temp = dir.join(format!(".{digest}.{}", std::process::id()));
-    fs::write(&temp, bytes)?;
-    fs::rename(&temp, &dst)?;
+    paths::replace(&dst, &bytes)?;
     Ok(dst)
 }
 

@@ -19,7 +19,10 @@ mod update;
 fn main() {
     if let Some(result) = cli::dispatch(&std::env::args().skip(1).collect::<Vec<_>>()) {
         if let Err(error) = result {
-            eprintln!("{error:#}");
+            #[expect(clippy::print_stderr, reason = "command-line errors")]
+            {
+                eprintln!("{error:#}");
+            }
             std::process::exit(1);
         }
         return;

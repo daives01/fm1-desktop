@@ -1,3 +1,9 @@
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "command-line output"
+)]
+
 use crate::{
     catalog,
     diag::{Diag, Target},
@@ -15,7 +21,6 @@ use std::{
 
 pub fn dispatch(args: &[String]) -> Option<Result<()>> {
     match args.first()?.as_str() {
-        "probe" => Some(probe(&args[1..])),
         "run" => Some(crate::run::main(&args[1..])),
         "link-bench" => Some(crate::link_tools::bench(&args[1..])),
         "link-trace" => Some(crate::link_tools::trace(&args[1..])),
@@ -103,22 +108,6 @@ fn hub_command(args: &[String]) -> Result<()> {
         }
         _ => anyhow::bail!(HUB_USAGE),
     }
-    Ok(())
-}
-
-fn probe(args: &[String]) -> Result<()> {
-    ensure!(args.len() == 1, "Usage: fm1-desktop probe FIRMWARE");
-    let bytes = catalog::bytes(Path::new(&args[0]))?;
-    let host = Host::detached().with_diag(Diag::new(Target::Stderr, true)?);
-    let mut fw = Firmware::boot(&bytes, host, 48000)?;
-    let picture = fw.picture()?;
-    let mut audio = [[0.; 2]; BLOCK];
-    fw.audio(&mut audio)?;
-    ensure!(
-        !picture.screen.is_empty(),
-        "Firmware returned an empty display"
-    );
-    println!("OK {}", args[0]);
     Ok(())
 }
 

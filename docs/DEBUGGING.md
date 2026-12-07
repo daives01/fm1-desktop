@@ -172,7 +172,7 @@ Compare `stats` `p95_ms` for performance, and the WAVs or PNGs for output.
 ## How this relates to the other tools
 
 - `run` covers firmware behavior: boot, audio, screen, inputs, saves, logs and traps.
-- `probe` boots once, draws one frame and renders one block. `replay` and `audio-check` are the acceptance checks in `scripts/accept.sh`; `audio-check` plays through CoreAudio.
+- `replay` and `audio-check` are the acceptance checks in `scripts/accept.sh`; `audio-check` plays through CoreAudio.
 - `link-bench`, `link-trace` and `link-check` cover the Link wire protocol and the FM-1 itself (see [Verification](COMPATIBILITY.md#verification)). `link-check` talks to a connected device; developer mode adds the app's own view of the mirror as `link` events.
 - Headless scenes cover the window: `fm1-desktop --list-scenes`, then `--scene NAME --snap out.png`, `--tree tree.json` and `--script` for scripted clicks and keys (`--help` lists Rune's flags). Scenes run the built-in fixture firmware in a temporary data folder, and `FM1_DEV=1` adds the developer panel to them.
 

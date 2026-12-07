@@ -15,8 +15,8 @@ A native Rust macOS app (Rune UI on wgpu/Metal, Wasmtime, cpal, midir) that runs
 
 ```sh
 cargo fmt
-cargo clippy --all-targets   # must be warning-free
-cargo test
+cargo clippy --workspace --all-targets   # must be warning-free
+cargo test --workspace                   # includes tests/rules.rs: comments, documented events
 cargo build && target/debug/fm1-desktop run FIRMWARE.wasm --script play.json --for 3 --out /tmp/run
 target/debug/fm1-desktop --scene fixture --snap /tmp/scene.png   # UI, headless
 target/debug/fm1-desktop link-bench                               # Link encoder, offline
@@ -29,6 +29,6 @@ Build right before running `target/debug/fm1-desktop`. Look at the PNGs you prod
 - Don't open windows, play audio or talk to MIDI devices (`audio-check`, `link-check`, `--window-script`, the app itself) unless asked; the owner may be using the app and an FM-1.
 - The CoreAudio callback stays lock- and allocation-free. Diagnostics stay cheap when off: check `Diag::on()` before doing work for an event.
 - Firmware behavior is reported through `Diag`, not ad-hoc prints. New observable behavior gets an event kind and a line in docs/DEBUGGING.md.
-- Few tests, each at a real seam and each catching a real regression; no trivial tests. Almost no comments (only `// SAFETY:`).
+- Few tests, each at a real seam and each catching a real regression; no trivial tests. No comments except `// SAFETY:` (tests/rules.rs checks). Lints live in `[workspace.lints]`; silence one only with `#[expect(..., reason = "...")]`.
 - Sensible abstractions and clear interfaces, without speculative generality.
 - Never `cargo clean` or delete `target`; it may be shared between checkouts.

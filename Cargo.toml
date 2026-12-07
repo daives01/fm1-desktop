@@ -7,6 +7,26 @@ rust-version = "1.99.1"
 [workspace]
 members = ["crates/bridge", "crates/au"]
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+mem_forget = "deny"
+print_stdout = "warn"
+print_stderr = "warn"
+uninlined_format_args = "warn"
+manual_let_else = "warn"
+explicit_iter_loop = "warn"
+implicit_clone = "warn"
+
 [dependencies]
 fm1-bridge = { path = "crates/bridge" }
 anyhow = "1"
@@ -49,11 +69,5 @@ opt-level = 3
 [profile.dev.package.fm1-isa]
 opt-level = 3
 
-[lints.rust]
-unsafe_op_in_unsafe_fn = "deny"
-unused_qualifications = "warn"
-
-[lints.clippy]
-undocumented_unsafe_blocks = "deny"
-dbg_macro = "deny"
-todo = "deny"
+[lints]
+workspace = true

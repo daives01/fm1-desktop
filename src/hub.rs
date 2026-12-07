@@ -1,6 +1,7 @@
 use crate::{
     catalog,
     diag::{Diag, Event},
+    paths,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -347,21 +348,10 @@ fn save_installed(home: &Path, all: BTreeMap<String, Installed>) -> Result<()> {
             (id, entry)
         })
         .collect();
-    write(
+    paths::replace(
         &dir(home).join("installed.json"),
         &serde_json::to_vec_pretty(&map)?,
     )
-}
-
-pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
-    let name = path
-        .file_name()
-        .context("Missing file name")?
-        .to_string_lossy();
-    let part = path.with_file_name(format!(".{name}.part"));
-    fs::create_dir_all(path.parent().context("Missing folder")?)?;
-    fs::write(&part, bytes).with_context(|| format!("Write {}", part.display()))?;
-    fs::rename(&part, path).with_context(|| format!("Replace {}", path.display()))
 }
 
 fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
@@ -404,9 +394,9 @@ pub fn refresh(home: &Path) -> Result<()> {
     if let Ok(web) = fetch(&format!("{PLAYER}/firmware/index.json"), CATALOG_LIMIT)
         && serde_json::from_slice::<Vec<Value>>(&web).is_ok()
     {
-        write(&dir(home).join("web.json"), &web)?;
+        paths::replace(&dir(home).join("web.json"), &web)?;
     }
-    write(&dir(home).join("catalog.json"), &bytes)
+    paths::replace(&dir(home).join("catalog.json"), &bytes)
 }
 
 fn verify(item: &Item, bytes: &[u8]) -> Result<()> {
@@ -442,7 +432,7 @@ pub fn install(home: &Path, item: &Item, bytes: &[u8]) -> Result<PathBuf> {
     verify(item, bytes)?;
     let source = item.source();
     let path = file(home, &item.id, source);
-    write(&path, bytes)?;
+    paths::replace(&path, bytes)?;
     let _ = fs::remove_file(file(home, &item.id, source.other()));
     let mut all = installed(home);
     all.insert(
@@ -520,6 +510,32 @@ mod tests {
             "id": id, "name": name, "version": "9", "installs": 1,
             "file": format!("firmware/{id}.wasm?v={stamp}"),
         })
+    }
+
+    #[test]
+    fn hostile_catalog_entries_are_dropped() {
+        let v1 = fixtures::SYNTH;
+        let with = |id: &str, pkg: &str| {
+            let mut e = entry(id, id, "", "1", v1);
+            e["pkg"] = json!(pkg);
+            e
+        };
+        let catalog = catalog_of(
+            vec![
+                with("ok", "fw/ok.fwsc"),
+                with("../up", "fw/up.fwsc"),
+                with("dots", "fw/../../x.fwsc"),
+                with("plain", "http://example.com/x.fwsc"),
+                with("rooted", "https:///etc/x.fwsc"),
+                with("other", "fw/x.sh"),
+            ],
+            json!([
+                web("../w", "W", "1"),
+                {"id": "q", "name": "Q", "version": "1", "installs": 1, "file": "firmware/../q.wasm"},
+            ]),
+        );
+        let ids: Vec<_> = catalog.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["ok"]);
     }
 
     #[test]

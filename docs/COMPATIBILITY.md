@@ -27,13 +27,12 @@ The SDK emulator and the served Player were inspected separately on 2026-12-05. 
 - SDK synth, sequencer and stage examples were built unmodified from Apache-2.0 examples at `1c7b938cc89b9ac505b376161244a4d4249eefec` with Zig 0.13.0. The SDK's own notices apply to the example builds and included fonts. The separate SDK `emulator/` license permits local firmware development use. The served and reference frontends were inspected privately, with no code, fonts or graphics copied into the project. [VIBE FM SDK](https://github.com/Vibe-FM-SDK/vibe-fm-sdk/tree/1c7b938cc89b9ac505b376161244a4d4249eefec), [served Web Player](https://play.thefirmwarehub.com/)
 - Converted fixtures used privately were JIANT FM V10.8.82 (`c0679ae0dde9839066b1aa2e90a33caa17ffc72ed99621bfb983dcecbaca6884`) and Felucca v1.8.4 (`2d5ddc59228de163608d1ea6e95306fa14b44f7292561f070bab51229bb7d7ff`). The served catalog identifies both as GPL-3.0. Their binaries, sources and UI assets are excluded from the app bundle and Git. [Public firmware catalog](https://play.thefirmwarehub.com/firmware/index.json)
 - The embedded emulator crates and `fm1-live` (now only used by `scripts/emulate-link.sh`) are from MIT revision `badaa012777a7d395c7af4a254abedffe622556c`. The stock receiver was the GPL-3.0 Link 0.4 release's base board package, SHA-256 `c5eb6fc07ec601650cc08f4c57c50374bf70844a38495f59b508864283f26733`, verified with the published checksum. [fm1-emu](https://github.com/joakimeriksson/fm1-emu/tree/badaa012777a7d395c7af4a254abedffe622556c), [Link 0.4 release](https://github.com/zvenson/vibe-link/releases/tag/v0.4)
-- The private mirror-lab patch was decoded outside the project, at `/tmp/fm1-refs/mirror-lab.patch`, and passed `git apply --check` on Link `4adc7e9e7d020ff51ab8a37b6409f073976ed735`. No fork artifacts were packaged. A future receiver derivative must preserve Link's GPL provenance and source availability. [Stock Link source](https://github.com/zvenson/vibe-link/tree/4adc7e9e7d020ff51ab8a37b6409f073976ed735)
 
 ## Mirror design
 
 The display link has two protocols on the same USB-MIDI endpoint. On connect the app sends a Link frames HELLO four times, 250 ms apart. A receiver that answers streams frames. Any other receiver gets the stock protocol.
 
-### Link frames (receivers 0.8 and 0.9)
+### Link frames (receivers 0.8 to 0.10)
 
 Messages are SysEx `F0 7D 56 4C cmd … F7`. Numbers are big-endian groups of 7-bit digits.
 
@@ -119,12 +118,4 @@ Frames uses 1.7–3.2× fewer bytes than stock and about two messages per frame 
 
 ### Firmware switch diagnostics
 
-The app writes startup phases and the first Link display acknowledgment to `session.log` in its application data folder (or `FM1_HOME`). It rotates one older log at 256 KiB. `FM1_SESSION_TRACE=1` also prints these messages to stderr. The window shows each startup phase and retains the previous display during a switch.
-
-### Apple Silicon results
-
-The release build replayed JIANT FM and Felucca, then returned to both with cached modules. Cold boot to first frame was **1.22 s** and **732 ms**. Cached boot was **71 ms** and **15 ms**. The 128-frame audio block p95 was **0.27 ms** and **0.073 ms** in the release replay. The SDK synth and sequencer each booted in about **6 ms** on a cached replay. These offline timings exclude CoreAudio setup and window composition.
-
-A separate 48 kHz CoreAudio run on the release bundle delivered 49,152 and 48,640 samples per channel after the converted firmware boots, with **zero underrun callbacks** for both. The two cold boots, playback and teardown took **4.53 s wall time**, **2.05 s user CPU** and **0.09 s system CPU** together. The scripted native Rune window switched the two SDK examples and stopped cleanly. Headless snapshots exercised the framebuffer and SDK stage texture with Metal.
-
-Use `scripts/native-switch.json` with Rune's `--window-script` against a library containing only the two SDK examples to reproduce the native sequence. Set `FM1_SESSION_TRACE=1` for boot and stop timestamps.
+The app writes startup phases and the first Link display acknowledgment to `session.log` in its application data folder (or `FM1_HOME`). It rotates one older log at 256 KiB. The window shows each startup phase and retains the previous display during a switch.

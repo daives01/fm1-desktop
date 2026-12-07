@@ -109,19 +109,19 @@ impl Bridge {
         let result = Self::attach(fd, size, create);
         // SAFETY: the mapping outlives the descriptor.
         unsafe { libc::close(fd) };
-        let bridge = Self { layout: result? };
+        let (layout, fresh) = result?;
+        let bridge = Self { layout };
         let l = bridge.l();
-        let ready = l.magic.load(Acquire) == MAGIC && l.version.load(Relaxed) == VERSION;
-        if create && !ready {
+        if fresh {
             l.version.store(VERSION, Relaxed);
             l.magic.store(MAGIC, Release);
-        } else if !ready {
-            return Err(io::Error::other("bridge is not initialised"));
+        } else if l.magic.load(Acquire) != MAGIC || l.version.load(Relaxed) != VERSION {
+            return Err(io::Error::other("bridge is from another version"));
         }
         Ok(bridge)
     }
 
-    fn attach(fd: libc::c_int, size: usize, create: bool) -> io::Result<*const Layout> {
+    fn attach(fd: libc::c_int, size: usize, create: bool) -> io::Result<(*const Layout, bool)> {
         let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
         // SAFETY: fd is open and stat is writable.
         if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
@@ -129,13 +129,14 @@ impl Bridge {
         }
         // SAFETY: fstat succeeded.
         let existing = unsafe { stat.assume_init() }.st_size as usize;
-        if create && existing == 0 {
+        let fresh = create && existing == 0;
+        if fresh {
             // SAFETY: fd is an open, empty shared memory object.
             if unsafe { libc::ftruncate(fd, size as libc::off_t) } != 0 {
                 return Err(io::Error::last_os_error());
             }
         } else if existing < size {
-            return Err(io::Error::other("bridge is not initialised"));
+            return Err(io::Error::other("bridge is from another version"));
         }
         // SAFETY: maps size bytes of fd, which ftruncate or fstat confirmed.
         let ptr = unsafe {
@@ -151,7 +152,7 @@ impl Bridge {
         if ptr == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        Ok(ptr.cast::<Layout>())
+        Ok((ptr.cast::<Layout>(), fresh))
     }
 
     fn l(&self) -> &Layout {
@@ -506,7 +507,6 @@ mod tests {
         let name = format!("/fm1-test-{}", std::process::id());
         let app = Bridge::create_at(&name).unwrap();
         let plugin = Bridge::open_at(&name).unwrap();
-        Bridge::unlink(&name);
         let (mut sent, mut got) = (0, 0);
         let mut out = [[0.; 2]; 1000];
         for round in 0..60 {
@@ -558,5 +558,11 @@ mod tests {
         assert!(plugin.claim(7, false));
         assert!(!app.claim(8, false));
         assert!(app.claim(8, true));
+
+        plugin.l().version.store(VERSION - 1, Relaxed);
+        assert!(Bridge::open_at(&name).is_err());
+        let fresh = Bridge::create_at(&name).unwrap();
+        Bridge::unlink(&name);
+        assert_eq!((fresh.queued(), fresh.status().as_str()), (0, ""));
     }
 }

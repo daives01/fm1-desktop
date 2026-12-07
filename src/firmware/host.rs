@@ -319,9 +319,7 @@ impl Files {
             if fs::read(&path).is_ok_and(|old| old == *bytes) {
                 continue;
             }
-            let tmp = dir.join(".write");
-            fs::write(&tmp, bytes)?;
-            fs::rename(tmp, path)?;
+            crate::paths::replace(&path, bytes)?;
         }
         for entry in fs::read_dir(dir)? {
             let entry = entry?;

@@ -8,9 +8,6 @@ use std::{
 static LOCK: Mutex<()> = Mutex::new(());
 
 pub fn write(message: fmt::Arguments<'_>) {
-    if std::env::var_os("FM1_SESSION_TRACE").is_some() {
-        eprintln!("FM-1 session: {message}");
-    }
     let Ok(_lock) = LOCK.lock() else { return };
     let root = crate::paths::home();
     let path = root.join("session.log");

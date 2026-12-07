@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use fm1_soc::machine::Machine;
 use std::{
     fs,
@@ -53,9 +53,7 @@ impl Flash {
         if bytes == self.saved {
             return Ok(());
         }
-        let tmp = path.with_file_name(".write");
-        fs::write(&tmp, &bytes).context("Cannot write flash")?;
-        fs::rename(tmp, path).context("Cannot write flash")?;
+        crate::paths::replace(path, &bytes)?;
         self.saved = bytes;
         Ok(())
     }

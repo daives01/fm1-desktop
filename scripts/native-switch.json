@@ -1,8 +1,0 @@
-[
-  {"t": 0.15, "type": "click", "key": "firmware-0"},
-  {"t": 2.10, "type": "click", "key": "panel-23"},
-  {"t": 2.40, "type": "click", "key": "firmware-1"},
-  {"t": 3.40, "type": "click", "key": "note-8"},
-  {"t": 3.90, "type": "click", "key": "stop-session"},
-  {"t": 4.20, "mark": "stopped"}
-]

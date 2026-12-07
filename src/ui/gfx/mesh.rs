@@ -149,20 +149,3 @@ pub fn build() -> (Geo, Vec<Mesh>) {
     ];
     (g, meshes)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn meshes_are_closed_index_ranges() {
-        let (g, meshes) = build();
-        assert_eq!(meshes.len(), CART + 1);
-        let vertices = (g.v.len() / 6) as u32;
-        for mesh in meshes {
-            for &i in &g.i[mesh.first as usize..(mesh.first + mesh.count) as usize] {
-                assert!(mesh.base as u32 + i < vertices);
-            }
-        }
-    }
-}

@@ -329,13 +329,13 @@ fn work(
     });
     let began = Instant::now();
     shared.status(Status::new(Tone::Busy, "Opening audio…"));
-    let (sink, ready, _) = open(output, shared);
+    let opened = open(output, shared);
     if shared.stopped() {
         return;
     }
     shared
         .audio_open
-        .store(ready.tone == Tone::Running, Relaxed);
+        .store(opened.kind != Kind::Silent, Relaxed);
     session_log::write(format_args!("{name}: audio ready in {:.0} ms", ms(began)));
     shared.diag.emit(Event::Boot {
         phase: "audio",
@@ -343,8 +343,8 @@ fn work(
     });
     shared.status(Status::new(Tone::Busy, "Loading firmware…"));
     let run_start = Instant::now();
-    let result = boot(path, sink, shared).and_then(|engine| {
-        let engine = engine.display(display).ready(ready, requested);
+    let result = boot(path, opened.sink, shared).and_then(|engine| {
+        let engine = engine.display(display).ready(opened.status, requested);
         run(engine, shared, rx)
     });
     if let Err(e) = result {
@@ -358,17 +358,40 @@ fn work(
     ));
 }
 
-fn open(output: Output, shared: &Arc<Shared>) -> (Box<dyn Sink>, Status, &'static str) {
-    match output {
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Bridge,
+    Device,
+    Silent,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Bridge => "bridge",
+            Kind::Device => "device",
+            Kind::Silent => "silent",
+        }
+    }
+}
+
+struct Opened {
+    sink: Box<dyn Sink>,
+    status: Status,
+    kind: Kind,
+}
+
+fn open(output: Output, shared: &Arc<Shared>) -> Opened {
+    let (sink, status, kind): (Box<dyn Sink>, _, _) = match output {
         Output::Bridge(sink) => (
             Box::new(sink),
             Status::new(Tone::Running, BRIDGED),
-            "bridge",
+            Kind::Bridge,
         ),
         Output::Silent => (
             Box::new(Silent(SILENT_RATE)),
             Status::new(Tone::Idle, "Waiting for the FM-1 Desktop AU"),
-            "silent",
+            Kind::Silent,
         ),
         Output::Device => match audio::Device::open(shared.clone()) {
             Ok(device) => {
@@ -376,16 +399,17 @@ fn open(output: Output, shared: &Arc<Shared>) -> (Box<dyn Sink>, Status, &'stati
                 (
                     Box::new(device),
                     Status::new(Tone::Running, label),
-                    "device",
+                    Kind::Device,
                 )
             }
             Err(e) => (
                 Box::new(Silent(SILENT_RATE)),
                 Status::new(Tone::Fault, format!("Silent · {e}")),
-                "silent",
+                Kind::Silent,
             ),
         },
-    }
+    };
+    Opened { sink, status, kind }
 }
 
 fn boot(path: &Path, sink: Box<dyn Sink>, shared: &Arc<Shared>) -> Result<Engine> {
@@ -463,10 +487,16 @@ fn run(mut engine: Engine, shared: &Arc<Shared>, rx: &Receiver<Input>) -> Result
         }
         let pending = shared.output.lock().unwrap().take();
         if let Some(output) = pending {
-            let (sink, ready, name) = open(output, shared);
-            let running = ready.tone == Tone::Running;
-            if engine.switch(sink, name, ready, Instant::now()) {
-                shared.audio_open.store(running, Relaxed);
+            let opened = open(output, shared);
+            if engine.switch(
+                opened.sink,
+                opened.kind.name(),
+                opened.status,
+                Instant::now(),
+            ) {
+                shared
+                    .audio_open
+                    .store(opened.kind != Kind::Silent, Relaxed);
             } else {
                 shared.restart.store(true, Relaxed);
                 shared.status(Status::new(Tone::Busy, "Restarting for a new sample rate…"));

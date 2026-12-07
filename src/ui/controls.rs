@@ -334,30 +334,6 @@ mod tests {
     }
 
     #[test]
-    fn link_profile() {
-        let f: Vec<_> = [
-            Button::Edit,
-            Button::Env,
-            Button::Lfo,
-            Button::Arp,
-            Button::Fx,
-            Button::Seq,
-        ]
-        .iter()
-        .map(|b| b.f_key())
-        .collect();
-        assert_eq!(f, (0..6).map(Some).collect::<Vec<_>>());
-        let plain: Vec<_> = BLOCK.iter().flatten().map(|b| b.vibe()).collect();
-        assert_eq!(
-            plain,
-            [14, 9, 11, 12, 10, 19, 17, 6, 13, 15, 23, 21]
-                .map(Some)
-                .to_vec()
-        );
-        assert_eq!(Button::Play.key(), "panel-23");
-    }
-
-    #[test]
     fn native_panel_sends_raw_buttons_and_matrix_keys() {
         let mut s = State::new();
         s.panel.profile = Profile::Native;

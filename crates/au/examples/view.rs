@@ -1,3 +1,5 @@
+#![expect(clippy::print_stdout, reason = "command-line output")]
+
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, runtime::AnyClass};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSBitmapImageFileType, NSView, NSWindow, NSWindowStyleMask,

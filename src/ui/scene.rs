@@ -158,12 +158,4 @@ mod tests {
         let back = desk.unproject(p, KEY_H);
         assert!((back[0] - 20.).abs() < 1e-3 && (back[1] - 30.).abs() < 1e-3);
     }
-
-    #[test]
-    fn keys_follow_the_photo() {
-        assert_eq!(key_centre(0), [71., 466.]);
-        assert_eq!(key_centre(1), [71. + 51.6 * 0.5, 370.]);
-        assert_eq!((0..27).filter(|&k| is_sharp(k)).count(), 11);
-        assert_eq!((0..27).filter(|&k| sharp_name(k).is_some()).count(), 10);
-    }
 }

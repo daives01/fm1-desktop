@@ -1,3 +1,5 @@
+#![expect(clippy::print_stderr, reason = "command-line output")]
+
 use crate::{
     catalog,
     diag::{self, Diag, Event, Script, Target},

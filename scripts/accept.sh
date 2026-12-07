@@ -9,7 +9,8 @@ export FM1_HOME="$FM1_ACCEPT_DIR/data"
 synth="$VIBE_SDK/build/example-synth.wasm"
 seq="$VIBE_SDK/build/example-seq.wasm"
 cargo fmt --check
-cargo test --locked
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
 cargo build --locked
 bin="${CARGO_TARGET_DIR:-target}/debug/fm1-desktop"
 "$bin" replay "$synth" "$seq" "$synth" "$seq"

@@ -1,5 +1,5 @@
 use super::{
-    State,
+    Menu, State,
     finish::{FINISHES, c},
     library::icon_button,
     parts::{LOUD, MENU_PADDING, PANEL, QUIET, RADIUS, black, body, caption, strong, white},
@@ -18,15 +18,14 @@ fn dots() -> El {
 
 pub fn menu_button(s: &State) -> El {
     icon_button("menu", "Finish and options", dots())
-        .checked(s.overlay.menu)
-        .fill(if s.overlay.menu {
+        .checked(s.overlay.menu.is_some())
+        .fill(if s.overlay.menu.is_some() {
             white(0.1)
         } else {
             white(0.)
         })
         .on_press(|s: &mut State| {
-            s.overlay.menu = !s.overlay.menu;
-            s.overlay.finishes = false;
+            s.overlay.menu = s.overlay.menu.is_none().then_some(Menu::Options);
         })
 }
 
@@ -93,7 +92,7 @@ fn chevron(glyph: &'static str) -> El {
 
 fn finishes(s: &State) -> El {
     let back = item("finish-back".into(), "menuitem", "Back", false)
-        .on_press(|s: &mut State| s.overlay.finishes = false)
+        .on_press(|s: &mut State| s.overlay.menu = Some(Menu::Options))
         .child(chevron("‹").w(SWATCH))
         .child(text("Finish").font(strong()).color(c(LOUD)).grow(1.));
     let mut list = col()
@@ -125,7 +124,7 @@ fn options(s: &State) -> El {
         &format!("Finish: {}", current.name),
         false,
     )
-    .on_press(|s: &mut State| s.overlay.finishes = true)
+    .on_press(|s: &mut State| s.overlay.menu = Some(Menu::Finishes))
     .child(label("Finish").grow(1.))
     .child(swatch(s.look.finish, SWATCH))
     .child(text(current.name).font(body()).color(c(QUIET)))
@@ -283,7 +282,7 @@ pub fn menu(s: &State, at: [f32; 2], window: (f32, f32)) -> El {
             ..Shadow::default()
         })
         .on_press(|_: &mut State| ())
-        .child(if s.overlay.finishes {
+        .child(if s.overlay.menu == Some(Menu::Finishes) {
             finishes(s)
         } else {
             options(s)
@@ -291,16 +290,12 @@ pub fn menu(s: &State, at: [f32; 2], window: (f32, f32)) -> El {
     el().key("menu-scrim")
         .absolute(0., 0.)
         .size(window.0, window.1)
-        .on_press(|s: &mut State| s.overlay.menu = false)
+        .on_press(|s: &mut State| s.overlay.menu = None)
         .on_key(|s: &mut State, k, _| {
             if !matches!(k.key, Key::Escape) {
                 return false;
             }
-            if s.overlay.finishes {
-                s.overlay.finishes = false;
-            } else {
-                s.overlay.menu = false;
-            }
+            s.overlay.back();
             true
         })
         .child(panel)

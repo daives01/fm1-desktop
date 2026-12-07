@@ -109,8 +109,22 @@ struct Look {
 #[derive(Default)]
 struct Overlay {
     screen: bool,
-    menu: bool,
-    finishes: bool,
+    menu: Option<Menu>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Menu {
+    Options,
+    Finishes,
+}
+
+impl Overlay {
+    fn back(&mut self) {
+        self.menu = match self.menu {
+            Some(Menu::Finishes) => Some(Menu::Options),
+            _ => None,
+        };
+    }
 }
 
 impl Player {
@@ -543,7 +557,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         let link = midi.status();
         released |= link != s.link.status;
         s.link.status = link;
-        if s.overlay.menu && s.link.mirror {
+        if s.overlay.menu.is_some() && s.link.mirror {
             tx.wake_at(now + 0.5);
         }
     }
@@ -645,7 +659,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             s,
             dx + dw - library::TOGGLE - 2. * library::INSET - insets.trailing,
         ));
-    if s.overlay.menu {
+    if s.overlay.menu.is_some() {
         root = root.child(chrome::menu(
             s,
             [dx + dw - library::INSET - insets.trailing, band - 4.],
@@ -688,12 +702,11 @@ fn keys(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     if key.mods.cmd || key.mods.ctrl || key.mods.alt {
         return false;
     }
-    if matches!(key.key, Key::Escape) && (s.overlay.screen || s.overlay.menu) {
-        if s.overlay.menu && s.overlay.finishes {
-            s.overlay.finishes = false;
+    if matches!(key.key, Key::Escape) && (s.overlay.screen || s.overlay.menu.is_some()) {
+        if s.overlay.menu == Some(Menu::Finishes) {
+            s.overlay.back();
         } else {
-            s.overlay.screen = false;
-            s.overlay.menu = false;
+            s.overlay = Overlay::default();
         }
         return true;
     }
@@ -760,7 +773,10 @@ pub fn run() {
     if scene_run()
         && let Err(error) = scene_home()
     {
-        eprintln!("Could not prepare the scene library: {error}");
+        #[expect(clippy::print_stderr, reason = "headless scene runs are command-line")]
+        {
+            eprintln!("Could not prepare the scene library: {error}");
+        }
         std::process::exit(1);
     }
     let spec = AppSpec {
@@ -835,12 +851,11 @@ pub fn run() {
             }),
             ("menu", |s| {
                 scene(s, Some(SYNTH));
-                s.overlay.menu = true;
+                s.overlay.menu = Some(Menu::Options);
             }),
             ("finishes", |s| {
                 scene(s, Some(SYNTH));
-                s.overlay.menu = true;
-                s.overlay.finishes = true;
+                s.overlay.menu = Some(Menu::Finishes);
             }),
             ("library", |s| {
                 s.library.favorites.insert("Test Synth.wasm".into());

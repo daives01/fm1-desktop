@@ -1,4 +1,6 @@
+use anyhow::{Context, Result};
 use std::{
+    fs,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -39,10 +41,23 @@ pub fn compiled() -> PathBuf {
 }
 
 pub fn downloads() -> PathBuf {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map_or_else(|| PathBuf::from("."), PathBuf::from)
-        .join("Downloads")
+    user_home().join("Downloads")
+}
+
+pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    let name = path
+        .file_name()
+        .context("Missing file name")?
+        .to_string_lossy();
+    let part = path.with_file_name(format!(".{name}.part"));
+    fs::create_dir_all(path.parent().context("Missing folder")?)?;
+    let result = fs::write(&part, bytes)
+        .and_then(|()| fs::rename(&part, path))
+        .with_context(|| format!("Write {}", path.display()));
+    if result.is_err() {
+        drop(fs::remove_file(&part));
+    }
+    result
 }
 
 pub fn interface() -> PathBuf {
@@ -54,28 +69,11 @@ fn platform_home() -> PathBuf {
     std::env::temp_dir().join(format!("fm1-desktop-test-{}", std::process::id()))
 }
 
-#[cfg(all(not(test), target_os = "macos"))]
+#[cfg(not(test))]
 fn platform_home() -> PathBuf {
     user_home().join("Library/Application Support/FM-1 Desktop")
 }
 
-#[cfg(all(not(test), windows))]
-fn platform_home() -> PathBuf {
-    std::env::var_os("APPDATA")
-        .map_or_else(user_home, PathBuf::from)
-        .join("FM-1 Desktop")
-}
-
-#[cfg(all(not(test), unix, not(target_os = "macos")))]
-fn platform_home() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .map_or_else(|| user_home().join(".local/share"), PathBuf::from)
-        .join("fm1-desktop")
-}
-
-#[cfg(not(test))]
 fn user_home() -> PathBuf {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+    std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from)
 }

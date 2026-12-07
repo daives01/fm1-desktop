@@ -320,17 +320,7 @@ fn load_or_compile(engine: &Engine, key: &[u8; 32], bytes: &[u8]) -> Result<Modu
     }
     let module = Module::new(engine, bytes).context("Invalid WebAssembly module")?;
     if let Ok(compiled) = module.serialize() {
-        std::thread::spawn(move || {
-            let staging = path.with_extension("partial");
-            let written = path
-                .parent()
-                .is_some_and(|dir| fs::create_dir_all(dir).is_ok())
-                && fs::write(&staging, compiled).is_ok()
-                && fs::rename(&staging, &path).is_ok();
-            if !written {
-                let _ = fs::remove_file(staging);
-            }
-        });
+        std::thread::spawn(move || drop(crate::paths::replace(&path, &compiled)));
     }
     Ok(module)
 }

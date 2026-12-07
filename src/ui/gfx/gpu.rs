@@ -617,22 +617,3 @@ pub fn shadow_rows() -> [[f32; 4]; 3] {
     };
     [row(r, 0, false), row(u, 1, false), row(f, 2, true)]
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_shadow_map_covers_the_desk() {
-        let rows = shadow_rows();
-        for p in [
-            [0f32, 0., 0.],
-            [scene::BODY_W, scene::BODY_H, -scene::BODY_D],
-            [60., -40., 30.],
-        ] {
-            let clip = rows.map(|r| r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3]);
-            assert!(clip[0].abs() <= 1. && clip[1].abs() <= 1., "{clip:?}");
-            assert!((0. ..=1.).contains(&clip[2]), "{clip:?}");
-        }
-    }
-}

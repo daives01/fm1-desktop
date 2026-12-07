@@ -11,7 +11,7 @@ Open `dist/FM-1 Desktop.app` after packaging. Import a `.wasm` or `.fwsc` using 
 - Play the on-screen keys, hold **A W S E D F T G Y H U J K** to play notes and **Z**/**X** to change octave, or connect a CoreMIDI controller. The on-screen transport controls send events to the firmware. **Stop firmware** controls the desktop session.
 - Use the **Stage** tab on firmware that declares a stage. **Parameters** shows and edits values exposed through the VIBE parameter ABI.
 - **Record** (or ⌘R) saves exactly what the firmware renders as a stereo WAV (24-bit or 32-bit float) to `~/Downloads` by default; the folder, format and whether the file starts at the first sound are under Recording in the options menu.
-- With the FM-1 Desktop Connector (or Link) running on the FM-1, connect it via USB and enable **Link mirror**. The app uses the converted firmware's 240 × 240 image when it has one and letterboxes a VIBE display otherwise. Mirroring starts disabled each launch. Link 0.8 receives whole frames over the [Link frames protocol](docs/COMPATIBILITY.md#link-frames-receiver-08). Older Link versions fall back to the stock 128-byte packets.
+- With SLOOP Desktop, the FM-1 Desktop Connector or stock Link running on the FM-1, connect it via USB and enable **Link mirror**. The app uses the converted firmware's 240 × 240 image when it has one and letterboxes a VIBE display otherwise. Mirroring starts disabled each launch. SLOOP Desktop and the connector receive whole frames over the [Link frames protocol](docs/COMPATIBILITY.md#link-frames-receivers-08-to-010); stock Link falls back to the stock 128-byte packets.
 - Put songs or samples in `~/Library/Application Support/FM-1 Desktop/Media` and restart the firmware. Firmware with the SDK media API sees a read-only “Local media” source. The app indexes up to 2,048 entries at boot and reads files when the firmware asks for them. `FM1_MEDIA` can point to a different read-only folder when launching from a shell.
 - The offline library and saved files are in `~/Library/Application Support/FM-1 Desktop`. Set `FM1_HOME` before launch to use a separate library and state. State is isolated by firmware content, so a firmware update begins with its own state.
 
@@ -61,17 +61,6 @@ SIGN_ID='Developer ID Application: Name (TEAMID)' NOTARY_PROFILE=fm1-notary \
 
 You provide an Apple Developer ID Application certificate in the login keychain (`security find-identity -v -p codesigning`) and a notarytool profile: `xcrun notarytool store-credentials fm1-notary --apple-id ID --team-id TEAMID --password APP_SPECIFIC_PASSWORD`. Builds are arm64 only.
 
-### Set up on another Mac
-
-If you received the private `fm1-desktop.bundle`, clone it into a new folder and build locally. The Mac needs Apple Silicon, Command Line Tools, Rust 1.99.1 or newer, and Python 3.
-
-```sh
-git clone ~/Downloads/fm1-desktop.bundle ~/Code/fm1-desktop
-cd ~/Code/fm1-desktop
-./scripts/package.sh
-open 'dist/FM-1 Desktop.app'
-```
-
 ### Acceptance
 
 ```sh
@@ -88,4 +77,4 @@ The first command runs tests, two real firmware replays, the Link byte compariso
 
 ## Physical validation
 
-Flash the FM-1 Desktop Connector (receiver 0.9, see [the compatibility notes](docs/COMPATIBILITY.md#link-frames-receivers-08-and-09)), then run `fm1-desktop link-check /path/to/Firmware.wasm` with the FM-1 connected. It reports the handshake, a full-screen test card, small-change latency and animation rate as acknowledged by the device. Then enable the mirror in the app, switch between firmware and play while the screen repaints. The menu shows the protocol and the latest time to screen. Record the Link revision and FM-1 hardware variant with any results.
+Flash SLOOP Desktop or the FM-1 Desktop Connector (see [the compatibility notes](docs/COMPATIBILITY.md#link-frames-receivers-08-to-010)), then run `fm1-desktop link-check /path/to/Firmware.wasm` with the FM-1 connected. It reports the handshake, a full-screen test card, small-change latency and animation rate as acknowledged by the device. Then enable the mirror in the app, switch between firmware and play while the screen repaints. The menu shows the protocol and the latest time to screen. Record the Link revision and FM-1 hardware variant with any results.
