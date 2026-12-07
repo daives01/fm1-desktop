@@ -26,6 +26,7 @@ pub enum Input {
     StageTouch { phase: Touch, x: i32, y: i32 },
     ShowStage(bool),
     SetParameter { index: i32, value: f32 },
+    Master(u8),
     Save,
 }
 
@@ -58,7 +59,7 @@ impl Input {
             Self::StageTouch { phase, x, y } => touch(19, phase, y * 4096 + x),
             Self::ShowStage(on) => (19, if on { 8 } else { 9 }, 0, 0., 0),
             Self::Save => (18, 0, 0, 0., 0),
-            Self::SetParameter { .. } => return None,
+            Self::SetParameter { .. } | Self::Master(_) => return None,
         };
         Some([
             Val::I32(kind),

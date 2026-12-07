@@ -69,6 +69,7 @@ impl Status {
 #[derive(Default)]
 pub struct Updates {
     pub rgba: Option<Vec<u8>>,
+    pub device: Option<Vec<u8>>,
     pub status: Option<Status>,
     pub stage_size: Option<(u32, u32)>,
     pub stage: Option<Vec<u8>>,
@@ -260,6 +261,7 @@ impl Session {
         let mut updates = self.shared.updates();
         Updates {
             rgba: updates.rgba.take(),
+            device: updates.device.take(),
             status: updates.status.take(),
             stage_size: updates.stage_size,
             stage: updates.stage.take(),

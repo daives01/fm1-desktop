@@ -1,5 +1,5 @@
 diff --git a/firmware/src/link.c b/firmware/src/link.c
-index a218832..1fb63fb 100644
+index a218832..9fd4144 100644
 --- a/firmware/src/link.c
 +++ b/firmware/src/link.c
 @@ -24,12 +24,16 @@
@@ -20,6 +20,15 @@ index a218832..1fb63fb 100644
  #include "platform.c"
  
  /* ---- the sound: none. The buffer stays silent (platform.c clears it). */
+@@ -37,7 +41,7 @@ static void app_audio(int32_t *out, uint32_t n) { (void)out; (void)n; }
+ 
+ /* ---- what goes out */
+ #define CH 0u                                   /* channel 1 */
+-enum { CC_MASTER = 7, CC_KNOB1 = 20, CC_SELECT = 24, CC_ALGO = 25, CC_PRESETS = 26, CC_BTN0 = 40, CC_STOP = 54, CC_LEFT = 56, CC_RIGHT = 57, CC_F1 = 60 };
++enum { CC_MASTER = 7, CC_KNOB1 = 20, CC_SELECT = 24, CC_ALGO = 25, CC_PRESETS = 26, CC_BTN0 = 40, CC_STOP = 54, CC_LEFT = 56, CC_RIGHT = 57, CC_OCTAVE = 58, CC_F1 = 60 };   /* (0.10) CC_OCTAVE: 64 + the octave, for the host's panel */
+ static const char *const BTN_NAME[14] = {"OCT-", "OCT+", "FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "HOME", "SAVE", "ARP", "SEQ", "PLAY", "REC"};
+ static const char *const VIBE_NAME[14] = {"", "", "FX", "ENTER", "ENV", "LFO", "SOUND", "MENU", "HOME", "SHIFT", "ARP", "SEQ", "PLAY", "REC"};
+ static const uint8_t F_OF[14] = {0, 0, 5, 0, 2, 3, 1, 0, 0, 0, 4, 6, 0, 0};   /* GLO + button = F n (0: none) */
 @@ -59,7 +63,7 @@ static void cc(uint32_t n, uint32_t v) { midi_send(0xB0u | CH, n, v & 127u); }
  static int strcmp_(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a != *b; }
  
@@ -77,7 +86,15 @@ index a218832..1fb63fb 100644
  #ifdef DINGHY_HOST
  static int usb_ok(void) { return 1; }
  #else
-@@ -314,14 +301,20 @@ static void app_main(void)
+@@ -246,6 +233,7 @@ static void app_main(void)
+                 } else if (pressed) {
+                     if (k == BTN_OCT_DOWN && oct > -2) set.oct = (uint8_t)(oct - 1);
+                     if (k == BTN_OCT_UP && oct < 2) set.oct = (uint8_t)(oct + 1);
++                    cc(CC_OCTAVE, 64u + (uint32_t)(int8_t)set.oct);
+                     dirty = 1; t_change = fm1_ms;
+                 }
+                 continue;
+@@ -314,14 +302,20 @@ static void app_main(void)
          fm1_led_key(BTN_OCT_DOWN, oct < 0); fm1_led_key(BTN_OCT_UP, oct > 0);
  
          idle_ok = 1;
@@ -85,7 +102,7 @@ index a218832..1fb63fb 100644
          if (m_on && (!usb_ok() || fm1_ms - m_ms > 3000u)) m_on = 0;   /* (0.4: the host's picture gone quiet) */
 -        if (m_on) { mirrored = 1; goto drawn; }   /* (the host's picture fills the screen) */
 +        if (m_on) {                             /* (the host's picture fills the screen; 0.8: a frame at a time) */
-+            if (!mirrored) lf_mark_all();
++            if (!mirrored) { lf_mark_all(); cc(CC_OCTAVE, 64u + (uint32_t)oct); }
 +            mirrored = 1;
 +            if (lf_due()) lf_present();
 +            goto drawn;
@@ -102,7 +119,7 @@ index a218832..1fb63fb 100644
              lit_drawn = ~0u; view_linked = 0; here_drawn[0] = 1; here_drawn[1] = 0; sent_drawn = ~0u; status_drawn = ~0u; layer_drawn = ~0u;
          }
          if (lit != lit_drawn) { lit_drawn = lit; draw_keys(lit); }
-@@ -330,7 +323,7 @@ static void app_main(void)
+@@ -330,7 +324,7 @@ static void app_main(void)
              for (k = 0; k < 7u; k++) if (l_hot_t[k] && fm1_ms + 1u - l_hot_t[k] < 700u) hot |= 1u << k; else l_hot_t[k] = 0;
              if (!view_linked || l_ser != ser_drawn) {
                  if (!view_linked) { lcd_fill(0, 0, 240, 196, C_BLACK); view_linked = 1; hot_drawn = ~0u; }

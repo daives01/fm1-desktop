@@ -279,14 +279,18 @@ impl State {
         }
     }
     pub fn button_lit(&self, b: Button) -> bool {
+        let octave = match b {
+            Button::OctDown => self.panel.octave < 0,
+            Button::OctUp => self.panel.octave > 0,
+            _ => false,
+        };
         if self.panel.profile == Profile::Native {
-            return self.panel.held.contains(&Control::Button(b.raw()));
+            return octave || self.panel.held.contains(&Control::Button(b.raw()));
         }
         match b {
             Button::Save => self.panel.shift,
             Button::Glo => self.panel.f_layer,
-            Button::OctDown => self.panel.octave < 0,
-            Button::OctUp => self.panel.octave > 0,
+            Button::OctDown | Button::OctUp => octave,
             _ => [b.vibe(), b.f_key(), (b == Button::Play).then_some(22)]
                 .into_iter()
                 .flatten()
@@ -297,7 +301,7 @@ impl State {
         let value = value.clamp(0, 127) as u8;
         if value != self.panel.master {
             self.panel.master = value;
-            self.event(Input::midi(&[0xb0, 7, value]));
+            self.event(Input::Master(value));
         }
     }
 }

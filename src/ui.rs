@@ -2,7 +2,7 @@ use crate::{
     au_install, bridge, catalog,
     diag::Diag,
     firmware::{self, Input},
-    hub,
+    hub, link,
     midi::{Echo, Midi},
     paths,
     session::{Note, Output, Session, Sink, Status, Tone},
@@ -61,6 +61,8 @@ struct Player {
     status: Status,
     mode: Mode,
     pixels: Pixels,
+    device_pixels: Pixels,
+    has_device: bool,
     has_frame: bool,
     stage_pixels: Pixels,
     stage_size: Option<(u32, u32)>,
@@ -108,6 +110,7 @@ struct Overlay {
 impl Player {
     fn clear(&mut self) {
         self.has_frame = false;
+        self.has_device = false;
         self.stage_size = None;
         self.stage_pixels = Pixels::new();
         self.parameters.clear();
@@ -145,6 +148,12 @@ impl Player {
             self.pixels
                 .set(firmware::WIDTH as u32, firmware::HEIGHT as u32, rgba);
             self.has_frame = true;
+        }
+        if let Some(rgba) = updates.device {
+            changed = true;
+            self.device_pixels
+                .set(link::SIDE as u32, link::SIDE as u32, rgba);
+            self.has_device = true;
         }
         changed
     }
@@ -205,6 +214,8 @@ impl State {
                 status: Status::new(Tone::Idle, "Ready"),
                 mode: Mode::Display,
                 pixels: Pixels::new(),
+                device_pixels: Pixels::new(),
+                has_device: false,
                 has_frame: false,
                 stage_pixels: Pixels::new(),
                 stage_size: None,
@@ -221,7 +232,7 @@ impl State {
                 notes: Vec::new(),
                 held: Vec::new(),
                 octave: 0,
-                master: 100,
+                master: 127,
                 angles: [0.; 7],
                 wheel: [0.; 7],
             },
@@ -330,6 +341,7 @@ impl State {
             }
             self.player.session = Some(session);
         }
+        self.event(Input::Master(self.panel.master));
     }
     fn serve_bridge(&mut self) -> bool {
         let Some(bridge) = &self.link.bridge else {
@@ -464,7 +476,7 @@ impl State {
         };
         match echo {
             Echo::Note(note, down) if native => {
-                let key = note - controls::KEY0;
+                let key = note - controls::KEY0 - 12 * self.panel.octave;
                 if (0..27).contains(&key) {
                     press(controls::Control::Key(key), down);
                 }
@@ -472,6 +484,8 @@ impl State {
             Echo::Turn(id, steps) => self.spin(id, steps),
             Echo::Button(id, down) => press(controls::Control::Button(id), down),
             Echo::Note(note, down) => press(controls::Control::Note(note), down),
+            Echo::Master(value) => self.panel.master = value,
+            Echo::Octave(octave) => self.panel.octave = octave.clamp(-2, 2),
             Echo::Reset => self.panel.release(),
         }
     }
@@ -607,15 +621,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     root = root
         .child(
-            el().absolute(toggle_x, (band - parts::BUTTON_H) / 2.)
+            el().key("sidebar-toggle-slot")
+                .absolute(toggle_x, (band - parts::BUTTON_H) / 2.)
                 .child(library::toggle(s.look.sidebar)),
         )
         .child(
-            el().absolute(
-                dx + dw - library::TOGGLE - library::INSET - insets.trailing,
-                (band - parts::BUTTON_H) / 2.,
-            )
-            .child(chrome::menu_button(s)),
+            el().key("menu-slot")
+                .absolute(
+                    dx + dw - library::TOGGLE - library::INSET - insets.trailing,
+                    (band - parts::BUTTON_H) / 2.,
+                )
+                .child(chrome::menu_button(s)),
         )
         .child(record::cluster(
             s,

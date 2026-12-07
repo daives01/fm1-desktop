@@ -56,6 +56,13 @@ fn link_button(cc: u8) -> Option<i32> {
     })
 }
 
+fn link_octave(bytes: &[u8]) -> Option<i32> {
+    match *bytes {
+        [status, 58, value] if status & 0xf0 == 0xb0 => Some(i32::from(value) - 64),
+        _ => None,
+    }
+}
+
 pub fn translate(bytes: &[u8], from_link: bool) -> Option<firmware::Input> {
     if bytes.first().is_none_or(|b| *b == 0xf0) {
         return None;
@@ -64,6 +71,9 @@ pub fn translate(bytes: &[u8], from_link: bool) -> Option<firmware::Input> {
         && from_link
         && status & 0xf0 == 0xb0
     {
+        if cc == 7 {
+            return Some(firmware::Input::Master(value));
+        }
         if let 20..=26 = cc {
             let encoder = [0, 1, 2, 3, 6, 4, 5][usize::from(cc - 20)];
             return Some(firmware::Input::Encoder {
@@ -86,6 +96,8 @@ pub enum Echo {
     Turn(usize, i32),
     Button(i32, bool),
     Note(i32, bool),
+    Master(u8),
+    Octave(i32),
     Reset,
 }
 
@@ -94,6 +106,7 @@ pub fn echo(input: firmware::Input) -> Option<Echo> {
     match input {
         Input::Encoder { id, steps } => Some(Echo::Turn(usize::try_from(id).ok()?, steps as i32)),
         Input::Button { id, down } => Some(Echo::Button(id, down)),
+        Input::Master(value) => Some(Echo::Master(value)),
         Input::Midi([status, note, velocity]) => match status & 0xf0 {
             0x90 => Some(Echo::Note(i32::from(note), velocity > 0)),
             0x80 => Some(Echo::Note(i32::from(note), false)),
@@ -391,6 +404,8 @@ impl Hub {
             let received = move |_: u64, bytes: &[u8], _: &mut ()| {
                 if link && let Some(reply) = wire::parse(bytes) {
                     let _ = commands.send(Command::Reply(source.clone(), reply));
+                } else if link && let Some(octave) = link_octave(bytes) {
+                    echoes.send(Echo::Octave(octave));
                 } else if let Some(event) = translate(bytes, link) {
                     if let Some(controls) = route.lock().unwrap().as_ref() {
                         controls.deliver(event);
@@ -482,6 +497,8 @@ mod tests {
         assert_eq!(seen(&[0x90, 60, 0], false), Some(Echo::Note(60, false)));
         assert_eq!(seen(&[0x80, 61, 64], true), Some(Echo::Note(61, false)));
         assert_eq!(seen(&[0xb0, 7, 100], false), None);
+        assert_eq!(seen(&[0xb0, 7, 100], true), Some(Echo::Master(100)));
+        assert_eq!(link_octave(&[0xb0, 58, 63]), Some(-1));
         assert_eq!(seen(&[0xe0, 0, 64], true), None);
     }
 }

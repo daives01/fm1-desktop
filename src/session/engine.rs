@@ -304,6 +304,8 @@ impl Engine {
         let params = self.fw.parameters()?;
         self.linked |= pic.link.is_some();
         let changed = self.screen != pic.screen;
+        let device = pic.link.as_deref().map(firmware::rgba);
+        let device_changed = device.is_some();
         let link = pic
             .link
             .map(Frame::from)
@@ -326,6 +328,9 @@ impl Engine {
             }
             if changed {
                 updates.rgba = Some(firmware::rgba(&pic.screen));
+            }
+            if device.is_some() {
+                updates.device = device;
             }
         }
         let stage_changed = stage.is_some();
@@ -351,7 +356,7 @@ impl Engine {
                 None => status.text,
             };
             self.shared.status(Status::new(status.tone, text));
-        } else if changed || stage_changed || params_changed {
+        } else if changed || stage_changed || params_changed || device_changed {
             (self.shared.wake)();
         }
         Ok(())

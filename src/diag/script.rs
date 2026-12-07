@@ -2,7 +2,7 @@ use crate::firmware::{Input, Touch};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 
-const ACTIONS: [&str; 11] = [
+const ACTIONS: [&str; 12] = [
     "pad",
     "key",
     "button",
@@ -13,6 +13,7 @@ const ACTIONS: [&str; 11] = [
     "stage_touch",
     "show_stage",
     "param",
+    "master",
     "save",
 ];
 
@@ -33,6 +34,7 @@ pub fn input_json(input: Input) -> Value {
         }
         Input::ShowStage(on) => json!({ "show_stage": on }),
         Input::SetParameter { index, value } => json!({ "param": index, "value": value }),
+        Input::Master(value) => json!({ "master": value }),
         Input::Save => json!({ "save": true }),
     }
 }
@@ -156,6 +158,13 @@ fn timed_inputs(entry: &Map<String, Value>) -> Result<Vec<(f64, Input)>> {
             index: id()?,
             value: number(entry, "value")?.context("param needs \"value\"")? as f32,
         },
+        "master" => Input::Master(
+            entry[action]
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .filter(|v| *v < 128)
+                .context("\"master\" is 0 to 127")?,
+        ),
         _ => Input::Save,
     };
     ensure!(

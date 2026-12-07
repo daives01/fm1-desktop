@@ -23,6 +23,7 @@ pub struct Vibe {
     params: Vec<Parameter>,
     stage: Option<Stage>,
     rate: u32,
+    gain: f32,
 }
 
 impl Vibe {
@@ -87,6 +88,7 @@ impl Vibe {
             params,
             stage,
             rate,
+            gain: 1.,
         })
     }
 
@@ -108,6 +110,7 @@ impl Vibe {
                     stage.visible = visible;
                 }
             }
+            Input::Master(value) => self.gain = (f32::from(value) / 127.).powi(2),
             _ => {}
         }
         if let Some(args) = input.event() {
@@ -129,7 +132,7 @@ impl Vibe {
             for (sample, channel) in frame.iter_mut().zip(&data) {
                 let raw = f32::from_le_bytes(channel[i * 4..i * 4 + 4].try_into()?);
                 *sample = if raw.is_finite() {
-                    raw.clamp(-1., 1.)
+                    (raw * self.gain).clamp(-1., 1.)
                 } else {
                     0.
                 };

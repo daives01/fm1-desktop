@@ -6,6 +6,7 @@ const KEYS: usize = 41;
 const ENCODERS: usize = 7;
 const NOTE_KEY0: i32 = 14;
 const NOTE_KEYS: i32 = 27;
+const ADC_MASTER: u8 = 4;
 
 pub struct Panel {
     free: [u64; KEYS],
@@ -56,6 +57,10 @@ impl Panel {
                     machine.soc.periph.apply(&action);
                 }
             }
+            Input::Master(value) => machine.soc.periph.apply(&Action::Adc {
+                ch: ADC_MASTER,
+                value: (u32::from(value) * 1023 / 127) as u16,
+            }),
             _ => {}
         }
     }

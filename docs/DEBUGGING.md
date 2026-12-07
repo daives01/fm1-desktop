@@ -69,6 +69,7 @@ A script is a JSON array of inputs. `at` is seconds from boot. `for` on a pad, k
 | `touch`, `stage_touch` | `down`, `move` or `up`; `x`, `y` in screen or stage pixels |
 | `show_stage` | true or false |
 | `param` | index; `value` |
+| `master` | MASTER 0–127: output gain for VIBE firmware (squared), the MASTER pot (ADC 4) for native |
 | `save` | true |
 
 Unknown fields are errors, so a typo fails the run instead of being ignored. Ids are the firmware ABI's: `src/ui/controls.rs` maps the on-screen panel to them and `src/midi.rs` maps the Link controller. `replay` presses button 23 to start transport.
