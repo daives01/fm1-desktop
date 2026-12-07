@@ -8,8 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const GREETING_RETRY: Duration = Duration::from_millis(250);
-const GREETINGS: u8 = 4;
+pub(super) const GREETING_RETRY: Duration = Duration::from_millis(250);
+pub(super) const GREETINGS: u8 = 4;
 const REGREET: Duration = Duration::from_secs(1);
 const ACK_TIMEOUT: Duration = Duration::from_millis(400);
 const KEEPALIVE: Duration = Duration::from_secs(1);
@@ -19,10 +19,16 @@ const LARGEST_MESSAGE: usize = 680;
 const SMALLEST_UPDATE: usize = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phase {
+enum Phase {
     Greeting { since: Option<Instant>, tries: u8 },
-    Streaming,
+    Streaming { capacity: usize },
     Unsupported,
+}
+
+#[derive(Clone, Copy)]
+struct Panel {
+    token: u32,
+    version: u8,
 }
 
 struct Flight {
@@ -44,14 +50,11 @@ pub struct Stats {
 
 pub struct Stream {
     phase: Phase,
-    spoken: bool,
+    panel: Option<Panel>,
     model: Vec<Option<u16>>,
     confirmed: Vec<Option<u16>>,
-    token: Option<u32>,
-    version: u8,
     acked: u16,
     flights: VecDeque<Flight>,
-    capacity: usize,
     target: Option<Arc<[u16]>>,
     next: Option<(Arc<[u16]>, Instant)>,
     cursor: usize,
@@ -70,14 +73,11 @@ impl Default for Stream {
                 since: None,
                 tries: 0,
             },
-            spoken: false,
+            panel: None,
             model: vec![None; PIXELS],
             confirmed: vec![None; PIXELS],
-            token: None,
-            version: 0,
             acked: 0,
             flights: VecDeque::new(),
-            capacity: 0,
             target: None,
             next: None,
             cursor: 0,
@@ -96,16 +96,20 @@ fn after(base: u16, sequence: u16) -> u16 {
 }
 
 impl Stream {
-    pub fn phase(&self) -> Phase {
-        self.phase
+    pub fn streaming(&self) -> bool {
+        matches!(self.phase, Phase::Streaming { .. })
+    }
+
+    pub fn unsupported(&self) -> bool {
+        self.phase == Phase::Unsupported
     }
 
     pub fn stats(&self) -> Stats {
         self.stats
     }
 
-    pub fn version(&self) -> u8 {
-        self.version
+    pub fn version(&self) -> Option<u8> {
+        self.panel.map(|panel| panel.version)
     }
 
     pub fn reconnect(&mut self) {
@@ -133,12 +137,9 @@ impl Stream {
                 capacity,
                 token,
                 sequence,
-            } => {
-                self.version = version;
-                self.welcome(capacity, token, sequence, now);
-            }
+            } => self.welcome(Panel { token, version }, capacity, sequence, now),
             Reply::Ack { sequence, refused } => {
-                if self.phase != Phase::Streaming {
+                if !self.streaming() {
                     return;
                 }
                 if refused {
@@ -178,7 +179,7 @@ impl Stream {
                 {
                     return None;
                 }
-                if tries == GREETINGS && !self.spoken {
+                if tries == GREETINGS && self.panel.is_none() {
                     self.phase = Phase::Unsupported;
                     return None;
                 }
@@ -188,7 +189,7 @@ impl Stream {
                 };
                 Some(wire::hello())
             }
-            Phase::Streaming => self.stream(now),
+            Phase::Streaming { capacity } => self.stream(capacity, now),
         }
     }
 
@@ -198,7 +199,7 @@ impl Stream {
             Phase::Greeting { since, tries } => {
                 since.map(|since| since + self.greeting_retry(tries))
             }
-            Phase::Streaming => self
+            Phase::Streaming { .. } => self
                 .flights
                 .front()
                 .map(|f| f.sent + ACK_TIMEOUT)
@@ -214,9 +215,8 @@ impl Stream {
         }
     }
 
-    fn welcome(&mut self, capacity: usize, token: u32, sequence: u16, now: Instant) {
-        self.spoken = true;
-        if self.token == Some(token) {
+    fn welcome(&mut self, panel: Panel, capacity: usize, sequence: u16, now: Instant) {
+        if self.panel.is_some_and(|known| known.token == panel.token) {
             let reached = after(self.acked, sequence);
             for flight in std::mem::take(&mut self.flights) {
                 if after(self.acked, flight.sequence) <= reached {
@@ -228,11 +228,12 @@ impl Stream {
         }
         self.flights.clear();
         self.model.clone_from(&self.confirmed);
-        self.token = Some(token);
+        self.panel = Some(panel);
         self.acked = sequence;
-        self.capacity = capacity.min(WINDOW);
         self.awaiting_show.clear();
-        self.phase = Phase::Streaming;
+        self.phase = Phase::Streaming {
+            capacity: capacity.min(WINDOW),
+        };
         self.adopt();
         if self.target.is_some() {
             self.changed_at = Some(now);
@@ -266,7 +267,7 @@ impl Stream {
         self.flights.iter().map(|f| f.bytes).sum()
     }
 
-    fn stream(&mut self, now: Instant) -> Option<Vec<u8>> {
+    fn stream(&mut self, capacity: usize, now: Instant) -> Option<Vec<u8>> {
         if self
             .flights
             .front()
@@ -275,8 +276,7 @@ impl Stream {
             self.resync();
             return self.poll(now);
         }
-        let room = self
-            .capacity
+        let room = capacity
             .saturating_sub(self.in_flight())
             .min(LARGEST_MESSAGE);
         let budget = (0..=LARGEST_MESSAGE)
@@ -491,18 +491,6 @@ pub mod tests {
     }
 
     #[test]
-    fn silent_device_is_unsupported_after_a_few_greetings() {
-        let mut now = Instant::now();
-        let mut stream = Stream::default();
-        let mut greetings = 0;
-        while stream.phase() != Phase::Unsupported {
-            greetings += usize::from(stream.poll(now).is_some());
-            now += GREETING_RETRY;
-        }
-        assert_eq!(greetings, usize::from(GREETINGS));
-    }
-
-    #[test]
     fn a_panel_that_spoke_frames_keeps_frames_through_a_long_silence() {
         let start = Instant::now();
         let (mut stream, mut device) = (Stream::default(), Device::new(1));
@@ -514,9 +502,9 @@ pub mod tests {
             while stream.poll(now).is_some() {}
             now += GREETING_RETRY;
         }
-        assert_ne!(stream.phase(), Phase::Unsupported);
+        assert!(!stream.unsupported());
         run(&mut stream, &mut device, now + REGREET);
-        assert_eq!(stream.phase(), Phase::Streaming);
+        assert!(stream.streaming());
         assert_eq!(device.shown, scene(6));
     }
 

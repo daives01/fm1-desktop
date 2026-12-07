@@ -325,7 +325,7 @@ impl Probe {
     }
 
     fn counters(&mut self) -> Result<Option<Counters>> {
-        if self.stream.version() < 2 {
+        if self.stream.version().is_none_or(|version| version < 2) {
             return Ok(None);
         }
         let before = self.stream.stats().receiver;
@@ -446,9 +446,9 @@ pub fn check(args: &[String]) -> Result<()> {
     let (mut probe, _listening) = Probe::connect(port)?;
     let began = Instant::now();
     probe.pump(began + Duration::from_millis(5))?;
-    while probe.stream.phase() != crate::link::stream::Phase::Streaming {
+    while !probe.stream.streaming() {
         ensure!(
-            probe.stream.phase() != crate::link::stream::Phase::Unsupported,
+            !probe.stream.unsupported(),
             "The FM-1 is running Link without the frames protocol"
         );
         probe.pump(Instant::now() + Duration::from_millis(5))?;

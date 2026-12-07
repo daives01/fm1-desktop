@@ -8,16 +8,28 @@ pub use codec::{PIXELS, SIDE};
 pub use stream::Stats;
 
 use std::{sync::Arc, time::Instant};
-use stream::{Phase, Stream};
+use stream::Stream;
 use wire::Reply;
 
 pub type Frame = Arc<[u16]>;
 
-#[derive(Default)]
 pub struct Display {
-    stream: Stream,
-    legacy: Option<legacy::Sender>,
+    mode: Mode,
     frame: Option<Frame>,
+}
+
+enum Mode {
+    Frames(Box<Stream>),
+    Stock(legacy::Sender),
+}
+
+impl Default for Display {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Frames(Box::default()),
+            frame: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,52 +41,93 @@ pub enum Protocol {
 
 impl Display {
     pub fn protocol(&self) -> Protocol {
-        match (self.stream.phase(), &self.legacy) {
-            (_, Some(_)) => Protocol::Stock,
-            (Phase::Streaming, None) => Protocol::Frames,
-            _ => Protocol::Probing,
+        match &self.mode {
+            Mode::Stock(_) => Protocol::Stock,
+            Mode::Frames(stream) if stream.streaming() => Protocol::Frames,
+            Mode::Frames(_) => Protocol::Probing,
         }
     }
 
     pub fn stats(&self) -> Stats {
-        self.stream.stats()
+        match &self.mode {
+            Mode::Frames(stream) => stream.stats(),
+            Mode::Stock(_) => Stats::default(),
+        }
     }
 
     pub fn reconnect(&mut self) {
-        self.legacy = None;
-        self.stream.reconnect();
+        match &mut self.mode {
+            Mode::Frames(stream) => stream.reconnect(),
+            Mode::Stock(_) => {
+                let mut stream = Stream::default();
+                if let Some(frame) = &self.frame {
+                    stream.frame(frame.clone(), Instant::now());
+                }
+                self.mode = Mode::Frames(Box::new(stream));
+            }
+        }
     }
 
     pub fn frame(&mut self, frame: Frame, now: Instant) {
-        if let Some(legacy) = &mut self.legacy {
-            legacy.update(self.frame.as_deref(), &frame);
+        match &mut self.mode {
+            Mode::Stock(legacy) => legacy.update(self.frame.as_deref(), &frame),
+            Mode::Frames(stream) => stream.frame(frame.clone(), now),
         }
-        self.stream.frame(frame.clone(), now);
         self.frame = Some(frame);
     }
 
     pub fn receive(&mut self, reply: Reply, now: Instant) {
-        match (&mut self.legacy, reply) {
-            (Some(legacy), Reply::LegacyAck) => legacy.acknowledge(now),
-            (Some(_), _) => {}
-            (None, reply) => self.stream.receive(reply, now),
+        match (&mut self.mode, reply) {
+            (Mode::Stock(legacy), Reply::LegacyAck) => legacy.acknowledge(now),
+            (Mode::Stock(_), _) => {}
+            (Mode::Frames(stream), reply) => stream.receive(reply, now),
         }
     }
 
     pub fn poll(&mut self, now: Instant) -> Option<Vec<u8>> {
-        if self.legacy.is_none() && self.stream.phase() == Phase::Unsupported {
-            self.legacy = Some(legacy::Sender::new(now));
+        if let Mode::Frames(stream) = &self.mode
+            && stream.unsupported()
+        {
+            self.mode = Mode::Stock(legacy::Sender::new(now));
         }
-        match &mut self.legacy {
-            Some(legacy) => legacy.next(self.frame.as_deref()?, now),
-            None => self.stream.poll(now),
+        match &mut self.mode {
+            Mode::Stock(legacy) => legacy.next(self.frame.as_deref()?, now),
+            Mode::Frames(stream) => stream.poll(now),
         }
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        match &self.legacy {
-            Some(legacy) => self.frame.as_ref().map(|_| legacy.deadline()),
-            None => self.stream.deadline(),
+        match &self.mode {
+            Mode::Stock(legacy) => self.frame.as_ref().map(|_| legacy.deadline()),
+            Mode::Frames(stream) => stream.deadline(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::link::codec::tests::scene;
+
+    #[test]
+    fn a_silent_panel_falls_back_to_stock_until_it_reconnects() {
+        let mut now = Instant::now();
+        let mut display = Display::default();
+        display.frame(scene(1).into(), now);
+        let (mut greetings, mut last) = (0, None);
+        while display.protocol() == Protocol::Probing {
+            last = display.poll(now);
+            greetings += usize::from(last == Some(wire::hello()));
+            now += stream::GREETING_RETRY;
+        }
+        assert_eq!(greetings, usize::from(stream::GREETINGS));
+        assert_eq!(display.protocol(), Protocol::Stock);
+        assert!(
+            last.is_some_and(|m| m != wire::hello()),
+            "stock pixels follow"
+        );
+        display.reconnect();
+        assert_eq!(display.protocol(), Protocol::Probing);
+        assert_eq!(display.poll(now), Some(wire::hello()));
     }
 }
