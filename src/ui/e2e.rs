@@ -376,6 +376,13 @@ fn keys_and_octave_controls_play_the_hardware_pitch_in_both_sloop_builds() {
             );
         };
         expect(&mut bench, 0, "the A key");
+        let heard = bench.pitch_of("'");
+        let wanted = C2 * 2f32.powf(17. / 12.);
+        assert!(
+            near(heard, wanted),
+            "{}: the ' key: {heard:.1} Hz, not {wanted:.1}",
+            firmware.file
+        );
         bench.tap(Button::OctUp);
         expect(&mut bench, 1, "OCT+");
         bench.typed("x");

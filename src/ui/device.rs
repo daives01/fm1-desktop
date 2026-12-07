@@ -158,7 +158,7 @@ pub fn controls(s: &State, desk: &Desk) -> Vec<El> {
         out.push(at_rect(
             r,
             match id {
-                Some(id) => parts::encoder(id, name, r[2]),
+                Some(id) => parts::encoder(id, name, r[2], s),
                 None => parts::master(r[2], s),
             },
         ));

@@ -805,6 +805,10 @@ fn keys(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(source) = key_source(&key.key) else {
         return false;
     };
+    if let Some(&(_, id)) = parts::DIGITS.iter().find(|&&(d, _)| d == source) {
+        tx.focus(parts::encoder_key(id), true);
+        return true;
+    }
     if tx.key_repeat() {
         return parts::LETTERS.contains(&source) || matches!(source, "z" | "x");
     }
@@ -818,6 +822,7 @@ fn key_source(key: &Key) -> Option<&'static str> {
             [" ", "z", "x"]
                 .into_iter()
                 .chain(parts::LETTERS)
+                .chain(parts::DIGITS.map(|(d, _)| d))
                 .find(|k| **k == t)
         }
         _ => None,

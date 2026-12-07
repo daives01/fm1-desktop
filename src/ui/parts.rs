@@ -6,8 +6,17 @@ use super::{
 use crate::{firmware::Profile, session::Tone};
 use rune::{Color, El, Key, Phase, TextStyle, col, el, text};
 
-pub const LETTERS: [&str; 13] = [
-    "a", "w", "s", "e", "d", "f", "t", "g", "y", "h", "u", "j", "k",
+pub const LETTERS: [&str; 18] = [
+    "a", "w", "s", "e", "d", "f", "t", "g", "y", "h", "u", "j", "k", "o", "l", "p", ";", "'",
+];
+pub const DIGITS: [(&str, usize); 7] = [
+    ("1", 0),
+    ("2", 1),
+    ("3", 2),
+    ("4", 3),
+    ("5", 4),
+    ("6", 6),
+    ("7", 5),
 ];
 pub const FIRST_LETTER_KEY: i32 = 7;
 
@@ -99,8 +108,27 @@ pub fn button(b: Button, profile: Profile, w: f32, h: f32) -> El {
     el
 }
 
-pub fn encoder(id: usize, label: &str, d: f32) -> El {
-    target(format!("enc-{id}"), "slider", d, d, d / 2.)
+pub fn encoder_key(id: usize) -> String {
+    format!("enc-{id}")
+}
+
+fn hint(s: &State, k: &str, size: f32, ink: Color) -> Option<El> {
+    s.link.status.link.is_none().then(|| {
+        text(k.to_uppercase())
+            .font(TextStyle::new(size, 600.).mono())
+            .color(ink)
+    })
+}
+
+pub fn encoder(id: usize, label: &str, d: f32, s: &State) -> El {
+    target(encoder_key(id), "slider", d, d, d / 2.)
+        .center()
+        .children(
+            DIGITS
+                .iter()
+                .find(|&&(_, e)| e == id)
+                .and_then(|&(digit, _)| hint(s, digit, d * 0.3, white(0.5))),
+        )
         .label(format!("{label} encoder"))
         .on_drag(move |s: &mut State, g, tx| match g.phase {
             Phase::Down => g.data = 0.,
@@ -179,7 +207,15 @@ pub fn master(d: f32, s: &State) -> El {
 }
 
 pub fn key(k: i32, s: &State, w: f32, h: f32) -> El {
+    let letter = usize::try_from(k - FIRST_LETTER_KEY)
+        .ok()
+        .and_then(|i| LETTERS.get(i));
     target(format!("note-{k}"), "button", w, h, w / 2.)
+        .center()
+        .children(letter.and_then(|l| {
+            let ink = ca(super::finish::FINISHES[s.look.finish].legend, 0.55);
+            hint(s, l, w * 0.36, ink)
+        }))
         .label(note_name(s.key_pitch(k)))
         .checked(s.key_lit(k))
         .on_drag(move |s: &mut State, d, _| match d.phase {
