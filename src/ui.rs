@@ -10,7 +10,7 @@ use crate::{
     session::{Note, Output, Session, Sink, Status, Tone},
     update,
 };
-use rune::{App, AppSpec, Cx, El, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, el, prefs::Prefs};
+use rune::{App, AppSpec, Cx, El, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, el};
 use std::{
     collections::BTreeSet,
     path::PathBuf,
@@ -231,10 +231,11 @@ const PREF_CALM: &str = "reduceMotion";
 const PREF_LIBRARY: &str = "library";
 const PREF_MIRROR: &str = "mirror";
 const PREF_LAST: &str = "lastFirmware";
+const PREF_STARTER: &str = "starterOffered";
 
 impl State {
     fn new() -> Self {
-        let prefs = Prefs::at(paths::interface());
+        let prefs = paths::prefs();
         let favorites = catalog::favorites(paths::home());
         Self {
             library: Library {
@@ -305,7 +306,7 @@ impl State {
             .map(|entry| entry.key.clone());
         let record = self.record.clone();
         let write = move || {
-            let mut prefs = Prefs::at(paths::interface());
+            let mut prefs = paths::prefs();
             let _ = prefs.set(PREF_FINISH, name);
             let _ = prefs.set(PREF_CALM, &calm);
             let _ = prefs.set(PREF_LIBRARY, &library);
@@ -351,7 +352,7 @@ impl State {
         self.overlay.screen = false;
     }
     fn resume(&mut self) {
-        let last = Prefs::at(paths::interface()).get::<String>(PREF_LAST);
+        let last = paths::prefs().get::<String>(PREF_LAST);
         if let Some(i) = last.and_then(|key| self.library.entries.iter().position(|e| e.key == key))
         {
             self.start(i);
@@ -878,9 +879,13 @@ pub fn run() {
             s.link.midi = Some(midi);
             if !scene_run() {
                 s.resume();
-            }
-            if !scene_run() && hub::stale(paths::home()) {
-                s.refresh_hub();
+                let mut prefs = paths::prefs();
+                if s.library.entries.is_empty() && prefs.get::<bool>(PREF_STARTER) != Some(true) {
+                    let _ = prefs.set(PREF_STARTER, &true);
+                    s.get_starter();
+                } else if hub::stale(paths::home()) {
+                    s.refresh_hub();
+                }
             }
             if !scene_run() && !update::disabled() {
                 let (found, diag) = (s.update.clone(), s.dev.diag.clone());

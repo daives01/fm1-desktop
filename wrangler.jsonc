@@ -1,0 +1,6 @@
+{
+  "name": "fm1-desktop",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./dist/web" },
+  "routes": [{ "pattern": "fm1.daniel-ives.com", "custom_domain": true }]
+}

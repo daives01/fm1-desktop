@@ -64,8 +64,14 @@ pub fn is_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
-pub fn interface() -> PathBuf {
-    home().join("Interface.json")
+#[cfg(not(target_arch = "wasm32"))]
+pub fn prefs() -> rune::prefs::Prefs {
+    rune::prefs::Prefs::at(home().join("Interface.json"))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn prefs() -> rune::prefs::Prefs {
+    rune::prefs::Prefs::open("fm1-desktop")
 }
 
 #[cfg(test)]

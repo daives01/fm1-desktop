@@ -6,7 +6,7 @@ An Apple Silicon macOS player for FM-1 firmware: VIBE WebAssembly and native `.f
 
 ## Run
 
-Open `dist/FM-1 Desktop.app` after packaging. Import a `.wasm` or `.fwsc` using **Import firmware…**, or drop it in the window. Click any item in the library to boot it. **Stop firmware** stops sound and saves the session. Click the same item to restart it.
+Open `dist/FM-1 Desktop.app` after packaging. On the first launch with an empty library the app gets SLOOP from the Firmware Hub and inserts it (once: delete it and it stays gone). Import a `.wasm` or `.fwsc` using **Import firmware…**, or drop it in the window. Click any item in the library to boot it. **Stop firmware** stops sound and saves the session. Click the same item to restart it.
 
 **Hub** in the library footer opens the Firmware Hub: a searchable list of FM-1 packages from `https://thefirmwarehub.com/catalog.json` (CC BY 4.0, attributed in the panel), sorted by installs. **Get** downloads and verifies a package into `Hub/` in the data folder, **Update** replaces it and **Update all** updates every installed package. Saves follow the Hub id, so updates keep them. The catalog is cached and refreshed at launch when over a day old, or with **Refresh**. The same works from a shell: `fm1-desktop hub list [QUERY]`, `hub get ID...`, `hub update`, `hub refresh`. Downloads use `/usr/bin/curl` over HTTPS only.
 
@@ -32,7 +32,7 @@ The packaging script builds a local release and verifies its ad-hoc signature. `
 
 ### Play in the browser
 
-The same app runs as a static web page at https://daives01.github.io/fm1-desktop/ (built and deployed by `.github/workflows/web.yml` on every push to `main`). It needs WebGPU: a current Chrome or Edge, or Safari 26. Everything runs locally in the tab: VIBE firmware on the browser's WebAssembly engine, `.fwsc` packages on fm1-emu with its WebAssembly JIT, and audio through an AudioWorklet. The library, firmware saves and settings stay in the browser (IndexedDB and local storage), per site and per browser.
+The same app runs as a static web page at https://fm1.daniel-ives.com, a Cloudflare Worker serving static assets (`wrangler.jsonc`), built and deployed by `.github/workflows/web.yml` on every push to `main` (repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`). It needs WebGPU: a current Chrome or Edge, or Safari 26. Everything runs locally in the tab: VIBE firmware on the browser's WebAssembly engine, `.fwsc` packages on fm1-emu with its WebAssembly JIT, and audio through an AudioWorklet. The library, firmware saves and settings stay in the browser (IndexedDB and local storage), per site and per browser; clearing the site's data removes them.
 
 What differs from the Mac app:
 
@@ -42,7 +42,7 @@ What differs from the Mac app:
 - Recordings download as WAV files instead of going to a folder. There is no update check, Local media folder or `run` command.
 - Audio is buffered about 40 ms ahead, a little more than the Mac app. A firmware stuck in an endless loop hangs the tab (the Mac app stops it). A background tab may be slowed by the browser.
 
-`scripts/web-build.sh [OUT]` builds the page into `dist/web` (it needs the `wasm32-unknown-unknown` target and the `wasm-bindgen` CLI version in `Cargo.lock`). Serve the folder over HTTPS or from `localhost`; no special headers are needed.
+`scripts/web-build.sh [OUT]` builds the page into `dist/web` and `npx wrangler deploy` publishes that folder (it needs the `wasm32-unknown-unknown` target and the `wasm-bindgen` CLI version in `Cargo.lock`). Serve the folder over HTTPS or from `localhost`; no special headers are needed.
 
 ### Use it in MainStage / Logic
 

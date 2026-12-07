@@ -379,7 +379,30 @@ fn entries(s: &State) -> El {
                 .py(8.),
         );
     }
+    if query.is_empty() {
+        list = list.child(get_more());
+    }
     list
+}
+
+fn get_more() -> El {
+    row()
+        .key("get-more")
+        .role("button")
+        .label("Get more firmware from the Firmware Hub")
+        .focusable(true)
+        .w_full()
+        .h(CONTROL_H)
+        .px(10.)
+        .gap(10.)
+        .radius(RADIUS)
+        .items_center()
+        .hover_fill(white(0.05))
+        .press_fill(white(0.11))
+        .focus_ring(2., -1., c(LOUD))
+        .on_press(|s: &mut State| s.set_browse(true))
+        .child(rune::icon(&icons::HUB, 12.).color(c(QUIET)))
+        .child(text("Get more firmware…").font(body()).color(c(QUIET)))
 }
 
 fn library_footer(s: &State) -> El {

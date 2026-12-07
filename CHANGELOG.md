@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- FM-1 Desktop runs in the browser (WebGPU, Web Audio, Web MIDI), deployed to GitHub Pages. See "Play in the browser" in the README for what differs from the Mac app.
+- FM-1 Desktop runs in the browser at https://fm1.daniel-ives.com (WebGPU, Web Audio, Web MIDI). See "Play in the browser" in the README for what differs from the Mac app.
+- A first launch with an empty library gets SLOOP from the Firmware Hub and inserts it.
+- "Get more firmware…" at the end of the library opens the Firmware Hub.
 
 ## v0.1.0 - 2026-12-07
 

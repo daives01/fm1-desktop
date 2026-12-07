@@ -15,6 +15,7 @@ use std::{
 };
 
 pub const TOOLS_H: f32 = 30.;
+const STARTER: &str = "sloop";
 const ROW_H: f32 = 44.;
 const ACTION: f32 = 28.;
 
@@ -64,6 +65,7 @@ pub struct Browse {
     working: bool,
     note: Option<String>,
     done: Arc<Mutex<Option<Result<(), String>>>>,
+    insert: Option<String>,
 }
 
 impl Browse {
@@ -195,6 +197,32 @@ impl State {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub fn get_starter(&mut self) {
+        let diag = self.dev.diag.clone();
+        self.browse.insert = Some(STARTER.into());
+        self.work(vec![STARTER.into()], move || {
+            let home = paths::home();
+            if hub::load(home).find(STARTER).is_none() {
+                hub::refresh(home)?;
+            }
+            hub::get(home, &starter(home)?, &diag).map(drop)
+        });
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn get_starter(&mut self) {
+        let diag = self.dev.diag.clone();
+        self.browse.insert = Some(STARTER.into());
+        self.work(vec![STARTER.into()], async move {
+            let home = paths::home();
+            if hub::load(home).find(STARTER).is_none() {
+                hub::refresh(home).await?;
+            }
+            hub::get(home, &starter(home)?, &diag).await.map(drop)
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn refresh_hub(&mut self) {
         self.work(Vec::new(), || hub::refresh(paths::home()));
     }
@@ -251,9 +279,16 @@ impl State {
         };
         self.browse.working = false;
         self.browse.queued.clear();
+        let insert = self.browse.insert.take().filter(|_| result.is_ok());
         self.browse.note = result.err();
         self.browse.reload();
         self.relist();
+        if let Some(i) = insert
+            .filter(|_| self.library.selected.is_none())
+            .and_then(|key| self.library.entries.iter().position(|e| e.key == key))
+        {
+            self.start(i);
+        }
         true
     }
 
@@ -279,6 +314,13 @@ impl State {
         self.library.selected = find(self, selected);
         self.library.last_out = find(self, last_out);
     }
+}
+
+fn starter(home: &std::path::Path) -> anyhow::Result<hub::Item> {
+    hub::load(home)
+        .find(STARTER)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("SLOOP is not in the Firmware Hub"))
 }
 
 fn count(n: u64) -> String {
