@@ -4,12 +4,12 @@ use crate::{
     midi::Controls,
     session::Sink,
 };
-use fm1_bridge::{AHEAD, Bridge, Pulse};
+use fm1_bridge::{AHEAD, Bridge, Pulse, SCREEN_PIXELS};
 use std::{
     io,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -17,12 +17,23 @@ use std::{
 
 const POLL: Duration = Duration::from_millis(1);
 const BEAT: Duration = Duration::from_millis(100);
+const FRAME: Duration = Duration::from_millis(33);
+const NONE: usize = usize::MAX;
 
 struct Inner {
     bridge: Bridge,
     attached: AtomicU32,
     route: Mutex<Option<Controls>>,
     stop: AtomicBool,
+    watched: AtomicBool,
+    requested: AtomicUsize,
+    shown: Mutex<Shown>,
+}
+
+struct Shown {
+    names: Vec<String>,
+    frame_at: Instant,
+    pixels: Vec<u16>,
 }
 
 pub struct Service {
@@ -44,6 +55,13 @@ impl Service {
             attached: AtomicU32::new(0),
             route: Mutex::new(None),
             stop: AtomicBool::new(false),
+            watched: AtomicBool::new(false),
+            requested: AtomicUsize::new(NONE),
+            shown: Mutex::new(Shown {
+                names: Vec::new(),
+                frame_at: Instant::now(),
+                pixels: Vec::with_capacity(SCREEN_PIXELS),
+            }),
         });
         let worker = inner.clone();
         let thread = thread::spawn(move || worker.run(&diag, &wake));
@@ -68,6 +86,41 @@ impl Service {
         *self.inner.route.lock().unwrap() = controls;
     }
 
+    pub fn selection(&self) -> Option<usize> {
+        Some(self.inner.requested.swap(NONE, Relaxed)).filter(|i| *i != NONE)
+    }
+
+    pub fn library<'a>(
+        &self,
+        names: impl Iterator<Item = &'a str> + Clone,
+        current: Option<usize>,
+    ) {
+        let mut shown = self.inner.shown.lock().unwrap();
+        if !names.clone().eq(shown.names.iter().map(String::as_str)) {
+            self.inner.bridge.set_library(names.clone());
+            shown.names = names.map(str::to_owned).collect();
+        }
+        self.inner.bridge.set_current(current);
+    }
+
+    pub fn frame(&self, rgba: &[u8]) {
+        if !self.inner.watched.load(Relaxed) || rgba.len() != SCREEN_PIXELS * 4 {
+            return;
+        }
+        let mut shown = self.inner.shown.lock().unwrap();
+        let now = Instant::now();
+        if now.duration_since(shown.frame_at) < FRAME {
+            return;
+        }
+        shown.frame_at = now;
+        let Shown { pixels, .. } = &mut *shown;
+        pixels.clear();
+        pixels.extend(rgba.as_chunks::<4>().0.iter().map(|p| {
+            u16::from(p[0] >> 3) << 11 | u16::from(p[1] >> 2) << 5 | u16::from(p[2] >> 3)
+        }));
+        self.inner.bridge.publish_screen(pixels);
+    }
+
     pub fn firmware(&self, name: &str) {
         self.inner.bridge.set_status(name);
     }
@@ -86,6 +139,8 @@ impl Inner {
     fn run(&self, diag: &Diag, wake: &dyn Fn()) {
         let bridge = &self.bridge;
         let mut pulse = Pulse::stale(bridge.plugin_beat(), Instant::now());
+        let mut viewer = Pulse::stale(bridge.view_beat(), Instant::now());
+        let mut asked = bridge.select_seq();
         let mut beat_at = Instant::now();
         let mut baseline = bridge.underruns();
         while !self.stop.load(Relaxed) {
@@ -96,6 +151,12 @@ impl Inner {
                     controls.deliver(Input::midi(&bytes[..len]));
                 }
             }
+            let seq = bridge.select_seq();
+            if seq != asked {
+                asked = seq;
+                self.requested.store(bridge.selected(), Relaxed);
+                wake();
+            }
             let now = Instant::now();
             if now.duration_since(beat_at) < BEAT {
                 continue;
@@ -104,6 +165,8 @@ impl Inner {
             bridge.beat_app();
             let alive = bridge.owner() != 0 && pulse.alive(bridge.plugin_beat(), now);
             let rate = if alive { bridge.rate() } else { 0 };
+            let watching = viewer.alive(bridge.view_beat(), now);
+            self.watched.store(rate > 0 || watching, Relaxed);
             let before = self.attached.swap(rate, Relaxed);
             if rate != before {
                 if before == 0 {

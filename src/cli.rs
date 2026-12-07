@@ -278,6 +278,7 @@ fn serve(args: &[String]) -> Result<()> {
     let service = crate::bridge::Service::start(diag.clone(), || {})?;
     let name = Path::new(path).file_stem().unwrap_or_default();
     service.firmware(&name.to_string_lossy());
+    service.library([&*name.to_string_lossy()].into_iter(), Some(0));
     let until = seconds.map(|s| Instant::now() + Duration::from_secs_f64(s));
     let mut running = None;
     let mut session = None;
@@ -304,6 +305,9 @@ fn serve(args: &[String]) -> Result<()> {
                 diag.clone(),
             ));
             service.route(session.as_ref().and_then(Session::controls));
+        }
+        if let Some(rgba) = session.as_ref().and_then(|s| s.take().rgba) {
+            service.frame(&rgba);
         }
         thread::sleep(Duration::from_millis(20));
     }

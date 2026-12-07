@@ -125,6 +125,12 @@ unsafe extern "C" {
         count: isize,
         callbacks: *const c_void,
     ) -> *const c_void;
+    fn CFURLCreateWithFileSystemPath(
+        alloc: *const c_void,
+        path: CFString,
+        style: isize,
+        directory: bool,
+    ) -> *const c_void;
     fn CFRelease(object: *const c_void);
 }
 
@@ -176,4 +182,19 @@ pub fn preset_array(preset: &'static Preset) -> *const c_void {
     let values = [std::ptr::from_ref(preset).cast::<c_void>()];
     // SAFETY: one raw pointer to a 'static preset, no retain callbacks.
     unsafe { CFArrayCreate(std::ptr::null(), values.as_ptr(), 1, std::ptr::null()) }
+}
+
+#[repr(C)]
+pub struct CocoaViewInfo {
+    pub bundle: *const c_void,
+    pub class: CFString,
+}
+
+pub fn directory_url(path: &std::ffi::CStr) -> *const c_void {
+    let path = string(path);
+    // SAFETY: path is a live CFString and style 0 is kCFURLPOSIXPathStyle.
+    let url = unsafe { CFURLCreateWithFileSystemPath(std::ptr::null(), path, 0, true) };
+    // SAFETY: path was created above and the URL holds its own copy.
+    unsafe { CFRelease(path) };
+    url
 }

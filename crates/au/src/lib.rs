@@ -1,5 +1,6 @@
 mod ffi;
 mod supervisor;
+mod view;
 
 use ffi::*;
 use fm1_bridge::{AHEAD, Bridge, Pulse};
@@ -58,6 +59,7 @@ mod property {
     pub const SUPPORTED_NUM_CHANNELS: u32 = 13;
     pub const MAXIMUM_FRAMES: u32 = 14;
     pub const TAIL_TIME: u32 = 20;
+    pub const COCOA_UI: u32 = 31;
     pub const LAST_RENDER_ERROR: u32 = 22;
     pub const SET_RENDER_CALLBACK: u32 = 23;
     pub const FACTORY_PRESETS: u32 = 24;
@@ -189,11 +191,14 @@ fn me<'a>(this: *mut c_void) -> &'a Plugin {
 }
 
 unsafe extern "C" fn open(this: *mut c_void, instance: *mut c_void) -> OSStatus {
-    me(this).instance.store(instance as usize, Relaxed);
+    let plugin = me(this);
+    plugin.instance.store(instance as usize, Relaxed);
+    view::register(instance, plugin.token);
     NO_ERR
 }
 
 unsafe extern "C" fn close(this: *mut c_void) -> OSStatus {
+    view::forget(me(this).instance.load(Relaxed) as *mut c_void);
     // SAFETY: the pointer came from Box::into_raw in the factory and the host closes each instance once.
     drop(unsafe { Box::from_raw(this.cast::<Plugin>()) });
     NO_ERR
@@ -271,7 +276,7 @@ impl Plugin {
             prop::STREAM_FORMAT => Self::check(scope, element, OUTPUT)
                 .map(|()| (size_of::<StreamFormat>() as u32, true)),
             prop::PARAMETER_LIST => Ok((0, false)),
-            prop::ELEMENT_COUNT if scope <= OUTPUT => Ok((4, true)),
+            prop::ELEMENT_COUNT if scope <= OUTPUT => Ok((4, false)),
             prop::ELEMENT_COUNT => Err(INVALID_SCOPE),
             prop::LATENCY | prop::TAIL_TIME => {
                 Self::check(scope, element, GLOBAL).map(|()| (8, false))
@@ -279,6 +284,8 @@ impl Plugin {
             prop::SUPPORTED_NUM_CHANNELS => Self::check(scope, element, GLOBAL)
                 .map(|()| (size_of::<ChannelInfo>() as u32, false)),
             prop::MAXIMUM_FRAMES => Self::check(scope, element, GLOBAL).map(|()| (4, true)),
+            prop::COCOA_UI => Self::check(scope, element, GLOBAL)
+                .map(|()| (size_of::<CocoaViewInfo>() as u32, false)),
             prop::LAST_RENDER_ERROR | prop::IN_PLACE => {
                 Self::check(scope, element, GLOBAL).map(|()| (4, false))
             }
@@ -308,6 +315,10 @@ impl Plugin {
             prop::ELEMENT_COUNT => put(out, u32::from(scope != INPUT)),
             prop::LATENCY => put(out, AHEAD as f64 / config.format.rate),
             prop::TAIL_TIME => put(out, 0_f64),
+            prop::COCOA_UI => match view::cocoa_info() {
+                Some(info) => put(out, info),
+                None => INVALID_PROPERTY,
+            },
             prop::SUPPORTED_NUM_CHANNELS => put(
                 out,
                 ChannelInfo {
@@ -373,24 +384,16 @@ impl Plugin {
                 self.changed(prop::STREAM_FORMAT, OUTPUT, 0);
                 NO_ERR
             }
-            prop::ELEMENT_COUNT => match get::<u32>(data, size) {
-                Some(count) if count == u32::from(scope != INPUT) => NO_ERR,
+            prop::MAXIMUM_FRAMES => match get::<u32>(data, size) {
+                Some(frames) if (1..=MAX_FRAMES).contains(&frames) => {
+                    config.max_frames = frames;
+                    self.max_frames.store(frames, Relaxed);
+                    drop(config);
+                    self.changed(id, scope, 0);
+                    NO_ERR
+                }
                 _ => INVALID_VALUE,
             },
-            prop::MAXIMUM_FRAMES => {
-                if initialized {
-                    return INITIALIZED;
-                }
-                match get::<u32>(data, size) {
-                    Some(frames) if (1..=MAX_FRAMES).contains(&frames) => {
-                        config.max_frames = frames;
-                        drop(config);
-                        self.changed(id, scope, 0);
-                        NO_ERR
-                    }
-                    _ => INVALID_VALUE,
-                }
-            }
             prop::HOST_CALLBACKS => {
                 if size > HOST_CALLBACKS_SIZE {
                     return INVALID_VALUE;
@@ -436,12 +439,11 @@ unsafe extern "C" fn initialize(this: *mut c_void) -> OSStatus {
     };
     {
         let mut rt = lock(&plugin.realtime);
-        rt.stage = vec![[0.; 2]; frames as usize];
-        rt.scratch = vec![0.; frames as usize * 4];
+        rt.stage = vec![[0.; 2]; MAX_FRAMES as usize];
+        rt.scratch = vec![0.; MAX_FRAMES as usize * 4];
         rt.app = None;
         rt.flowing = false;
     }
-    plugin.max_frames.store(frames, Relaxed);
     *lock(&plugin.supervisor) = Some(Supervisor::start(
         plugin.bridge.clone(),
         plugin.token,
@@ -673,7 +675,7 @@ impl Plugin {
                     return TOO_MANY_FRAMES;
                 }
                 buffer.data = spare.cast();
-                // SAFETY: scratch holds two buffers of up to max_frames * 2 samples.
+                // SAFETY: scratch holds two buffers of up to MAX_FRAMES * 2 samples.
                 spare = unsafe { spare.add(scratch.len() / 2) };
             } else if (buffer.bytes as usize) < bytes {
                 return TOO_MANY_FRAMES;

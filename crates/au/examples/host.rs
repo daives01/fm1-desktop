@@ -71,6 +71,22 @@ unsafe extern "C" {
         data: *const c_void,
         size: u32,
     ) -> i32;
+    fn AudioUnitGetPropertyInfo(
+        unit: Unit,
+        id: u32,
+        scope: u32,
+        element: u32,
+        size: *mut u32,
+        writable: *mut u8,
+    ) -> i32;
+    fn AudioUnitGetProperty(
+        unit: Unit,
+        id: u32,
+        scope: u32,
+        element: u32,
+        data: *mut c_void,
+        size: *mut u32,
+    ) -> i32;
     fn AudioUnitInitialize(unit: Unit) -> i32;
     fn AudioUnitUninitialize(unit: Unit) -> i32;
     fn AudioUnitRender(
@@ -87,6 +103,12 @@ unsafe extern "C" {
 const SLICE: usize = 256;
 const STREAM_FORMAT: u32 = 8;
 const OUTPUT: u32 = 2;
+const ELEMENT_COUNT: u32 = 11;
+const SUPPORTED_NUM_CHANNELS: u32 = 13;
+const MAXIMUM_FRAMES: u32 = 14;
+const CHANNEL_LAYOUT: u32 = 19;
+const CHANNEL_LAYOUT_TAGS: u32 = 32;
+const COCOA_UI: u32 = 31;
 
 fn check(what: &str, status: i32) {
     if status != 0 {
@@ -150,7 +172,13 @@ fn main() {
                 size_of::<Format>() as u32,
             ),
         );
+        probe(unit);
         check("initialize", AudioUnitInitialize(unit));
+        let frames = 4096_u32;
+        check(
+            "frames after initialize",
+            AudioUnitSetProperty(unit, MAXIMUM_FRAMES, 0, 0, ptr::from_ref(&frames).cast(), 4),
+        );
         unit
     };
     let bridge = Bridge::open().ok();
@@ -266,6 +294,7 @@ fn main() {
             "peak {peak:.4}, pre-note peak {pre_peak:.5}, underruns {underruns}, latency none (no sound after note-on)"
         ),
     }
+    stereo(unit, rate, &mut stamp);
     // SAFETY: valid unit.
     unsafe {
         AudioUnitUninitialize(unit);
@@ -294,4 +323,115 @@ fn write_wav(path: &str, rate: u32, samples: &[f32]) {
     fs::File::create(path)
         .and_then(|mut f| f.write_all(&file))
         .expect("write wav");
+}
+
+fn get<T: Default + Copy>(unit: Unit, id: u32, scope: u32, element: u32) -> Result<T, i32> {
+    let mut value = T::default();
+    let mut size = size_of::<T>() as u32;
+    // SAFETY: value is a writable T of the stated size.
+    let status = unsafe {
+        AudioUnitGetProperty(
+            unit,
+            id,
+            scope,
+            element,
+            ptr::from_mut(&mut value).cast(),
+            &mut size,
+        )
+    };
+    if status == 0 { Ok(value) } else { Err(status) }
+}
+
+fn probe(unit: Unit) {
+    let (mut size, mut writable) = (0, 0);
+    for scope in [0, 1, OUTPUT] {
+        // SAFETY: valid unit and out pointers.
+        let status = unsafe {
+            AudioUnitGetPropertyInfo(unit, ELEMENT_COUNT, scope, 0, &mut size, &mut writable)
+        };
+        println!("ElementCount scope {scope}: status {status}, size {size}, writable {writable}");
+    }
+    let count: u32 = get(unit, ELEMENT_COUNT, OUTPUT, 0).expect("output element count");
+    assert_eq!(count, 1, "one output bus");
+    // SAFETY: valid unit and a 4-byte value.
+    let writable_count = unsafe {
+        AudioUnitSetProperty(
+            unit,
+            ELEMENT_COUNT,
+            OUTPUT,
+            0,
+            ptr::from_ref(&25_u32).cast(),
+            4,
+        )
+    };
+    assert_ne!(writable_count, 0, "ElementCount must not be settable");
+    let channels: [i16; 2] = get(unit, SUPPORTED_NUM_CHANNELS, 0, 0).expect("channel info");
+    println!("SupportedNumChannels {channels:?}, set ElementCount 25 -> {writable_count}");
+    assert_eq!(channels, [0, 2]);
+    for id in [CHANNEL_LAYOUT, CHANNEL_LAYOUT_TAGS] {
+        let status = get::<[u32; 8]>(unit, id, OUTPUT, 0).err();
+        println!("property {id}: {status:?}");
+        assert_eq!(status, Some(-10879));
+    }
+    let cocoa: [usize; 2] = get(unit, COCOA_UI, 0, 0).expect("cocoa ui");
+    assert!(cocoa[0] != 0 && cocoa[1] != 0);
+}
+
+fn stereo(unit: Unit, rate: f64, stamp: &mut Stamp) {
+    for (label, frames, own) in [
+        ("provided 256", 256_usize, true),
+        ("null mData 256", 256, false),
+        ("provided 4096 (slice raised after initialize)", 4096, true),
+        ("null mData 4096", 4096, false),
+    ] {
+        let mut left = vec![0_f32; frames];
+        let mut right = vec![0_f32; frames];
+        let mut peak = 0_f32;
+        // SAFETY: valid unit.
+        unsafe { MusicDeviceMIDIEvent(unit, 0x90, 64, 110, 0) };
+        let blocks = (rate * 0.4) as usize / frames + 1;
+        for _ in 0..blocks {
+            let mut list = Buffers {
+                count: 2,
+                buffers: [
+                    Buffer {
+                        channels: 1,
+                        bytes: (frames * 4) as u32,
+                        data: if own {
+                            left.as_mut_ptr().cast()
+                        } else {
+                            ptr::null_mut()
+                        },
+                    },
+                    Buffer {
+                        channels: 1,
+                        bytes: (frames * 4) as u32,
+                        data: if own {
+                            right.as_mut_ptr().cast()
+                        } else {
+                            ptr::null_mut()
+                        },
+                    },
+                ],
+            };
+            let mut flags = 0;
+            // SAFETY: the list describes two float buffers of `frames` samples or null data.
+            let status =
+                unsafe { AudioUnitRender(unit, &mut flags, stamp, 0, frames as u32, &mut list) };
+            assert_eq!(status, 0, "{label}: render status");
+            stamp.sample += frames as f64;
+            for buffer in &list.buffers {
+                assert!(!buffer.data.is_null());
+                // SAFETY: the unit filled `frames` floats at each returned pointer.
+                let samples =
+                    unsafe { std::slice::from_raw_parts(buffer.data.cast::<f32>(), frames) };
+                peak = samples.iter().fold(peak, |p, s| p.max(s.abs()));
+            }
+            sleep(Duration::from_secs_f64(frames as f64 / rate));
+        }
+        // SAFETY: valid unit.
+        unsafe { MusicDeviceMIDIEvent(unit, 0x80, 64, 0, 0) };
+        println!("stereo {label}: peak {peak:.4}");
+        assert!(peak > 1e-4, "{label}: silent");
+    }
 }

@@ -10,6 +10,10 @@ crate-type = ["cdylib"]
 [dependencies]
 fm1-bridge = { path = "../bridge" }
 libc = "0.2"
+block2 = "=0.6.2"
+objc2 = "=0.6.5"
+objc2-app-kit = "=0.3.2"
+objc2-foundation = "=0.3.2"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -67,7 +67,9 @@ fn run(bridge: &OnceLock<Bridge>, stop: &AtomicBool, token: u64, rate: u32, max_
         }
         if !app_alive && !launched && now.duration_since(began) > GRACE {
             launched = true;
-            launch();
+            if std::env::var_os(NO_LAUNCH).is_none() {
+                launch(false);
+            }
         }
         thread::park_timeout(TICK);
     }
@@ -76,12 +78,11 @@ fn run(bridge: &OnceLock<Bridge>, stop: &AtomicBool, token: u64, rate: u32, max_
     }
 }
 
-fn launch() {
-    if std::env::var_os(NO_LAUNCH).is_some() {
-        return;
-    }
+pub fn launch(foreground: bool) {
+    let flag: &[&str] = if foreground { &[] } else { &["-g"] };
     let open = |args: &[&str]| {
         Command::new("open")
+            .args(flag)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -89,7 +90,7 @@ fn launch() {
             .status()
             .is_ok_and(|status| status.success())
     };
-    if !open(&["-g", "-b", BUNDLE_ID]) && Path::new(INSTALLED).exists() {
-        open(&["-g", INSTALLED]);
+    if !open(&["-b", BUNDLE_ID]) && Path::new(INSTALLED).exists() {
+        open(&[INSTALLED]);
     }
 }

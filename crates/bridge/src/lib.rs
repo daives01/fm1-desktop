@@ -4,6 +4,7 @@ use std::{
     sync::atomic::{
         AtomicU32, AtomicU64,
         Ordering::{AcqRel, Acquire, Relaxed, Release},
+        fence,
     },
     time::{Duration, Instant},
 };
@@ -14,10 +15,18 @@ pub const MIDI_SLOTS: usize = 256;
 pub const STATUS_BYTES: usize = 128;
 pub const STALE: Duration = Duration::from_millis(500);
 pub const AHEAD: usize = 512;
+pub const SCREEN_WIDTH: usize = 480;
+pub const SCREEN_HEIGHT: usize = 320;
+pub const SCREEN_PIXELS: usize = SCREEN_WIDTH * SCREEN_HEIGHT;
+pub const LIBRARY_SLOTS: usize = 512;
+pub const NAME_BYTES: usize = 64;
 
 const MAGIC: u64 = 0x464d_3144_4252_4447;
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const STATUS_WORDS: usize = STATUS_BYTES / 4;
+const SCREEN_WORDS: usize = SCREEN_PIXELS / 2;
+const NAME_WORDS: usize = NAME_BYTES / 4;
+const NO_CURRENT: u32 = u32::MAX;
 
 #[repr(C, align(128))]
 struct Cursor(AtomicU64);
@@ -41,6 +50,15 @@ struct Layout {
     midi_read: Cursor,
     midi: [AtomicU32; MIDI_SLOTS],
     audio: [AtomicU32; RING_FRAMES * 2],
+    view_beat: AtomicU64,
+    screen_seq: AtomicU32,
+    library_seq: AtomicU32,
+    library_count: AtomicU32,
+    current: AtomicU32,
+    select_seq: AtomicU32,
+    select_index: AtomicU32,
+    screen: [AtomicU32; SCREEN_WORDS],
+    names: [AtomicU32; LIBRARY_SLOTS * NAME_WORDS],
 }
 
 pub struct Bridge {
@@ -62,7 +80,10 @@ impl Bridge {
     }
 
     pub fn create_at(name: &str) -> io::Result<Self> {
-        Self::map(name, true)
+        Self::map(name, true).or_else(|_| {
+            Self::unlink(name);
+            Self::map(name, true)
+        })
     }
 
     pub fn open_at(name: &str) -> io::Result<Self> {
@@ -233,6 +254,111 @@ impl Bridge {
         String::new()
     }
 
+    pub fn view_beat(&self) -> u64 {
+        self.l().view_beat.load(Acquire)
+    }
+
+    pub fn beat_view(&self) {
+        self.l().view_beat.fetch_add(1, Release);
+    }
+
+    pub fn publish_screen(&self, pixels: &[u16]) {
+        let l = self.l();
+        if pixels.len() != SCREEN_PIXELS {
+            return;
+        }
+        write_seq(&l.screen_seq, || {
+            for (word, pair) in l.screen.iter().zip(pixels.as_chunks::<2>().0) {
+                word.store(u32::from(pair[0]) | u32::from(pair[1]) << 16, Relaxed);
+            }
+        });
+    }
+
+    pub fn screen_seq(&self) -> u32 {
+        self.l().screen_seq.load(Acquire) / 2
+    }
+
+    pub fn read_screen(&self, out: &mut Vec<u16>) -> Option<u32> {
+        let l = self.l();
+        read_seq(&l.screen_seq, || {
+            out.clear();
+            for word in &l.screen {
+                let pair = word.load(Relaxed);
+                out.extend([pair as u16, (pair >> 16) as u16]);
+            }
+        })
+        .map(|seq| seq / 2)
+    }
+
+    pub fn set_library<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
+        let l = self.l();
+        write_seq(&l.library_seq, || {
+            let mut count = 0;
+            for (slot, name) in names.into_iter().take(LIBRARY_SLOTS).enumerate() {
+                let bytes = &name.as_bytes()[..floor(name, NAME_BYTES)];
+                for (i, word) in l.names[slot * NAME_WORDS..][..NAME_WORDS]
+                    .iter()
+                    .enumerate()
+                {
+                    let mut packed = [0; 4];
+                    if let Some(chunk) = bytes.chunks(4).nth(i) {
+                        packed[..chunk.len()].copy_from_slice(chunk);
+                    }
+                    word.store(u32::from_le_bytes(packed), Relaxed);
+                }
+                count += 1;
+            }
+            l.library_count.store(count, Relaxed);
+        });
+    }
+
+    pub fn library_version(&self) -> u32 {
+        self.l().library_seq.load(Acquire) / 2
+    }
+
+    pub fn library(&self) -> Option<(u32, Vec<String>)> {
+        let l = self.l();
+        let mut names = Vec::new();
+        let seq = read_seq(&l.library_seq, || {
+            names.clear();
+            let count = (l.library_count.load(Relaxed) as usize).min(LIBRARY_SLOTS);
+            for slot in 0..count {
+                let mut bytes = Vec::with_capacity(NAME_BYTES);
+                for word in &l.names[slot * NAME_WORDS..][..NAME_WORDS] {
+                    bytes.extend_from_slice(&word.load(Relaxed).to_le_bytes());
+                }
+                bytes.truncate(bytes.iter().position(|b| *b == 0).unwrap_or(NAME_BYTES));
+                names.push(String::from_utf8_lossy(&bytes).into_owned());
+            }
+        })?;
+        Some((seq / 2, names))
+    }
+
+    pub fn set_current(&self, index: Option<usize>) {
+        let value = index.map_or(NO_CURRENT, |i| i as u32);
+        self.l().current.store(value, Release);
+    }
+
+    pub fn current(&self) -> Option<usize> {
+        Some(self.l().current.load(Acquire))
+            .filter(|i| *i != NO_CURRENT)
+            .map(|i| i as usize)
+    }
+
+    pub fn request_select(&self, index: usize) {
+        let l = self.l();
+        l.select_index.store(index as u32, Relaxed);
+        l.select_seq.fetch_add(1, Release);
+    }
+
+    pub fn select_seq(&self) -> u32 {
+        self.l().select_seq.load(Acquire)
+    }
+
+    pub fn selected(&self) -> usize {
+        self.l().select_index.load(Relaxed) as usize
+    }
+
     pub fn queued(&self) -> usize {
         let l = self.l();
         let read = l.audio_read.0.load(Acquire);
@@ -304,6 +430,29 @@ impl Drop for Bridge {
         // SAFETY: unmaps the region mapped in attach.
         unsafe { libc::munmap(self.layout.cast_mut().cast(), size_of::<Layout>()) };
     }
+}
+
+fn write_seq(seq: &AtomicU32, write: impl FnOnce()) {
+    let odd = seq.load(Relaxed) | 1;
+    seq.store(odd, Relaxed);
+    fence(Release);
+    write();
+    seq.store(odd.wrapping_add(1), Release);
+}
+
+fn read_seq(seq: &AtomicU32, mut read: impl FnMut()) -> Option<u32> {
+    for _ in 0..4 {
+        let before = seq.load(Acquire);
+        if before & 1 == 1 {
+            continue;
+        }
+        read();
+        fence(Acquire);
+        if seq.load(Relaxed) == before {
+            return Some(before);
+        }
+    }
+    None
 }
 
 fn floor(text: &str, max: usize) -> usize {
@@ -384,6 +533,23 @@ mod tests {
 
         app.set_status("Jiant FM");
         assert_eq!(plugin.status(), "Jiant FM");
+        let mut shot = Vec::new();
+        assert_eq!(plugin.read_screen(&mut shot), Some(0));
+        let pixels: Vec<u16> = (0..SCREEN_PIXELS).map(|i| i as u16).collect();
+        app.publish_screen(&pixels);
+        assert_eq!(plugin.read_screen(&mut shot), Some(1));
+        assert_eq!(shot, pixels);
+        app.set_library(["Jiant FM", "Ünïcode"]);
+        app.set_current(Some(1));
+        assert_eq!(
+            plugin.library(),
+            Some((1, vec!["Jiant FM".into(), "Ünïcode".into()]))
+        );
+        assert_eq!(plugin.current(), Some(1));
+        let asked = plugin.select_seq();
+        plugin.request_select(1);
+        assert_eq!((app.select_seq(), app.selected()), (asked + 1, 1));
+
         assert!(plugin.claim(7, false));
         assert!(!app.claim(8, false));
         assert!(app.claim(8, true));

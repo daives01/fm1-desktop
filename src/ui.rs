@@ -116,7 +116,7 @@ impl Player {
         self.status = Status::new(Tone::Idle, "Stopped");
     }
 
-    fn absorb(&mut self) -> bool {
+    fn absorb(&mut self, bridge: Option<&bridge::Service>) -> bool {
         let Some(session) = &self.session else {
             return false;
         };
@@ -138,6 +138,9 @@ impl Player {
             changed = true;
         }
         if let Some(rgba) = updates.rgba {
+            if let Some(bridge) = bridge {
+                bridge.frame(&rgba);
+            }
             changed |= !self.has_frame;
             self.pixels
                 .set(firmware::WIDTH as u32, firmware::HEIGHT as u32, rgba);
@@ -308,7 +311,7 @@ impl State {
                 Ok(session) => self.player.session = Some(session),
                 Err(error) => self.player.status = Status::fault(&error),
             }
-            self.player.absorb();
+            self.player.absorb(None);
         } else if let (Some(wake), Some(midi)) = (self.player.wake.clone(), &self.link.midi) {
             if let Some(bridge) = &self.link.bridge {
                 bridge.firmware(&path.file_stem().unwrap_or_default().to_string_lossy());
@@ -327,6 +330,22 @@ impl State {
             }
             self.player.session = Some(session);
         }
+    }
+    fn serve_bridge(&mut self) -> bool {
+        let Some(bridge) = &self.link.bridge else {
+            return false;
+        };
+        bridge.library(
+            self.library.entries.iter().map(|e| e.name.as_str()),
+            self.library.selected,
+        );
+        let picked = bridge
+            .selection()
+            .filter(|i| *i < self.library.entries.len());
+        if let Some(i) = picked {
+            self.start(i);
+        }
+        picked.is_some()
     }
     fn output(&mut self) -> Output {
         let sink = self.link.bridge.as_ref().and_then(bridge::Service::sink);
@@ -400,7 +419,7 @@ impl State {
             s.event(e);
         }
         if self.player.headless {
-            self.player.absorb();
+            self.player.absorb(None);
         }
     }
     fn pulse(&mut self, control: controls::Control, tx: &mut Tx) {
@@ -531,8 +550,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             released = true;
         }
     }
+    released |= s.serve_bridge();
     released |= s.settle_hub();
-    let absorbed = s.player.absorb();
+    let absorbed = s.player.absorb(s.link.bridge.as_ref());
     released |= s.settle_record(now, tx);
     absorbed || released
 }
