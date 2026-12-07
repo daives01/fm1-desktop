@@ -32,7 +32,7 @@ The packaging script builds a local release and verifies its ad-hoc signature. `
 
 ### Play in the browser
 
-The same app runs as a static web page at https://fm1.daniel-ives.com, a Cloudflare Worker serving static assets (`wrangler.jsonc`), built and deployed by `.github/workflows/web.yml` on every push to `main` (repository secret `CLOUDFLARE_API_TOKEN`). It needs WebGPU: a current Chrome or Edge, or Safari 26. Everything runs locally in the tab: VIBE firmware on the browser's WebAssembly engine, `.fwsc` packages on fm1-emu with its WebAssembly JIT, and audio through an AudioWorklet. The library, firmware saves and settings stay in the browser (IndexedDB and local storage), per site and per browser; clearing the site's data removes them.
+The same app runs as a static web page at https://fm1.daniel-ives.com, served by GitHub Pages and built and deployed by `.github/workflows/web.yml` on every push to `main`. It needs WebGPU: a current Chrome or Edge, or Safari 26. Everything runs locally in the tab: VIBE firmware on the browser's WebAssembly engine, `.fwsc` packages on fm1-emu with its WebAssembly JIT, and audio through an AudioWorklet. The library, firmware saves and settings stay in the browser (IndexedDB and local storage), per site and per browser; clearing the site's data removes them.
 
 What differs from the Mac app:
 
@@ -42,7 +42,7 @@ What differs from the Mac app:
 - Recordings download as WAV files instead of going to a folder. There is no update check, Local media folder or `run` command.
 - Audio is buffered about 40 ms ahead, a little more than the Mac app. A firmware stuck in an endless loop hangs the tab (the Mac app stops it). A background tab may be slowed by the browser.
 
-`scripts/web-build.sh [OUT]` builds the page into `dist/web` and `npx wrangler deploy` publishes that folder (it needs the `wasm32-unknown-unknown` target and the `wasm-bindgen` CLI version in `Cargo.lock`). Serve the folder over HTTPS or from `localhost`; no special headers are needed.
+`scripts/web-build.sh [OUT]` builds the page into `dist/web` (it needs the `wasm32-unknown-unknown` target and the `wasm-bindgen` CLI version in `Cargo.lock`). Serve the folder over HTTPS or from `localhost`; no special headers are needed.
 
 ### Use it in MainStage / Logic
 
