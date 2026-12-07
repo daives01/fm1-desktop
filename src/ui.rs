@@ -644,7 +644,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(el().absolute(dx, 0.).size(dw, band).window_drag())
         .children(device::controls(s, &desk))
         .child(chrome::status(s))
-        .children(chrome::update(s, [dx + dw, window.1]));
+        .children(chrome::corner(s, [dx + dw, window.1]));
     if s.dev.diag.on() {
         root = root.child(dev::panel(
             s,

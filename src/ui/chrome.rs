@@ -342,13 +342,29 @@ pub fn status(s: &State) -> El {
         .child(text(&s.player.status.text).font(TextStyle::new(1., 400.)))
 }
 
-pub fn update(s: &State, corner: [f32; 2]) -> Option<El> {
-    let release = s.update.lock().unwrap().clone()?;
-    let label = format!("v{} available", release.version);
+pub fn corner(s: &State, corner: [f32; 2]) -> Option<El> {
+    #[cfg(target_arch = "wasm32")]
+    let (key, url, label) = {
+        let _ = s;
+        (
+            "get-mac-app-corner",
+            RELEASES.to_string(),
+            "Get the Mac app".to_string(),
+        )
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let (key, url, label) = {
+        let release = s.update.lock().unwrap().clone()?;
+        (
+            "update-link",
+            release.url,
+            format!("v{} available", release.version),
+        )
+    };
     Some(
         row()
-            .key("update-link")
-            .href(release.url)
+            .key(key)
+            .href(url)
             .label(label.clone())
             .absolute(corner[0] - 144., corner[1] - 26.)
             .w(130.)
