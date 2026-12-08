@@ -3,7 +3,7 @@
 use crate::{
     catalog,
     diag::{self, Diag, Event, Script, Target},
-    firmware::{HEIGHT, Host, WIDTH},
+    firmware::{Host, PIXELS, SIDE},
     session::{Format, Offline, Silent, Sink, Wav},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -261,11 +261,11 @@ fn write_png(path: &Path, screen: &[u16]) -> Result<()> {
         .iter()
         .flat_map(|&[r, g, b, _]| [r, g, b])
         .collect();
-    ensure!(rgb.len() == WIDTH * HEIGHT * 3, "No frame drawn yet");
+    ensure!(rgb.len() == PIXELS * 3, "No frame drawn yet");
     let file = BufWriter::new(
         fs::File::create(path).with_context(|| format!("Create {}", path.display()))?,
     );
-    let mut encoder = png::Encoder::new(file, WIDTH as u32, HEIGHT as u32);
+    let mut encoder = png::Encoder::new(file, SIDE as u32, SIDE as u32);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(&rgb)?;
@@ -303,7 +303,7 @@ mod tests {
             png::Decoder::new(std::io::BufReader::new(fs::File::open(path)?)).read_info()?;
         let mut rgb = vec![0; reader.output_buffer_size().context("PNG size")?];
         let info = reader.next_frame(&mut rgb)?;
-        ensure!((info.width, info.height) == (WIDTH as u32, HEIGHT as u32));
+        ensure!((info.width, info.height) == (SIDE as u32, SIDE as u32));
         Ok([rgb[0], rgb[1], rgb[2]])
     }
 

@@ -79,7 +79,7 @@ pub struct Engine {
     ahead: usize,
     draw_at: Instant,
     save_at: Instant,
-    screen: Vec<u16>,
+    screen: Frame,
     leds: Option<Leds>,
     recorder: Recorder,
 }
@@ -101,7 +101,7 @@ impl Engine {
             ahead,
             draw_at: now,
             save_at: now + SAVE_EVERY,
-            screen: Vec::new(),
+            screen: Frame::from([]),
             leds: None,
             recorder: Recorder::new(rate),
         }
@@ -291,11 +291,13 @@ impl Engine {
         self.draw_at = now + DRAW_EVERY;
         let began = Instant::now();
         let pic = self.fw.picture()?;
-        let changed = self.screen != pic.screen;
-        let device = pic.link.as_deref().map(firmware::rgba);
-        let device_changed = device.is_some();
-        if let Some(link) = pic.link {
-            (self.display)(Mirror::Frame(Frame::from(link)));
+        let screen = pic
+            .screen
+            .filter(|screen| **screen != *self.screen)
+            .map(Frame::from);
+        let changed = screen.is_some();
+        if let Some(screen) = &screen {
+            (self.display)(Mirror::Frame(screen.clone()));
         }
         let lights = self.leds != Some(pic.leds);
         if lights {
@@ -303,23 +305,20 @@ impl Engine {
             self.shared.diag.emit(Event::Leds(&pic.leds));
             (self.display)(Mirror::Leds(pic.leds));
         }
+        if let Some(screen) = screen {
+            self.screen = screen;
+        }
         if self.shared.diag.on() {
-            self.trace(changed, &pic.screen);
+            self.trace(changed);
         }
         {
             let mut updates = self.shared.updates();
             if changed {
-                updates.rgba = Some(firmware::rgba(&pic.screen));
-            }
-            if device.is_some() {
-                updates.device = device;
+                updates.rgba = Some(firmware::rgba(&self.screen));
             }
             if lights {
                 updates.leds = Some(pic.leds);
             }
-        }
-        if changed {
-            self.screen = pic.screen;
         }
         self.shared.meters.rendered.fetch_add(1, Relaxed);
         self.shared.meters.add_draw_time(began.elapsed());
@@ -334,17 +333,17 @@ impl Engine {
                 None => status.text,
             };
             self.shared.status(Status::new(status.tone, text));
-        } else if changed || device_changed || lights {
+        } else if changed || lights {
             (self.shared.wake)();
         }
         Ok(())
     }
 
-    fn trace(&mut self, changed: bool, screen: &[u16]) {
+    fn trace(&mut self, changed: bool) {
         let draws = self.watch.draw(changed);
         if changed {
             self.shared.diag.emit(Event::Frame {
-                hash: diag::fnv(screen),
+                hash: diag::fnv(&self.screen),
                 draws,
             });
         }
@@ -362,6 +361,7 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop_recording();
+        (self.display)(Mirror::Gone);
     }
 }
 
@@ -495,11 +495,11 @@ mod tests {
         let lights = Arc::new(AtomicUsize::new(0));
         let (sent, lit) = (frames.clone(), lights.clone());
         rig.engine = rig.engine.display(Box::new(move |mirror| {
-            let count = match mirror {
-                Mirror::Frame(_) => &sent,
-                Mirror::Leds(_) => &lit,
+            match mirror {
+                Mirror::Frame(_) => sent.fetch_add(1, Relaxed),
+                Mirror::Leds(_) => lit.fetch_add(1, Relaxed),
+                Mirror::Gone => 0,
             };
-            count.fetch_add(1, Relaxed);
         }));
         let held = |rig: &Rig| rig.shared.updates().rgba.take().map(|rgba| rgba[2] >> 3);
         let counts = |rig: &Rig| (frames.load(Relaxed), rig.wakes.load(Relaxed));

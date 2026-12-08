@@ -1,7 +1,7 @@
 use crate::{
     diag::{Diag, Event},
-    firmware::{self, matrix},
-    link::{Display, Mirror, Protocol, Stats, wire},
+    firmware,
+    link::{Mirror, Protocol, Stats, Stream, wire},
     session_log,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -44,79 +44,17 @@ const LINK_EVERY: Duration = Duration::from_secs(1);
 
 pub fn is_link(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    [
-        "fm-1 desktop connector",
-        "sloop desktop",
-        "vibe fm link",
-        "felucca",
-    ]
-    .iter()
-    .any(|known| name.contains(known))
-}
-
-fn relative(value: u8) -> f32 {
-    f32::from(if value >= 64 {
-        i16::from(value) - 128
-    } else {
-        i16::from(value)
-    })
-}
-
-fn link_button(cc: u8) -> Option<i32> {
-    Some(match cc {
-        42 => 10,
-        43 => 11,
-        44 => 12,
-        45 => 13,
-        46 => 15,
-        47 => 1,
-        48 => 16,
-        49 => 2,
-        50 => 14,
-        51 => 0,
-        52 => 23,
-        53 => 21,
-        54 => 22,
-        56 => 7,
-        57 => 8,
-        60..=65 => i32::from(cc - 60),
-        _ => return None,
-    })
-}
-
-fn link_profile(cc: u8, value: u8) -> Option<firmware::Input> {
-    match cc {
-        7 => Some(firmware::Input::Master(value)),
-        20..=26 => Some(firmware::Input::Encoder {
-            id: i32::from(cc - 20),
-            steps: relative(value),
-        }),
-        _ => Some(firmware::Input::Button {
-            id: link_button(cc)?,
-            down: value >= 64,
-        }),
-    }
+    ["sloop desktop", "felucca"]
+        .iter()
+        .any(|known| name.contains(known))
 }
 
 pub fn translate(bytes: &[u8], from_link: bool) -> Option<firmware::Input> {
-    if bytes.first().is_none_or(|b| *b == 0xf0) {
-        return None;
+    match bytes.first()? {
+        0xf0 if from_link => wire::read_panel(bytes),
+        0xf0 => None,
+        _ => Some(firmware::Input::midi(bytes)),
     }
-    if from_link && let [status, data, value] = *bytes {
-        match status {
-            0x9f => return matrix::press(data, value > 0),
-            0x8f => return matrix::press(data, false),
-            0xbf if data == 7 => return Some(firmware::Input::Master(value)),
-            0xbf => return matrix::turn(data, relative(value)),
-            _ if status & 0xf0 == 0xb0
-                && let Some(input) = link_profile(data, value) =>
-            {
-                return Some(input);
-            }
-            _ => {}
-        }
-    }
-    Some(firmware::Input::midi(bytes))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -188,6 +126,7 @@ pub struct Status {
 pub struct Midi {
     commands: Sender<Command>,
     route: Route,
+    hosted: Arc<AtomicBool>,
     echoes: Echoes,
     status: Arc<Mutex<Status>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -198,17 +137,20 @@ impl Midi {
     pub fn start(diag: Diag) -> Self {
         let (commands, received) = channel();
         let route = Route::default();
+        let hosted = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new(Status::default()));
         let echoes = Echoes::default();
         let hub = Hub {
             commands: commands.clone(),
             route: route.clone(),
+            hosted: hosted.clone(),
             echoes: echoes.clone(),
             status: status.clone(),
             inputs: Vec::new(),
             output: None,
-            display: Display::default(),
+            stream: Stream::default(),
             mirror: false,
+            live: false,
             reported: None,
             diag,
             traced: None,
@@ -224,6 +166,7 @@ impl Midi {
         Self {
             commands,
             route,
+            hosted,
             echoes,
             status,
             #[cfg(not(target_arch = "wasm32"))]
@@ -233,6 +176,10 @@ impl Midi {
 
     pub fn route(&self, controls: Option<Controls>) {
         *self.route.lock().unwrap() = controls;
+    }
+
+    pub fn hosted(&self, on: bool) {
+        self.hosted.store(on, Ordering::Relaxed);
     }
 
     pub fn on_echo(&self, wake: impl Fn() + Send + 'static) {
@@ -284,12 +231,14 @@ struct Output<P: Ports> {
 struct Hub<P: Ports> {
     commands: Sender<Command>,
     route: Route,
+    hosted: Arc<AtomicBool>,
     echoes: Echoes,
     status: Arc<Mutex<Status>>,
     inputs: Vec<Input<P>>,
     output: Option<Output<P>>,
-    display: Display,
+    stream: Stream,
     mirror: bool,
+    live: bool,
     reported: Option<Protocol>,
     diag: Diag,
     traced: Option<(Instant, Status)>,
@@ -300,7 +249,7 @@ impl<P: Ports> Hub<P> {
     fn wake_at(&self) -> Instant {
         self.output
             .as_ref()
-            .and(self.display.deadline())
+            .and(self.stream.deadline())
             .map_or(self.scan_at, |deadline| deadline.min(self.scan_at))
     }
 
@@ -332,8 +281,18 @@ impl<P: Ports> Hub<P> {
     fn handle(&mut self, command: Command) -> bool {
         let now = Instant::now();
         match command {
-            Command::Show(Mirror::Frame(frame)) => self.display.frame(frame, now),
-            Command::Show(Mirror::Leds(leds)) => self.display.leds(leds),
+            Command::Show(Mirror::Frame(frame)) => {
+                self.stream.frame(frame, now);
+                if !self.live {
+                    self.live = true;
+                    self.scan_at = now;
+                }
+            }
+            Command::Show(Mirror::Gone) => {
+                self.live = false;
+                self.output = None;
+            }
+            Command::Show(Mirror::Leds(leds)) => self.stream.leds(leds),
             Command::Mirror(on) => {
                 self.mirror = on;
                 if !on {
@@ -342,7 +301,7 @@ impl<P: Ports> Hub<P> {
             }
             Command::Reply(source, reply) => {
                 if self.output.as_ref().is_some_and(|out| out.name == source) {
-                    self.display.receive(reply, now);
+                    self.stream.receive(reply, now);
                 }
             }
             Command::Stop => return false,
@@ -354,7 +313,7 @@ impl<P: Ports> Hub<P> {
         let Some(output) = &mut self.output else {
             return;
         };
-        while let Some(message) = self.display.poll(now) {
+        while let Some(message) = self.stream.poll(now) {
             if !P::send(&mut output.sending, &message) {
                 session_log::write(format_args!("Link output closed: {}", output.name));
                 self.output = None;
@@ -364,7 +323,7 @@ impl<P: Ports> Hub<P> {
     }
 
     fn publish(&mut self) {
-        let protocol = self.output.as_ref().map(|_| self.display.protocol());
+        let protocol = self.output.as_ref().map(|_| self.stream.protocol());
         if protocol != self.reported && protocol != Some(Protocol::Probing) {
             if let Some(protocol) = protocol {
                 session_log::write(format_args!("Link display protocol: {protocol:?}"));
@@ -374,7 +333,7 @@ impl<P: Ports> Hub<P> {
         let status = Status {
             link: self.output.as_ref().map(|out| out.name.to_string()),
             protocol,
-            stats: self.display.stats(),
+            stats: self.stream.stats(),
         };
         if self.diag.on() {
             self.trace(&status);
@@ -419,11 +378,15 @@ impl<P: Ports> Hub<P> {
             let source = name.clone();
             let commands = self.commands.clone();
             let route = self.route.clone();
+            let hosted = self.hosted.clone();
             let echoes = self.echoes.clone();
             let received = move |bytes: &[u8]| {
                 if link && let Some(reply) = wire::parse(bytes) {
                     let _ = commands.send(Command::Reply(source.clone(), reply));
-                } else if let Some(event) = translate(bytes, link) {
+                } else if let Some(event) = translate(bytes, link)
+                    && !(hosted.load(Ordering::Relaxed)
+                        && matches!(event, firmware::Input::Midi(_)))
+                {
                     if let Some(controls) = route.lock().unwrap().as_ref() {
                         controls.deliver(event);
                     }
@@ -458,7 +421,7 @@ impl<P: Ports> Hub<P> {
         {
             self.output = None;
         }
-        if !self.mirror || self.output.is_some() {
+        if !self.mirror || !self.live || self.output.is_some() {
             return;
         }
         let Some(port) = found
@@ -469,7 +432,7 @@ impl<P: Ports> Hub<P> {
         };
         if let Some(sending) = ports.open(&port) {
             session_log::write(format_args!("Link connected: {}", port.name));
-            self.display.reconnect();
+            self.stream.reconnect();
             self.output = Some(Output {
                 id: port.id,
                 name: port.name.into(),
@@ -485,9 +448,9 @@ mod tests {
     use firmware::{Input, matrix::VELOCITY};
 
     #[test]
-    fn a_receivers_panel_and_the_link_profile_become_firmware_controls() {
-        let encoder = |id, steps| Some(Input::Encoder { id, steps });
-        let button = |id, down| Some(Input::Button { id, down });
+    fn an_fm1_panel_and_other_midi_become_firmware_input() {
+        let panel =
+            |cmd: u8, a: u8, b: u8| translate(&[0xf0, 0x7d, 0x56, 0x4c, cmd, a, b, 0xf7], true);
         let key = |id, down| {
             Some(Input::Key {
                 id,
@@ -495,38 +458,36 @@ mod tests {
                 velocity: VELOCITY,
             })
         };
-        assert_eq!(translate(&[0x9f, 14 + 3, 127], true), key(3, true));
-        assert_eq!(translate(&[0x8f, 14 + 3, 0], true), key(3, false));
-        assert_eq!(translate(&[0x9f, 0, 127], true), button(7, true), "OCT-");
-        assert_eq!(translate(&[0x9f, 12, 0], true), button(23, false), "PLAY");
+        assert_eq!(panel(0x10, 14 + 3, 1), key(3, true));
+        assert_eq!(panel(0x10, 14 + 3, 0), key(3, false));
         assert_eq!(
-            translate(&[0xbf, 1, 126], true),
-            encoder(5, -2.),
+            panel(0x10, 0, 1),
+            Some(Input::Button { id: 7, down: true }),
+            "OCT-"
+        );
+        assert_eq!(
+            panel(0x11, 1, 126),
+            Some(Input::Encoder { id: 5, steps: -2. }),
             "ALGORITHM"
         );
-        assert_eq!(translate(&[0xbf, 7, 90], true), Some(Input::Master(90)));
-        assert_eq!(translate(&[0x9f, 41, 127], true), None);
-        assert_eq!(translate(&[0xb0, 20, 127], true), encoder(0, -1.));
-        assert_eq!(translate(&[0xb0, 26, 1], true), encoder(6, 1.));
+        assert_eq!(panel(0x12, 90, 0), None, "MASTER is one byte");
         assert_eq!(
-            translate(&[0xb0, 42, 127], true),
-            button(10, true),
-            "FX is K1"
+            translate(&[0xf0, 0x7d, 0x56, 0x4c, 0x12, 90, 0xf7], true),
+            Some(Input::Master(90))
         );
-        assert_eq!(translate(&[0xb0, 56, 127], true), button(7, true));
-        assert_eq!(translate(&[0xb0, 7, 100], true), Some(Input::Master(100)));
+        assert_eq!(panel(0x10, 41, 1), None);
+        assert_eq!(
+            translate(&[0xf0, 0x7d, 0x56, 0x4c, 0x10, 3, 1, 0xf7], false),
+            None,
+            "only an FM-1 has a panel"
+        );
         for plain in [[0x90, 60, 100], [0x9f, 17, 127], [0xb0, 20, 1]] {
-            assert_eq!(translate(&plain, false), Some(Input::Midi(plain)));
+            assert_eq!(translate(&plain, true), Some(Input::Midi(plain)));
         }
-        assert_eq!(
-            translate(&[0x90, 60, 100], true),
-            Some(Input::Midi([0x90, 60, 100]))
-        );
         assert!(translate(&[0xf0, 0x7d, 0xf7], true).is_none());
         assert!(translate(&[], false).is_none());
-        assert!(is_link("FM-1 Desktop Connector"));
-        assert!(is_link("VIBE FM Link (emu)"));
         assert!(is_link("SLOOP Desktop"));
+        assert!(is_link("Felucca"));
         assert!(!is_link("IAC Driver Bus 1"));
     }
 }

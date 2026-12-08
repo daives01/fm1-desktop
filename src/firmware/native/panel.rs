@@ -4,7 +4,7 @@ use crate::firmware::{
 };
 use fm1_soc::{Action, machine::Machine};
 
-const KEY_MIN_MS: u64 = 100;
+const KEY_MIN_MS: u64 = 30;
 const ENCODERS: usize = 7;
 const ADC_MASTER: u8 = 4;
 

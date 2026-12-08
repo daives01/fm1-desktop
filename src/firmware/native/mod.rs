@@ -1,11 +1,8 @@
 mod flash;
 mod panel;
 
-use super::{BLOCK, HEIGHT, Host, Input, LINES, Led, Leds, Picture, WIDTH, ms};
-use crate::{
-    diag::{Diag, Event},
-    link::SIDE as LINK_SIDE,
-};
+use super::{BLOCK, Host, Input, LINES, Led, Leds, Picture, ms};
+use crate::diag::{Diag, Event};
 use anyhow::{Result, anyhow, bail, ensure};
 use flash::Flash;
 use fm1_soc::{
@@ -27,7 +24,6 @@ const SOURCE_RATE: u32 = 44_100;
 const CLOCK_MHZ: u64 = 240;
 const SLICE: u32 = 20_000;
 const SLICES: usize = 4_000;
-const SCREEN_SIDE: usize = 320;
 const LIT: f32 = 0.05;
 const GLOW: f32 = 0.001;
 
@@ -43,7 +39,6 @@ pub struct Native {
     console: usize,
     line: String,
     shown: Option<u32>,
-    screen: Vec<u16>,
 }
 
 impl Native {
@@ -77,9 +72,7 @@ impl Native {
                 "sha256": format!("{:x}", Sha256::digest(bytes)),
                 "kind": "native",
                 "identity": identity,
-                "board": "FM-1",
                 "rate": rate,
-                "link_screen": true,
             })));
         }
         Ok(Self {
@@ -94,7 +87,6 @@ impl Native {
             console: 0,
             line: String::new(),
             shown: None,
-            screen: vec![0; WIDTH * HEIGHT],
         })
     }
 
@@ -127,27 +119,12 @@ impl Native {
 
     pub fn picture(&mut self) -> Result<Picture> {
         let lcd = &self.machine.soc.lcd;
-        let mut link = None;
-        if self.shown != Some(lcd.revision) {
+        let screen = (self.shown != Some(lcd.revision)).then(|| {
             self.shown = Some(lcd.revision);
-            link = Some(lcd.fb.clone());
-            let margin = (WIDTH - SCREEN_SIDE) / 2;
-            for (y, row) in self
-                .screen
-                .as_chunks_mut::<WIDTH>()
-                .0
-                .iter_mut()
-                .enumerate()
-            {
-                let source = &lcd.fb[y * LINK_SIDE / SCREEN_SIDE * LINK_SIDE..][..LINK_SIDE];
-                for (x, px) in row[margin..margin + SCREEN_SIDE].iter_mut().enumerate() {
-                    *px = source[x * LINK_SIDE / SCREEN_SIDE];
-                }
-            }
-        }
+            lcd.fb.clone()
+        });
         Ok(Picture {
-            screen: self.screen.clone(),
-            link,
+            screen,
             leds: leds(self.machine.soc.periph.led_shown()),
         })
     }

@@ -1,12 +1,12 @@
 diff --git a/LICENSING.md b/LICENSING.md
-index eb4d0e9..10f7991 100644
+index eb4d0e9..d529dad 100644
 --- a/LICENSING.md
 +++ b/LICENSING.md
 @@ -51,6 +51,7 @@ assets, is entirely governed by the GPL.
  | klattsch by Tony Gies (<https://github.com/tgies/klattsch>): design reference for the VOICE (formant) engine; no code copied. Formant data from Klatt (1980) / Hillenbrand et al. (1995) | MIT (klattsch) | credit only |
  | msfa by Google Inc. and Pascal Gauthier, from Dexed (<https://github.com/asb2m10/dexed>): the FM6 engine's synthesis (SLOOP 2.4), ported to integer C for Felucca 1.0 by Leo Kuroshita (Dexed itself is GPL-3.0; only msfa is used; the FM6 factory patches are Felucca's own) | Apache-2.0 | `firmware/src/fm6_core.c`, `LICENSES/Apache-2.0-msfa.txt` |
  | DaisySP (Electrosmith, Emilie Gillet) and Rings' sympathetic strings (Emilie Gillet): the PHYS engine's models (SLOOP 2.5, from Felucca 1.0, ported to fixed point by Leo Kuroshita) | MIT | `firmware/src/phys_dsp.c`, `firmware/src/phys_symp.c` (the notice is in each file) |
-+| Desktop mode (`firmware/src/desktop.c`, the `SLOOP_DESKTOP` parts of `usb.c`, `audio.c`, `main.c`): the Link frames receiver of FM-1 Desktop's connector, and the controller profile of VIBE FM Link by Sven Trogus (<https://github.com/zvenson/vibe-link>), written again for SLOOP's panel | GPL-3.0 | `firmware/src/desktop.c` |
++| Desktop mode (`firmware/src/desktop.c`, the `SLOOP_DESKTOP` parts of `usb.c`, `audio.c`, `main.c`): the display receiver and panel of FM-1 Desktop (<https://github.com/daives01/fm1-desktop>) | GPL-3.0 | `firmware/src/desktop.c` |
  | JieLi AC79 SDK: `uboot.boot`, `cfg_tool.bin`, `eq_cfg_hw.bin` are read from your SDK checkout at build time and placed in the package; no SDK files are in this tree | Apache-2.0 | <https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK> |
  
  ## Contributions
@@ -32,30 +32,29 @@ index d0c3286..0c6e2dd 100644
              shed_voice();
 diff --git a/firmware/src/desktop.c b/firmware/src/desktop.c
 new file mode 100644
-index 0000000..a4a8bc5
+index 0000000..232af24
 --- /dev/null
 +++ b/firmware/src/desktop.c
-@@ -0,0 +1,536 @@
+@@ -0,0 +1,538 @@
 +/* SPDX-License-Identifier: GPL-3.0-only */
-+/* Desktop mode: SLOOP as the FM-1 Desktop Connector, without flashing another firmware.
-+ * FM-1 Desktop (the Mac app) says hello over USB-MIDI (F0 7D 56 4C 08 F7, the Link frames protocol); SLOOP then
-+ * pauses (the audio render stops, every part, pattern and setting stays as it is), the screen shows the
-+ * computer's 240 x 240 frames and the panel goes out as itself: the app runs SLOOP (or any FM-1 firmware) on an
-+ * emulated FM-1 and presses the same matrix lines, so the FM-1 is that emulator's panel. No frame for 3 s (the app
-+ * quit, its mirror off), the cable out, or OCT- + OCT+ held 2 s: back to SLOOP as it was. After OCT- + OCT+ the
-+ * hellos are ignored until they stop for 3 s (the mirror turned off). The framebuffer and the receive ring borrow
-+ * the delay line (silent meanwhile, cleared on the way back).
++/* Desktop mode: SLOOP as the panel of FM-1 Desktop, without flashing another firmware.
++ * FM-1 Desktop (the Mac app) says hello over USB-MIDI (F0 7D 56 4C 08 F7); SLOOP then pauses (the audio render
++ * stops, every part, pattern and setting stays as it is), the screen shows the computer's 240 x 240 frames and the
++ * panel goes out as itself: the app runs SLOOP (or any FM-1 firmware) on an emulated FM-1 and presses the same
++ * matrix lines, so the FM-1 is that emulator's panel. No frame for 3 s (the app quit, its mirror off), the cable
++ * out, or OCT- + OCT+ held 2 s: back to SLOOP as it was. After OCT- + OCT+ the hellos are ignored until they stop
++ * for 3 s (the mirror turned off). The framebuffer and the receive ring borrow the delay line (silent meanwhile,
++ * cleared on the way back).
 + *
-+ * The receiver is FM-1 Desktop's connector (its firmware/link-frames.patch, link_frames.h: receiver version 3, as
-+ * in connector 0.11; the legacy 02 pictures and the 01 page are left out). The panel, on MIDI channel 16, in the
-+ * FM-1's matrix numbering (the buttons and encoders as PANEL_DEFAULT has them, whatever HARDWARE CALIBRATION
-+ * learned):
-+ *   keys, buttons  9F line 7F pressed / 8F line 00 let go: line 0..13 the matrix buttons (OCT- 0, OCT+ 1, FX 2 ..
-+ *                  PLAY 12, REC 13), 14..40 the keys F3..G5
-+ *   encoders       BF encoder detents: encoder 0..6 (SELECT, ALGORITHM, KNOB 1-4, PRESETS), detents two's
-+ *                  complement, + = clockwise
-+ *   MASTER         BF 07 0..127
-+ * and the lights come back: F0 7D 56 4C 0F, 41 bytes (line 0..40: 0 off, 1 glow, 2 lit), F7. */
++ * Every message is SysEx F0 7D 56 4C cmd .. F7 (FM-1 Desktop's docs/COMPATIBILITY.md has them all; receiver
++ * version 3). The panel goes out in the FM-1's matrix numbering (the buttons and encoders as PANEL_DEFAULT has
++ * them, whatever HARDWARE CALIBRATION learned):
++ *   10 line 1 / 10 line 0  pressed / let go: line 0..13 the matrix buttons (OCT- 0, OCT+ 1, FX 2 .. PLAY 12,
++ *                          REC 13), 14..40 the keys F3..G5
++ *   11 encoder detents     encoder 0..6 (SELECT, ALGORITHM, KNOB 1-4, PRESETS), detents two's complement,
++ *                          + = clockwise
++ *   12 value               MASTER, 0..127
++ * and the lights come back: 0F, 41 bytes (line 0..40: 0 off, 1 glow, 2 lit). */
 +
 +#define LF_SIDE 240u
 +#define LF_PIXELS (LF_SIDE * LF_SIDE)
@@ -63,7 +62,7 @@ index 0000000..a4a8bc5
 +#define LF_VERSION 3u
 +#define LF_COLUMN 8u
 +#define LF_FULL 0x3FFFFFFFu
-+#define LF_BAUD 3u                                      /* 15 MHz, as the connector; the app may ask for more (0C) */
++#define LF_BAUD 3u                                      /* 15 MHz; the app may ask for more (0C) */
 +#define lf_fb ((uint16_t *)(void *)dly_buf)
 +
 +static uint8_t lf_msg[LF_MSG], lf_data[LF_MSG];
@@ -383,14 +382,17 @@ index 0000000..a4a8bc5
 +static int lf_due(void) { return lf_show || (lf_dirty && fm1_ms - lf_last_ms > 100u); }
 +
 +/* ---- the controls: the panel line by line (above) */
-+#define DK_PRESS 0x9Fu
-+#define DK_LET_GO 0x8Fu
-+#define DK_TURN 0xBFu
-+#define DK_MASTER 7u
++#define DK_PRESS 0x10u
++#define DK_TURN 0x11u
++#define DK_MASTER 0x12u
 +static uint32_t desk_declined_ms;
 +static uint8_t desk_declined;
 +
-+static void desk_send(uint32_t st, uint32_t a, uint32_t b) { midi_out_event(st >> 4 | st << 8 | a << 16 | b << 24); }
++static void desk_send(uint32_t cmd, uint32_t a, uint32_t b)
++{
++    const uint8_t m[] = {(uint8_t)cmd, (uint8_t)a, (uint8_t)b};
++    lf_send(m, cmd == DK_MASTER ? 2u : 3u);
++}
 +static int desk_held(uint32_t label) { return (fm1_in.buttons >> panel.btn[label] & 1u) != 0u; }
 +
 +static struct {
@@ -408,15 +410,15 @@ index 0000000..a4a8bc5
 +static uint32_t desk_line_to(uint32_t line, uint32_t was, uint32_t now, uint32_t pressed, uint32_t released)
 +{
 +    if (was && (released || pressed)) {
-+        desk_send(DK_LET_GO, line, 0);
++        desk_send(DK_PRESS, line, 0);
 +        was = 0;
 +    }
 +    if (!was && (pressed || now)) {
-+        desk_send(DK_PRESS, line, 127);
++        desk_send(DK_PRESS, line, 1);
 +        was = 1;
 +    }
 +    if (was && !now) {
-+        desk_send(DK_LET_GO, line, 0);
++        desk_send(DK_PRESS, line, 0);
 +        was = 0;
 +    }
 +    return was;
@@ -445,7 +447,7 @@ index 0000000..a4a8bc5
 +    if (a >= 0) {
 +        uint32_t v = (uint32_t)a >> 3, d = v > dk.master ? v - dk.master : dk.master - v;
 +        if (dk.master > 127u || d >= 2u || ((v == 0u || v == 127u) && d)) {
-+            desk_send(DK_TURN, DK_MASTER, v);
++            desk_send(DK_MASTER, v, 0);
 +            dk.master = v;
 +        }
 +    }
@@ -530,10 +532,10 @@ index 0000000..a4a8bc5
 +        ;
 +    for (k = 0; k < 27u; k++)
 +        if (dk.keys >> k & 1u)
-+            desk_send(DK_LET_GO, 14u + k, 0);
++            desk_send(DK_PRESS, 14u + k, 0);
 +    for (k = 0; k < 14u; k++)
 +        if (dk.buttons >> k & 1u)
-+            desk_send(DK_LET_GO, desk_line(k), 0);
++            desk_send(DK_PRESS, desk_line(k), 0);
 +    desk_rx = 0;
 +    ls_on = 0;
 +    usb_div = 5;

@@ -1,6 +1,6 @@
 # FM-1 Desktop
 
-A native Rust macOS app (Rune UI on wgpu/Metal, cpal, midir) that runs native FM-1 firmware (`.fwsc` on the embedded fm1-emu) and mirrors its screen to an FM-1 over USB-MIDI. On the FM-1 runs SLOOP Desktop (`firmware/sloop-desktop.patch`) or the FM-1 Desktop Connector (`firmware/link-frames.patch`); stock Link also works. An Audio Unit plays the app inside hosts like MainStage. Start with README.md, docs/COMPATIBILITY.md and docs/DEBUGGING.md.
+A native Rust macOS app (Rune UI on wgpu/Metal, cpal, midir) that runs native FM-1 firmware (`.fwsc` on the embedded fm1-emu) and mirrors it to an FM-1 running SLOOP Desktop (`firmware/sloop-desktop.patch`) over USB-MIDI: the FM-1 shows the screen and lights and is the emulated FM-1's panel. An Audio Unit plays the app inside hosts like MainStage. Start with README.md, docs/COMPATIBILITY.md and docs/DEBUGGING.md.
 
 ## Layout
 
@@ -8,7 +8,7 @@ A native Rust macOS app (Rune UI on wgpu/Metal, cpal, midir) that runs native FM
 - `src/session`: `Engine` steps a firmware on an injected clock into an audio `Sink`; `Session` runs it on a worker for the app, `Offline` on a virtual clock for `run`. `audio.rs` holds the CoreAudio callback.
 - `src/diag`: the NDJSON event stream, its stats window and the script/input JSON form.
 - `src/run.rs`: `fm1-desktop run`. `src/cli.rs`: the other subcommands.
-- `src/link`: the Link wire protocol and display stream. `src/midi.rs`: the MIDI hub thread.
+- `src/link`: the mirror's wire protocol and display stream. `src/midi.rs`: the MIDI hub thread.
 - `src/ui`: the Rune window.
 - `src/hub.rs`, `src/catalog.rs`: Firmware Hub downloads and the local library.
 - `crates/bridge`: the shared-memory protocol between the app (`src/bridge.rs`) and `crates/au`, the Audio Unit.

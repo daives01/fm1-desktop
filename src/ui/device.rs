@@ -7,7 +7,6 @@ use super::{
     parts::{self, LOUD, black, in_trouble, legend},
     scene::{self, Desk, mm},
 };
-use crate::firmware;
 use rune::{Cursor, El, ImageFilter, PayloadDragOutcome, TextStyle, el, text};
 
 fn on_plate(desk: &Desk, x: f32, y: f32, w: f32, h: f32, child: El) -> El {
@@ -92,25 +91,16 @@ pub fn print(s: &State, f: &Finish, desk: &Desk, window: (f32, f32)) -> El {
     let [bx, by, ..] = scene::BEZEL;
     let [px, py, side] = scene::PANEL;
     let panel = mm(side) * p;
-    let height = if s.player.has_device {
-        panel
-    } else {
-        panel * firmware::HEIGHT as f32 / firmware::WIDTH as f32
-    };
     let frame = el()
         .key("display")
         .role("img")
         .label("FM-1 screen")
-        .size(panel, height)
+        .size(panel, panel)
         .center();
     let frame = if s.player.has_frame {
-        let frame = if s.player.has_device {
-            frame
-                .pixels(&s.player.device_pixels)
-                .image_filter(ImageFilter::Nearest)
-        } else {
-            frame.pixels(&s.player.pixels)
-        };
+        let frame = frame
+            .pixels(&s.player.pixels)
+            .image_filter(ImageFilter::Nearest);
         if in_trouble(s) {
             frame.child(
                 el().absolute(0., panel * 0.56)

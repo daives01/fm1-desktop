@@ -1,5 +1,5 @@
-use super::{BLOCK, HEIGHT, Host, Input, LINES, Led, Picture, WIDTH};
-use crate::{diag::Event, link, paths};
+use super::{BLOCK, Host, Input, LINES, Led, PIXELS, Picture, SIDE};
+use crate::{diag::Event, paths};
 use anyhow::{Result, bail};
 
 const MAGIC: &[u8] = b"FM-1 Desktop fixture\n";
@@ -71,34 +71,27 @@ impl Fixture {
     }
 
     pub fn picture(&mut self) -> Picture {
-        let screen: Vec<u16> = (0..WIDTH * HEIGHT)
+        let screen: Vec<u16> = (0..PIXELS)
             .map(|i| {
-                let (x, y) = (i % WIDTH, i / WIDTH);
+                let (x, y) = (i % SIDE, i / SIDE);
                 if !self.synth {
-                    [0x2945, 0x04df][(x / 40 + y / 40) % 2]
+                    [0x2945, 0x04df][(x / 20 + y / 20) % 2]
                 } else if i == 0 {
                     self.held.len() as u16
-                } else if y < 220 {
-                    BARS[x / 60]
+                } else if y < 160 {
+                    BARS[x / 30]
                 } else {
-                    let v = (x / 15) as u16;
+                    let v = (x * 2 / 15) as u16;
                     (v << 11) | (v << 6) | v
                 }
             })
             .collect();
-        let link = (screen != self.shown).then(|| {
-            let margin = (WIDTH - HEIGHT) / 2;
-            (0..link::PIXELS)
-                .map(|i| {
-                    let (x, y) = (i % link::SIDE, i / link::SIDE);
-                    screen[y * HEIGHT / link::SIDE * WIDTH + margin + x * HEIGHT / link::SIDE]
-                })
-                .collect()
+        let screen = (screen != self.shown).then(|| {
+            self.shown.clone_from(&screen);
+            screen
         });
-        self.shown.clone_from(&screen);
         Picture {
             screen,
-            link,
             leds: [Led::Off; LINES],
         }
     }

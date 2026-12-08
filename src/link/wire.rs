@@ -1,5 +1,5 @@
 use super::codec::Update;
-use crate::firmware::{LINES, Led, Leds};
+use crate::firmware::{Input, LINES, Led, Leds, matrix};
 
 const HEADER: [u8; 4] = [0xf0, 0x7d, 0x56, 0x4c];
 const END: u8 = 0xf7;
@@ -11,6 +11,9 @@ const LCD_CLOCK: u8 = 0x0c;
 const SHOWN: u8 = 0x0d;
 const STATS: u8 = 0x0e;
 const LEDS: u8 = 0x0f;
+const PRESS: u8 = 0x10;
+const TURN: u8 = 0x11;
+const MASTER: u8 = 0x12;
 pub const LEDS_FROM_VERSION: u8 = 3;
 const COUNTERS: usize = 10;
 pub const SEQUENCES: u16 = 1 << 14;
@@ -32,7 +35,6 @@ pub enum Reply {
         sequence: u16,
     },
     Stats(Counters),
-    LegacyAck,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -104,6 +106,23 @@ pub fn stats() -> Vec<u8> {
 
 pub fn leds(leds: &Leds) -> Vec<u8> {
     message(LEDS, &leds.map(|led| led as u8))
+}
+
+pub fn read_panel(message: &[u8]) -> Option<Input> {
+    let body = message.strip_prefix(&HEADER)?.strip_suffix(&[END])?;
+    match *body {
+        [PRESS, line, down @ 0..=1] => matrix::press(line, down == 1),
+        [TURN, encoder, detents] => matrix::turn(
+            encoder,
+            f32::from(if detents >= 64 {
+                i16::from(detents) - 128
+            } else {
+                i16::from(detents)
+            }),
+        ),
+        [MASTER, value @ 0..=127] => Some(Input::Master(value)),
+        _ => None,
+    }
 }
 
 pub fn read_leds(message: &[u8]) -> Option<Leds> {
@@ -181,7 +200,6 @@ pub fn parse(bytes: &[u8]) -> Option<Reply> {
                 number(&digits[i * 5..][..5])
             }))))
         }
-        [0x03] => Some(Reply::LegacyAck),
         _ => None,
     }
 }
@@ -307,10 +325,6 @@ mod tests {
         assert_eq!(
             parse(&[0xf0, 0x7d, 0x56, 0x4c, 0x0d, 1, 2, 0xf7]),
             Some(Reply::Shown { sequence: 130 })
-        );
-        assert_eq!(
-            parse(&[0xf0, 0x7d, 0x56, 0x4c, 3, 0xf7]),
-            Some(Reply::LegacyAck)
         );
         let mut stats = vec![0xf0, 0x7d, 0x56, 0x4c, 0x0e];
         for value in [u32::MAX, 1, 2, 3, 4, 5, 6, 7, 8, 0x1234_5678] {

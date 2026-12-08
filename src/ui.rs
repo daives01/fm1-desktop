@@ -4,7 +4,7 @@ use crate::{
     bridge, catalog,
     diag::Diag,
     firmware::{self, Input, LINES, Led, Leds},
-    hub, link,
+    hub,
     midi::{Echo, Midi},
     paths,
     session::{Note, Output, Session, Sink, Status, Tone},
@@ -78,8 +78,6 @@ struct Player {
     headless: bool,
     status: Status,
     pixels: Pixels,
-    device_pixels: Pixels,
-    has_device: bool,
     has_frame: bool,
     leds: Leds,
     cuts: u64,
@@ -135,7 +133,6 @@ impl Overlay {
 impl Player {
     fn clear(&mut self) {
         self.has_frame = false;
-        self.has_device = false;
         self.leds = [Led::Off; LINES];
         self.cuts = 0;
         self.status = Status::new(Tone::Idle, "Stopped");
@@ -160,18 +157,12 @@ impl Player {
             }
             changed |= !self.has_frame;
             self.pixels
-                .set(firmware::WIDTH as u32, firmware::HEIGHT as u32, rgba);
+                .set(firmware::SIDE as u32, firmware::SIDE as u32, rgba);
             self.has_frame = true;
         }
         if let Some(leds) = updates.leds {
             changed = true;
             self.leds = leds;
-        }
-        if let Some(rgba) = updates.device {
-            changed = true;
-            self.device_pixels
-                .set(link::SIDE as u32, link::SIDE as u32, rgba);
-            self.has_device = true;
         }
         changed
     }
@@ -226,8 +217,6 @@ impl State {
                 headless: false,
                 status: Status::new(Tone::Idle, "Ready"),
                 pixels: Pixels::new(),
-                device_pixels: Pixels::new(),
-                has_device: false,
                 has_frame: false,
                 leds: [Led::Off; LINES],
                 cuts: 0,
@@ -390,6 +379,9 @@ impl State {
     fn output(&mut self) -> Output {
         let sink = self.link.bridge.as_ref().and_then(bridge::Service::sink);
         self.link.bridged = sink.as_ref().map(|sink| sink.rate());
+        if let Some(midi) = &self.link.midi {
+            midi.hosted(self.link.bridged.is_some());
+        }
         sink.map_or(Output::Device, Output::Bridge)
     }
     fn favorite(&mut self, key: &str) {

@@ -7,9 +7,9 @@
 use crate::{
     catalog,
     cli::{ms, play},
-    firmware::{BLOCK, Firmware, Host, LINES, Led},
+    firmware::{BLOCK, Firmware, Host, LINES, Led, PIXELS, SIDE},
     link::{
-        Frame, PIXELS, SIDE, codec, legacy,
+        Frame, codec,
         sim::Device,
         stream::Stream,
         wire::{self, Counters, Reply},
@@ -38,7 +38,7 @@ fn firmware_frames(path: &Path, count: usize) -> Result<Timeline> {
         for _ in 0..6 {
             fw.audio(&mut audio)?;
         }
-        let Some(frame) = fw.picture()?.link.map(Frame::from) else {
+        let Some(frame) = fw.picture()?.screen.map(Frame::from) else {
             continue;
         };
         if frames.last().is_none_or(|(_, last)| *last != frame) {
@@ -95,29 +95,6 @@ fn workload(args: &[String]) -> Result<Vec<Frame>> {
         .collect())
 }
 
-fn legacy_cost(before: &[u16], after: &[u16]) -> (usize, usize) {
-    let now = Instant::now();
-    let mut sender = legacy::Sender::new(now);
-    while let Some(packet) = sender.next(before, now) {
-        assert!(!packet.is_empty());
-        sender.acknowledge(now);
-        if packet.len() == 9 {
-            break;
-        }
-    }
-    sender.update(Some(before), after);
-    let (mut packets, mut bytes) = (0, 0);
-    while let Some(packet) = sender.next(after, now) {
-        if packet.len() == 9 && packet[5..8] == [0, 0, 0] {
-            break;
-        }
-        packets += 1;
-        bytes += packet.len();
-        sender.acknowledge(now);
-    }
-    (packets, bytes)
-}
-
 fn frames_cost(before: &[u16], after: &[u16]) -> (usize, usize) {
     let mut model: Vec<_> = before.iter().copied().map(Some).collect();
     let (mut messages, mut bytes, mut cursor) = (0, 0, 0);
@@ -141,27 +118,16 @@ pub fn bench(args: &[String]) -> Result<()> {
     );
     let card = test_card();
     rows.push(("test card", &black[..], &card[..]));
-    let (mut legacy_total, mut frames_total) = (0, 0);
-    println!(
-        "{:<12} {:>9} {:>9} {:>9} {:>9}",
-        "", "stock pk", "stock B", "frames pk", "frames B"
-    );
+    let mut total = 0;
+    println!("{:<12} {:>9} {:>9}", "", "messages", "bytes");
     for (i, (name, before, after)) in rows.iter().enumerate() {
-        let (lp, lb) = legacy_cost(before, after);
-        let (fp, fb) = frames_cost(before, after);
-        legacy_total += lb;
-        frames_total += fb;
+        let (messages, bytes) = frames_cost(before, after);
+        total += bytes;
         if i < 3 || i + 1 == rows.len() {
-            println!("{name:<12} {lp:>9} {lb:>9} {fp:>9} {fb:>9}");
+            println!("{name:<12} {messages:>9} {bytes:>9}");
         }
     }
-    println!(
-        "{} transitions: stock {} B, frames {} B ({:.1}x smaller)",
-        rows.len(),
-        legacy_total,
-        frames_total,
-        legacy_total as f64 / frames_total.max(1) as f64
-    );
+    println!("{} transitions: {total} B", rows.len());
     Ok(())
 }
 
@@ -244,13 +210,13 @@ impl Probe {
             .ports()
             .into_iter()
             .find(|p| input.port_name(p).is_ok_and(|n| is_link(&n)))
-            .context("No FM-1 Desktop Connector or Link MIDI input")?;
+            .context("No SLOOP Desktop MIDI input")?;
         let output = MidiOutput::new("FM-1 link-check")?;
         let out_port = output
             .ports()
             .into_iter()
             .find(|p| output.port_name(p).is_ok_and(|n| is_link(&n)))
-            .context("No FM-1 Desktop Connector or Link MIDI output")?;
+            .context("No SLOOP Desktop MIDI output")?;
         let (tx, replies) = channel();
         let listening = input
             .connect(
@@ -444,8 +410,8 @@ pub fn check(args: &[String]) -> Result<()> {
     probe.pump(began + Duration::from_millis(5))?;
     while !probe.stream.streaming() {
         ensure!(
-            !probe.stream.unsupported(),
-            "The FM-1 is running Link without the frames protocol"
+            began.elapsed() < Duration::from_secs(3),
+            "The FM-1 did not answer: is it running SLOOP Desktop?"
         );
         probe.pump(Instant::now() + Duration::from_millis(5))?;
     }

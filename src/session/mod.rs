@@ -80,7 +80,6 @@ impl Status {
 #[derive(Default)]
 pub struct Updates {
     pub rgba: Option<Vec<u8>>,
-    pub device: Option<Vec<u8>>,
     pub leds: Option<Leds>,
     pub status: Option<Status>,
     pub recording: Vec<Note>,
@@ -340,7 +339,6 @@ impl Session {
         let mut updates = self.shared.updates();
         Updates {
             rgba: updates.rgba.take(),
-            device: updates.device.take(),
             leds: updates.leds.take(),
             status: updates.status.take(),
             recording: std::mem::take(&mut updates.recording),
@@ -604,6 +602,7 @@ fn run(mut engine: Engine, shared: &Arc<Shared>, rx: &Receiver<Input>) -> Result
                 opened.status,
                 Instant::now(),
             );
+            engine.panic()?;
         }
         let next = engine.step(Instant::now())?;
         match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {

@@ -1,7 +1,6 @@
 use std::ops::Range;
 
-pub const SIDE: usize = 240;
-pub const PIXELS: usize = SIDE * SIDE;
+use crate::firmware::{PIXELS, SIDE};
 const LONGEST: usize = 1 << 16;
 const SLOTS: usize = 64;
 const SKIP: u8 = 0x00;

@@ -3,7 +3,7 @@ set -eu
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 tools="${FM1_DEV_TOOLS:-$HOME/Library/Developer/fm1-desktop}"
 FM1_LIVE_BIN="${FM1_LIVE_BIN:-$tools/bin/fm1-live}"
-LINK_FWSC="${LINK_FWSC:-$script_dir/../dist/connector/fm1-desktop-connector-0.9.1.fwsc}"
+LINK_FWSC="${LINK_FWSC:-$script_dir/../dist/firmware/sloop-desktop-2.8.5-d4.fwsc}"
 run="${1:?Usage: emulate-link.sh EMPTY_DIR [FIRMWARE.fwsc]}"
 shift
 bin="${FM1_DESKTOP_BIN:-$script_dir/../target/debug/fm1-desktop}"

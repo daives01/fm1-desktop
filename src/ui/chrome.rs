@@ -139,17 +139,17 @@ fn options(s: &State) -> El {
     let mirror = item(
         "mirror".into(),
         "switch",
-        "Mirror to an FM-1 running Link",
+        "Mirror to an FM-1 running SLOOP Desktop",
         s.link.mirror,
     )
-    .help("Show the screen on an FM-1 connected over USB and running Link")
+    .help("Make an FM-1 running SLOOP Desktop, connected over USB, this FM-1's screen, lights and controls")
     .on_press(|s: &mut State| s.toggle_mirror())
     .h(if link.is_some() { 44. } else { 30. })
     .child(
         col()
             .grow(1.)
             .gap(2.)
-            .child(label("Mirror to FM-1 (Link)"))
+            .child(label("Mirror to FM-1"))
             .children(link.map(|state| {
                 text(state)
                     .key("link-state")
@@ -280,8 +280,7 @@ fn recording(s: &State) -> Vec<El> {
 fn link_state(status: &crate::midi::Status) -> String {
     use crate::link::Protocol;
     match (&status.link, status.protocol) {
-        (None, _) => "Looking for an FM-1 running Link".into(),
-        (Some(_), Some(Protocol::Stock)) => "Stock Link · update Link for full speed".into(),
+        (None, _) => "Looking for an FM-1 running SLOOP Desktop".into(),
         (Some(_), Some(Protocol::Frames)) => status.stats.last_latency.map_or_else(
             || "Connected".into(),
             |latency| {

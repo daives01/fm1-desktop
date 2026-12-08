@@ -1,8 +1,8 @@
 use super::{
-    codec::{self, PIXELS, SIDE},
+    codec,
     wire::{self, Counters, Reply, SEQUENCES},
 };
-use crate::firmware::Leds;
+use crate::firmware::{Leds, PIXELS, SIDE};
 use std::ops::Range;
 
 const LONGEST_SYSEX: usize = 747;

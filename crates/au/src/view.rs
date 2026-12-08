@@ -3,7 +3,7 @@ use crate::{
     supervisor,
 };
 use block2::RcBlock;
-use fm1_bridge::{Bridge, Pulse, SCREEN_HEIGHT, SCREEN_PIXELS, SCREEN_WIDTH, Token};
+use fm1_bridge::{Bridge, Pulse, SCREEN_PIXELS, SCREEN_SIDE, Token};
 use objc2::{
     AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
     msg_send,
@@ -29,8 +29,8 @@ use std::{
 const WIDTH: f64 = 520.;
 const HEIGHT: f64 = 300.;
 const MARGIN: f64 = 16.;
-const SCREEN: (f64, f64) = (288., 192.);
-const COLUMN: f64 = MARGIN * 2. + SCREEN.0;
+const SCREEN: f64 = 216.;
+const COLUMN: f64 = MARGIN * 2. + SCREEN;
 const INTERVAL: f64 = 1. / 30.;
 const FACTORY: &str = "FM1DesktopAUFactory";
 
@@ -200,8 +200,8 @@ fn color(hex: u32) -> Retained<NSColor> {
 
 fn screen_frame() -> NSRect {
     NSRect::new(
-        NSPoint::new(MARGIN, HEIGHT - MARGIN - SCREEN.1),
-        NSSize::new(SCREEN.0, SCREEN.1),
+        NSPoint::new(MARGIN, HEIGHT - MARGIN - SCREEN),
+        NSSize::new(SCREEN, SCREEN),
     )
 }
 
@@ -413,14 +413,14 @@ fn new_rep() -> Option<Retained<NSBitmapImageRep>> {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
             NSBitmapImageRep::alloc(),
             std::ptr::null_mut(),
-            SCREEN_WIDTH as isize,
-            SCREEN_HEIGHT as isize,
+            SCREEN_SIDE as isize,
+            SCREEN_SIDE as isize,
             8,
             4,
             true,
             false,
             NSDeviceRGBColorSpace,
-            (SCREEN_WIDTH * 4) as isize,
+            (SCREEN_SIDE * 4) as isize,
             32,
         )
     }

@@ -27,27 +27,27 @@ const SLOOP: Pinned = Pinned {
     sha256: "b0446effb840740a3aa5c386ce004e79334e4f833d48d82a9eb5edbfde92ae67",
 };
 
-const BOOT_SCREEN: u64 = 0xc079_6b08_4180_91db;
+const BOOT_SCREEN: u64 = 0x0362_4dd2_db21_6549;
 const SCREENS: [(&str, u64); 19] = [
-    ("SELECT", 0xc3a2_7d20_7d1c_9220),
-    ("PRESETS", 0xe593_bbea_ff44_b683),
-    ("ALGORITHM", 0xc07a_aca1_f446_01a9),
-    ("KNOB1", 0x613a_7afd_b271_bc0f),
-    ("KNOB2", 0x5347_d945_3576_7df4),
-    ("KNOB3", 0x44e2_80ac_36a8_479d),
-    ("KNOB4", 0x9247_e808_df57_32f3),
-    ("FX", 0x54c4_8da9_6d18_1edb),
-    ("SEL", 0x1721_a8cd_22cd_8160),
-    ("ENV", 0x9e83_c406_894b_2351),
-    ("LFO", 0x04d0_4c50_962f_3ff3),
-    ("EDIT", 0x0c0d_3117_2c8f_d999),
-    ("GLO", 0xcba2_4c7f_1ce4_467d),
-    ("HOME", 0x6e7b_8d7d_1081_5537),
-    ("SAVE", 0x8c83_4e0d_4137_a928),
-    ("ARP", 0x18d7_c9df_d7e4_fb3f),
-    ("SEQ", 0x4b77_c3bd_9409_1fd9),
-    ("PLAY\nSTOP", 0x7cfb_ab84_e67a_9842),
-    ("REC", 0x69e9_1fbb_53a1_82ea),
+    ("SELECT", 0xd200_8c07_f0d5_f9e9),
+    ("PRESETS", 0x1ecd_8053_1b50_b991),
+    ("ALGORITHM", 0xf5a6_fd99_4dc8_cef1),
+    ("KNOB1", 0x1473_8559_2558_9876),
+    ("KNOB2", 0x7902_8ab2_f997_9c28),
+    ("KNOB3", 0x736a_2610_e57c_3467),
+    ("KNOB4", 0x3254_24e7_3511_ad16),
+    ("FX", 0xdfa7_18ca_de0c_ee86),
+    ("SEL", 0xa65c_9993_1974_29da),
+    ("ENV", 0x1341_93ac_c9c1_791c),
+    ("LFO", 0x942f_8a0c_d39f_b936),
+    ("EDIT", 0x5b62_c917_15c1_87ab),
+    ("GLO", 0x2e16_d690_ae84_cc54),
+    ("HOME", 0x0199_ff38_fedb_faf3),
+    ("SAVE", 0xf9fe_1aeb_33ae_5de3),
+    ("ARP", 0x62f5_5738_fdbb_95a3),
+    ("SEQ", 0xd482_6d9d_bd5b_b883),
+    ("PLAY\nSTOP", 0x6d2c_20cd_ab67_de32),
+    ("REC", 0x86f1_caac_1f04_7016),
 ];
 
 const RATE: f32 = 48_000.;

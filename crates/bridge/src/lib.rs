@@ -16,14 +16,13 @@ pub const MIDI_SLOTS: usize = 256;
 pub const STATUS_BYTES: usize = 128;
 pub const STALE: Duration = Duration::from_millis(500);
 pub const AHEAD: usize = 512;
-pub const SCREEN_WIDTH: usize = 480;
-pub const SCREEN_HEIGHT: usize = 320;
-pub const SCREEN_PIXELS: usize = SCREEN_WIDTH * SCREEN_HEIGHT;
+pub const SCREEN_SIDE: usize = 240;
+pub const SCREEN_PIXELS: usize = SCREEN_SIDE * SCREEN_SIDE;
 pub const LIBRARY_SLOTS: usize = 512;
 pub const NAME_BYTES: usize = 64;
 
 const MAGIC: u64 = 0x464d_3144_4252_4447;
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const STATUS_WORDS: usize = STATUS_BYTES / 4;
 const SCREEN_WORDS: usize = SCREEN_PIXELS / 2;
 const NAME_WORDS: usize = NAME_BYTES / 4;

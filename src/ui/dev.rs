@@ -70,7 +70,6 @@ fn link(s: &State) -> String {
                 d.as_secs_f64() * 1000.
             ))
         ),
-        Some(Protocol::Stock) => format!("stock · {device}"),
         _ => format!("probing · {device}"),
     }
 }

@@ -3,11 +3,8 @@ use super::{
     finish::c,
     parts::{self, BUTTON_H, LOUD, black, body, strong, title, white},
 };
-use crate::firmware;
 use rune::{El, ImageFilter, Key, col, el, row, text};
 
-const W: f32 = firmware::WIDTH as f32;
-const H: f32 = firmware::HEIGHT as f32;
 const FRAME: f32 = 10.;
 const HEADER_SIDE: f32 = 180.;
 
@@ -30,8 +27,8 @@ fn surface(s: &State, w: f32, h: f32) -> El {
 
 pub fn screen(s: &State, window: (f32, f32)) -> El {
     let (ww, wh) = window;
-    let w = (ww - 120.).min((wh - 150.) * W / H).max(240.);
-    let h = w * H / W;
+    let w = (ww - 120.).min(wh - 150.).max(240.);
+    let h = w;
     let done = el()
         .key("screen-close")
         .role("button")

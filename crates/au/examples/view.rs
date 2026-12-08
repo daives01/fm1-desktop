@@ -4,9 +4,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, runtime::A
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSBitmapImageFileType, NSView, NSWindow, NSWindowStyleMask,
 };
-use objc2_foundation::{
-    NSDate, NSDictionary, NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSUInteger, NSURL,
-};
+use objc2_foundation::{NSDate, NSDictionary, NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSURL};
 use std::{env, ffi::c_void, fs, ptr};
 
 #[repr(C)]
@@ -79,7 +77,7 @@ fn main() {
     // SAFETY: the factory class takes no initialiser arguments.
     let factory: Retained<objc2::runtime::NSObject> = unsafe { msg_send![class, new] };
     // SAFETY: the protocol methods have these signatures.
-    let version: NSUInteger = unsafe { msg_send![&*factory, interfaceVersion] };
+    let version: u32 = unsafe { msg_send![&*factory, interfaceVersion] };
     assert_eq!(version, 0);
     let size = NSSize::new(520., 300.);
     // SAFETY: as above; the unit is a live AudioUnit.

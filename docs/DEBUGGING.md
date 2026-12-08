@@ -13,7 +13,7 @@ target/debug/fm1-desktop run FIRMWARE.fwsc --script play.json --for 3 --out /tmp
 
 - `/tmp/run/events.ndjson`, the event stream
 - `/tmp/run/audio.wav`, 48 kHz stereo 16-bit PCM
-- `/tmp/run/screen-T.png`, the 480 × 320 screen at each `--screen-at` time (the end of the run by default)
+- `/tmp/run/screen-T.png`, the 240 × 240 screen at each `--screen-at` time (the end of the run by default)
 
 A summary goes to stderr: `ok 3.000 s · 1125 blocks · peak 0.108 · 16 frames · 0 logs · 6 inputs`. The exit status is 0 when the run completes. A halt, a boot failure or the wall-time budget exits 1 and the last event in the stream is `exit` with the reason.
 
@@ -59,7 +59,7 @@ A script is a JSON array of inputs. `at` is seconds from boot. `for` on a key, b
 | `midi` | One to three raw bytes |
 | `master` | MASTER 0–127, the MASTER pot (ADC 4) |
 
-Unknown fields are errors, so a typo fails the run instead of being ignored. Button and encoder ids are the panel's (`src/ui/controls.rs` and `src/ui/scene.rs` name them, `src/midi.rs` maps the Link controller onto them); `src/firmware/native/panel.rs` turns them into FM-1 matrix lines and encoders. PLAY is button 23, OCT− / OCT+ are 7 / 8, KNOB1–4 are encoders 0–3, SELECT 4, ALGORITHM 5, PRESETS 6. `replay` presses PLAY to start transport.
+Unknown fields are errors, so a typo fails the run instead of being ignored. Button and encoder ids are the panel's (`src/ui/controls.rs` and `src/ui/scene.rs` name them, `src/firmware/matrix.rs` maps the FM-1's matrix lines onto them); `src/firmware/native/panel.rs` turns them into FM-1 matrix lines and encoders. PLAY is button 23, OCT− / OCT+ are 7 / 8, KNOB1–4 are encoders 0–3, SELECT 4, ALGORITHM 5, PRESETS 6. `replay` presses PLAY to start transport.
 
 ## The event stream
 
@@ -70,7 +70,7 @@ Every line has `t` (seconds on the session clock: virtual in `run`, since the en
 | `stream` | `on`, `version`, `pid` | The stream opens or closes |
 | `session` | `firmware` (path) | A session starts |
 | `boot` | `phase`, `ms` | `retire` (previous session stopped, app only), `audio` (device opened, app only), `load` (unpack the package), `init` (start the emulator and restore the saved flash), `first_frame` (total since the session started) |
-| `firmware` | `sha256`, `kind` (`native`), `identity`, `board`, `rate`, `link_screen` | After init |
+| `firmware` | `sha256`, `kind` (`native`), `identity`, `rate` | After init |
 | `status` | `text`, `tone` (`idle`, `busy`, `running`, `fault`) | The status the window shows changes |
 | `log` | `text` | A line on the firmware's serial console (the fixture firmware logs `fixture ready`) |
 | `halt` | `reason` | The emulator stopped a native firmware (an instruction it can't run, or a fault); the session then ends on an error |
@@ -81,7 +81,7 @@ Every line has `t` (seconds on the session clock: virtual in `run`, since the en
 | `leds` | `lit`, `glow` (FM-1 matrix lines: 0–13 the buttons, 14–40 the keys F3–G5) | The panel's lights change; they go to the on-screen panel and, from receiver version 3, to the FM-1 |
 | `panic` | | Held notes and controls are released (unplug, queue overflow) |
 | `record` | `op` (`start`, `stop`), `path`, `frames`, `seconds` | A recording (the Record button, ⌘R) opens its WAV (`start`, at the first sound when "Start on first sound" is on) or is finalized (`stop`: stopped, firmware stopped or switched, audio device lost). `frames` and `seconds` are zero on `start` |
-| `link` | `device`, `protocol` (`probing`, `frames`, `stock`), `shown`, `bytes`, `resyncs`, `latency_ms`, `receiver` (0.9 counters) | The Link mirror connects, changes protocol, or at most once a second while its counters move |
+| `link` | `device`, `protocol` (`probing`, `frames`), `shown`, `bytes`, `resyncs`, `latency_ms`, `receiver` (the FM-1's counters) | The mirror connects, changes protocol, or at most once a second while its counters move |
 | `bridge` | `state` (`connected`, `disconnected`), `rate`, `underruns` (plugin render calls that ran short since it connected) | The FM-1 Desktop Audio Unit starts or stops playing the session (the app, or `fm1-desktop bridge FIRMWARE`, which serves the plugin headlessly with no window or audio device) |
 | `output` | `output` (`bridge`, `device`, `silent`), `rate` | The audio output of a running session changes (the AU connects or disconnects). The firmware keeps running and resamples to the new rate |
 | `screen` | `path`, `hash` | `run` wrote a PNG |
@@ -95,7 +95,7 @@ From SLOOP 2.8.5, with a key, PLAY, an encoder turn and MASTER:
 
 ```
 {"t":0.000000,"wall":1796673623580,"kind":"boot","ms":0.408,"phase":"load"}
-{"t":0.000000,"wall":1796673623598,"kind":"firmware","board":"FM-1","identity":"FM-1_900","kind":"native","link_screen":true,"rate":48000,"sha256":"b0446eff…"}
+{"t":0.000000,"wall":1796673623598,"kind":"firmware","identity":"FM-1_900","kind":"native","rate":48000,"sha256":"b0446eff…"}
 {"t":0.000000,"wall":1796673623634,"kind":"boot","ms":54.461,"phase":"first_frame"}
 {"t":3.000000,"wall":1796673624086,"kind":"exit","blocks":1125,"errors":0,"frames":16,"inputs":6,"logs":0,"message":null,"ok":true,"peak":0.108,"reason":"done"}
 ```
@@ -104,7 +104,7 @@ When the emulator stops a firmware (an instruction it can't run, or a fault), th
 
 ## Developer mode in the app
 
-Turn on **Developer mode** in the options menu, or launch with `FM1_DEV=1` or `--dev`. The app appends the same stream to `Dev/events.ndjson` in its data folder (`~/Library/Application Support/FM-1 Desktop`, or `FM1_HOME`), rotating to `events.previous.ndjson` at 8 MiB. Live sessions add the `retire` and `audio` boot phases, real CoreAudio underruns, and `link` events from the mirror. A small panel shows the latest audio and draw rates, Link state, the last error, recent firmware log lines and the file's path.
+Turn on **Developer mode** in the options menu, or launch with `FM1_DEV=1` or `--dev`. The app appends the same stream to `Dev/events.ndjson` in its data folder (`~/Library/Application Support/FM-1 Desktop`, or `FM1_HOME`), rotating to `events.previous.ndjson` at 8 MiB. Live sessions add the `retire` and `audio` boot phases, real CoreAudio underruns, and `link` events from the mirror. A small panel shows the latest audio and draw rates, mirror state, the last error, recent firmware log lines and the file's path.
 
 ```sh
 tail -f ~/Library/Application\ Support/FM-1\ Desktop/Dev/events.ndjson | jq -c 'select(.kind!="frame")'
@@ -151,7 +151,7 @@ Compare `stats` `p95_ms` for performance, and the WAVs or PNGs for output.
 
 - `run` covers firmware behavior: boot, audio, screen, inputs, saves, logs and halts.
 - `replay` and `audio-check` are the acceptance checks in `scripts/accept.sh`; `audio-check` plays through CoreAudio.
-- `link-bench`, `link-trace` and `link-check` cover the Link wire protocol and the FM-1 itself (see [Verification](COMPATIBILITY.md#verification)). `link-check` talks to a connected device; developer mode adds the app's own view of the mirror as `link` events.
+- `link-bench`, `link-trace` and `link-check` cover the mirror's wire protocol and the FM-1 itself (see [Verification](COMPATIBILITY.md#verification)). `link-check` talks to a connected device; developer mode adds the app's own view of the mirror as `link` events.
 - Headless scenes cover the window: `fm1-desktop --list-scenes`, then `--scene NAME --snap out.png`, `--tree tree.json` and `--script` for scripted clicks and keys (`--help` lists Rune's flags). Scenes run the built-in fixture firmware (`src/firmware/fixture.rs`, a test card) in a temporary data folder, and `FM1_DEV=1` adds the developer panel to them.
 
 ## Driving the live app

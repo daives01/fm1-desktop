@@ -11,8 +11,8 @@ pub use native::Native;
 use anyhow::Result;
 use web_time::Instant;
 
-pub const WIDTH: usize = 480;
-pub const HEIGHT: usize = 320;
+pub const SIDE: usize = 240;
+pub const PIXELS: usize = SIDE * SIDE;
 pub const BLOCK: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,8 +35,7 @@ impl Input {
 }
 
 pub struct Picture {
-    pub screen: Vec<u16>,
-    pub link: Option<Vec<u16>>,
+    pub screen: Option<Vec<u16>>,
     pub leds: Leds,
 }
 

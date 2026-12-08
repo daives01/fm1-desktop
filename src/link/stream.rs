@@ -1,13 +1,13 @@
 use super::{
-    codec::{self, PIXELS},
+    Protocol, codec,
     wire::{self, Counters, Reply, SEQUENCES},
 };
-use crate::firmware::Leds;
+use crate::firmware::{Leds, PIXELS};
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 use web_time::Instant;
 
-pub(super) const GREETING_RETRY: Duration = Duration::from_millis(250);
-pub(super) const GREETINGS: u8 = 4;
+const GREETING_RETRY: Duration = Duration::from_millis(250);
+const GREETINGS: u8 = 4;
 const REGREET: Duration = Duration::from_secs(1);
 const ACK_TIMEOUT: Duration = Duration::from_millis(400);
 const KEEPALIVE: Duration = Duration::from_secs(1);
@@ -20,7 +20,6 @@ const SMALLEST_UPDATE: usize = 96;
 enum Phase {
     Greeting { since: Option<Instant>, tries: u8 },
     Streaming { capacity: usize },
-    Unsupported,
 }
 
 #[derive(Clone, Copy)]
@@ -102,8 +101,12 @@ impl Stream {
         matches!(self.phase, Phase::Streaming { .. })
     }
 
-    pub fn unsupported(&self) -> bool {
-        self.phase == Phase::Unsupported
+    pub fn protocol(&self) -> Protocol {
+        if self.streaming() {
+            Protocol::Frames
+        } else {
+            Protocol::Probing
+        }
     }
 
     pub fn stats(&self) -> Stats {
@@ -173,20 +176,14 @@ impl Stream {
                 }
             }
             Reply::Stats(counters) => self.stats.receiver = Some(counters),
-            Reply::LegacyAck => {}
         }
     }
 
     pub fn poll(&mut self, now: Instant) -> Option<Vec<u8>> {
         match self.phase {
-            Phase::Unsupported => None,
             Phase::Greeting { since, tries } => {
                 if since.is_some_and(|since| now.duration_since(since) < self.greeting_retry(tries))
                 {
-                    return None;
-                }
-                if tries == GREETINGS && self.panel.is_none() {
-                    self.phase = Phase::Unsupported;
                     return None;
                 }
                 self.phase = Phase::Greeting {
@@ -201,7 +198,6 @@ impl Stream {
 
     pub fn deadline(&self) -> Option<Instant> {
         match self.phase {
-            Phase::Unsupported => None,
             Phase::Greeting { since, tries } => {
                 since.map(|since| since + self.greeting_retry(tries))
             }
@@ -537,21 +533,23 @@ pub mod tests {
     }
 
     #[test]
-    fn a_panel_that_spoke_frames_keeps_frames_through_a_long_silence() {
+    fn a_panel_that_answers_late_is_still_greeted_and_streamed() {
         let start = Instant::now();
-        let (mut stream, mut device) = (Stream::default(), Device::new(1));
+        let mut stream = Stream::default();
         stream.frame(scene(5).into(), start);
-        run(&mut stream, &mut device, start);
-        stream.frame(scene(6).into(), start);
         let mut now = start;
+        let mut greetings = 0;
         for _ in 0..40 {
-            while stream.poll(now).is_some() {}
+            while let Some(message) = stream.poll(now) {
+                greetings += usize::from(message == wire::hello());
+            }
             now += GREETING_RETRY;
         }
-        assert!(!stream.unsupported());
+        assert!(greetings > usize::from(GREETINGS), "it keeps saying hello");
+        let mut device = Device::new(1);
         run(&mut stream, &mut device, now + REGREET);
         assert!(stream.streaming());
-        assert_eq!(device.shown, scene(6));
+        assert_eq!(device.shown, scene(5));
     }
 
     #[test]
