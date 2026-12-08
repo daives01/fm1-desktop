@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     diag::{self, Event, Watch},
-    firmware::{self, BLOCK, Firmware, Input, KEYS, Leds},
+    firmware::{self, BLOCK, Firmware, Input, LINES, Leds, matrix},
     link::{Frame, Mirror},
 };
 use anyhow::Result;
@@ -18,7 +18,6 @@ const DRAW_EVERY: Duration = Duration::from_micros(16_667);
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 const BLOCKS_PER_TURN: usize = 4;
 const LONGEST_CATCH_UP: Duration = Duration::from_millis(24);
-const BUTTONS: i32 = 25;
 
 pub type Display = Box<dyn Fn(Mirror) + Send>;
 
@@ -151,15 +150,10 @@ impl Engine {
         for note in 0..128 {
             self.fw.input(Input::midi(&[0x80, note, 0]))?;
         }
-        for id in 0..KEYS {
-            self.fw.input(Input::Key {
-                id,
-                down: false,
-                velocity: 0.,
-            })?;
-        }
-        for id in 0..BUTTONS {
-            self.fw.input(Input::Button { id, down: false })?;
+        for line in 0..LINES as u8 {
+            if let Some(release) = matrix::press(line, false) {
+                self.fw.input(release)?;
+            }
         }
         for channel in 0..16 {
             self.fw.input(Input::midi(&[0xb0 | channel, 123, 0]))?;

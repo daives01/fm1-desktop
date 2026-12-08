@@ -5,7 +5,7 @@ mod native;
 
 pub use fixture::Fixture;
 pub use host::Host;
-pub use matrix::{KEY0, KEYS, LINES, Led, Leds};
+pub use matrix::{KEY0, LINES, Led, Leds};
 pub use native::Native;
 
 use anyhow::Result;
