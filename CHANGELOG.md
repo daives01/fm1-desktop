@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The window's REC light is red, as on the FM-1.
+- **SLOOP Desktop d5** (`sloop-desktop-2.8.5-d5.fwsc`) keeps a take through power-off once the transport has been stopped about 1 s with nothing sounding. SLOOP's autosave waited 2.5 s after the last touch and saved at most every 20 s, so switching off soon after STOP lost the take; d5 waits 1 s and saves at most every 5 s. Mirroring is unchanged from d4.
 
 ## v0.1.1 - 2026-12-08
 

@@ -1,12 +1,12 @@
 diff --git a/LICENSING.md b/LICENSING.md
-index eb4d0e9..d529dad 100644
+index eb4d0e9..faa57ae 100644
 --- a/LICENSING.md
 +++ b/LICENSING.md
 @@ -51,6 +51,7 @@ assets, is entirely governed by the GPL.
  | klattsch by Tony Gies (<https://github.com/tgies/klattsch>): design reference for the VOICE (formant) engine; no code copied. Formant data from Klatt (1980) / Hillenbrand et al. (1995) | MIT (klattsch) | credit only |
  | msfa by Google Inc. and Pascal Gauthier, from Dexed (<https://github.com/asb2m10/dexed>): the FM6 engine's synthesis (SLOOP 2.4), ported to integer C for Felucca 1.0 by Leo Kuroshita (Dexed itself is GPL-3.0; only msfa is used; the FM6 factory patches are Felucca's own) | Apache-2.0 | `firmware/src/fm6_core.c`, `LICENSES/Apache-2.0-msfa.txt` |
  | DaisySP (Electrosmith, Emilie Gillet) and Rings' sympathetic strings (Emilie Gillet): the PHYS engine's models (SLOOP 2.5, from Felucca 1.0, ported to fixed point by Leo Kuroshita) | MIT | `firmware/src/phys_dsp.c`, `firmware/src/phys_symp.c` (the notice is in each file) |
-+| Desktop mode (`firmware/src/desktop.c`, the `SLOOP_DESKTOP` parts of `usb.c`, `audio.c`, `main.c`): the display receiver and panel of FM-1 Desktop (<https://github.com/daives01/fm1-desktop>) | GPL-3.0 | `firmware/src/desktop.c` |
++| Desktop mode (`firmware/src/desktop.c`, the `SLOOP_DESKTOP` parts of `usb.c`, `audio.c`, `main.c`, `project.c`): the display receiver and panel of FM-1 Desktop (<https://github.com/daives01/fm1-desktop>) | GPL-3.0 | `firmware/src/desktop.c` |
  | JieLi AC79 SDK: `uboot.boot`, `cfg_tool.bin`, `eq_cfg_hw.bin` are read from your SDK checkout at build time and placed in the package; no SDK files are in this tree | Apache-2.0 | <https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK> |
  
  ## Contributions
@@ -631,6 +631,35 @@ index be0702d..2b44801 100644
  #endif
          felucca_dbg.ui_frames++;
          felucca_dbg.page = ui.page;
+diff --git a/firmware/src/project.c b/firmware/src/project.c
+index 2a893d7..c8bfdda 100644
+--- a/firmware/src/project.c
++++ b/firmware/src/project.c
+@@ -690,8 +690,15 @@ UI_SMALL static void project_load(uint32_t slot)
+ /* ---- the working project, kept in flash by itself: saved when it changed, the transport is stopped,
+  * nothing sounds and the panel was not touched for AUTOSAVE_IDLE (a flash erase stops the audio for
+  * ~50 ms: never while something plays); loaded at power-on (autosave_resume) */
++#ifdef SLOOP_DESKTOP                           /* (SLOOP Desktop: a take is kept ~1 s after STOP, not up to 20 s) */
++#define AUTOSAVE_IDLE 1000u
++#define AUTOSAVE_GAP 5000u
++#define AUTOSAVE_POLL 250u
++#else
+ #define AUTOSAVE_IDLE 2500u                    /* ms without input */
+ #define AUTOSAVE_GAP 20000u                    /* ms between two saves at least */
++#define AUTOSAVE_POLL 1000u
++#endif
+ static project_t autosave_buf __attribute__((section(".pool")));
+ static uint32_t autosave_hash, autosave_ms, autosave_checked;
+ 
+@@ -713,7 +720,7 @@ UI_SMALL static void autosave_tick(void)                /* main loop */
+ #if FELUCCA_FLASH
+     uint32_t h, now = fm1_ms;
+     if (!flash_ok || song.playing || transport_req || rec_wait || ft_on || ui.menu ||
+-        now - ui_input_ms < AUTOSAVE_IDLE || now - autosave_ms < AUTOSAVE_GAP || now - autosave_checked < 1000u)
++        now - ui_input_ms < AUTOSAVE_IDLE || now - autosave_ms < AUTOSAVE_GAP || now - autosave_checked < AUTOSAVE_POLL)
+         return;
+     autosave_checked = now;
+     proj_capture(&autosave_buf);
 diff --git a/firmware/src/ui.c b/firmware/src/ui.c
 index 5d33b97..b713d7f 100644
 --- a/firmware/src/ui.c
