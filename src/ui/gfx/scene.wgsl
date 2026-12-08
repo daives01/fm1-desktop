@@ -229,7 +229,8 @@ fn fs_main(in: Vout) -> @location(0) vec4f {
             s.albedo = mix(dark, lit, light);
             s.rough = mix(mix(s.rough, 0.3, inside), s.rough, light);
         }
-        s.emit += (vec3f(1.0, 0.93, 0.82) * 2.4 * d.a + in.albedo.rgb * 0.04) * light;
+        let tint = mix(vec3f(1.0, 0.93, 0.82), vec3f(1.0, 0.1, 0.06), in.mat.w);
+        s.emit += (tint * 2.4 * d.a + in.albedo.rgb * 0.04) * light;
     } else if id == 3 {
         let r = in.p2.x;
         let ang = atan2(in.local.y, in.local.x);

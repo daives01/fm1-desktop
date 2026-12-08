@@ -350,6 +350,7 @@ fn button(
     let down = press((1, b as i32), target);
     let mut part = Part::new(mesh, [at[0], at[1], -down], 2., rubber, 0.6);
     part.mat[2] = s.light(Control::Button(b.id()));
+    part.mat[3] = f32::from(u8::from(b == Button::Rec));
     part.p2 = [0., 1., 0., 0.];
     part
 }

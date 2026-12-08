@@ -842,7 +842,7 @@ pub fn run() {
                 for line in [14, 21, 28, 35] {
                     s.player.leds[line] = Led::Glow;
                 }
-                for line in [8, 15, 23] {
+                for line in [8, 13, 15, 23] {
                     s.player.leds[line] = Led::Lit;
                 }
                 s.panel

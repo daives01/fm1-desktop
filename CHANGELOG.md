@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The window's REC light is red, as on the FM-1.
+
 ## v0.1.1 - 2026-12-08
 
 - FM-1 Desktop runs in the browser at https://fm1.daniel-ives.com (WebGPU, Web Audio, Web MIDI). See "Play in the browser" in the README for what differs from the Mac app.
