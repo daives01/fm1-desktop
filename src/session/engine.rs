@@ -4,8 +4,8 @@ use super::{
 };
 use crate::{
     diag::{self, Event, Watch},
-    firmware::{self, BLOCK, Firmware, Input, KEYS},
-    link::Frame,
+    firmware::{self, BLOCK, Firmware, Input, KEYS, Leds},
+    link::{Frame, Mirror},
 };
 use anyhow::Result;
 use std::{
@@ -20,7 +20,7 @@ const BLOCKS_PER_TURN: usize = 4;
 const LONGEST_CATCH_UP: Duration = Duration::from_millis(24);
 const BUTTONS: i32 = 25;
 
-pub type Display = Box<dyn Fn(Frame) + Send>;
+pub type Display = Box<dyn Fn(Mirror) + Send>;
 
 pub trait Sink {
     fn rate(&self) -> u32;
@@ -81,6 +81,7 @@ pub struct Engine {
     draw_at: Instant,
     save_at: Instant,
     screen: Vec<u16>,
+    leds: Option<Leds>,
     recorder: Recorder,
 }
 
@@ -102,6 +103,7 @@ impl Engine {
             draw_at: now,
             save_at: now + SAVE_EVERY,
             screen: Vec::new(),
+            leds: None,
             recorder: Recorder::new(rate),
         }
     }
@@ -299,7 +301,13 @@ impl Engine {
         let device = pic.link.as_deref().map(firmware::rgba);
         let device_changed = device.is_some();
         if let Some(link) = pic.link {
-            (self.display)(Frame::from(link));
+            (self.display)(Mirror::Frame(Frame::from(link)));
+        }
+        let lights = self.leds != Some(pic.leds);
+        if lights {
+            self.leds = Some(pic.leds);
+            self.shared.diag.emit(Event::Leds(&pic.leds));
+            (self.display)(Mirror::Leds(pic.leds));
         }
         if self.shared.diag.on() {
             self.trace(changed, &pic.screen);
@@ -311,6 +319,9 @@ impl Engine {
             }
             if device.is_some() {
                 updates.device = device;
+            }
+            if lights {
+                updates.leds = Some(pic.leds);
             }
         }
         if changed {
@@ -329,7 +340,7 @@ impl Engine {
                 None => status.text,
             };
             self.shared.status(Status::new(status.tone, text));
-        } else if changed || device_changed {
+        } else if changed || device_changed || lights {
             (self.shared.wake)();
         }
         Ok(())
@@ -487,9 +498,14 @@ mod tests {
     fn panic_releases_everything_and_only_changes_reach_the_ui_and_link() -> Result<()> {
         let mut rig = Rig::new(None, Host::detached());
         let frames = Arc::new(AtomicUsize::new(0));
-        let sent = frames.clone();
-        rig.engine = rig.engine.display(Box::new(move |_| {
-            sent.fetch_add(1, Relaxed);
+        let lights = Arc::new(AtomicUsize::new(0));
+        let (sent, lit) = (frames.clone(), lights.clone());
+        rig.engine = rig.engine.display(Box::new(move |mirror| {
+            let count = match mirror {
+                Mirror::Frame(_) => &sent,
+                Mirror::Leds(_) => &lit,
+            };
+            count.fetch_add(1, Relaxed);
         }));
         let held = |rig: &Rig| rig.shared.updates().rgba.take().map(|rgba| rgba[2] >> 3);
         let counts = |rig: &Rig| (frames.load(Relaxed), rig.wakes.load(Relaxed));
@@ -517,6 +533,11 @@ mod tests {
         rig.engine.panic()?;
         rig.engine.draw(rig.t0)?;
         assert_eq!((held(&rig), counts(&rig)), (Some(0), (3, 3)));
+        assert_eq!(
+            lights.load(Relaxed),
+            1,
+            "the dark panel once, for a new FM-1"
+        );
         Ok(())
     }
 

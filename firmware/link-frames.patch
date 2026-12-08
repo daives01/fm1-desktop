@@ -1,5 +1,5 @@
 diff --git a/firmware/src/link.c b/firmware/src/link.c
-index a218832..9fd4144 100644
+index a218832..18e5614 100644
 --- a/firmware/src/link.c
 +++ b/firmware/src/link.c
 @@ -24,12 +24,16 @@
@@ -20,15 +20,6 @@ index a218832..9fd4144 100644
  #include "platform.c"
  
  /* ---- the sound: none. The buffer stays silent (platform.c clears it). */
-@@ -37,7 +41,7 @@ static void app_audio(int32_t *out, uint32_t n) { (void)out; (void)n; }
- 
- /* ---- what goes out */
- #define CH 0u                                   /* channel 1 */
--enum { CC_MASTER = 7, CC_KNOB1 = 20, CC_SELECT = 24, CC_ALGO = 25, CC_PRESETS = 26, CC_BTN0 = 40, CC_STOP = 54, CC_LEFT = 56, CC_RIGHT = 57, CC_F1 = 60 };
-+enum { CC_MASTER = 7, CC_KNOB1 = 20, CC_SELECT = 24, CC_ALGO = 25, CC_PRESETS = 26, CC_BTN0 = 40, CC_STOP = 54, CC_LEFT = 56, CC_RIGHT = 57, CC_OCTAVE = 58, CC_F1 = 60 };   /* (0.10) CC_OCTAVE: 64 + the octave, for the host's panel */
- static const char *const BTN_NAME[14] = {"OCT-", "OCT+", "FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "HOME", "SAVE", "ARP", "SEQ", "PLAY", "REC"};
- static const char *const VIBE_NAME[14] = {"", "", "FX", "ENTER", "ENV", "LFO", "SOUND", "MENU", "HOME", "SHIFT", "ARP", "SEQ", "PLAY", "REC"};
- static const uint8_t F_OF[14] = {0, 0, 5, 0, 2, 3, 1, 0, 0, 0, 4, 6, 0, 0};   /* GLO + button = F n (0: none) */
 @@ -59,7 +63,7 @@ static void cc(uint32_t n, uint32_t v) { midi_send(0xB0u | CH, n, v & 127u); }
  static int strcmp_(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a != *b; }
  
@@ -86,23 +77,120 @@ index a218832..9fd4144 100644
  #ifdef DINGHY_HOST
  static int usb_ok(void) { return 1; }
  #else
-@@ -246,6 +233,7 @@ static void app_main(void)
-                 } else if (pressed) {
-                     if (k == BTN_OCT_DOWN && oct > -2) set.oct = (uint8_t)(oct - 1);
-                     if (k == BTN_OCT_UP && oct < 2) set.oct = (uint8_t)(oct + 1);
-+                    cc(CC_OCTAVE, 64u + (uint32_t)(int8_t)set.oct);
-                     dirty = 1; t_change = fm1_ms;
-                 }
-                 continue;
-@@ -314,14 +302,20 @@ static void app_main(void)
+@@ -210,6 +197,76 @@ static int usb_ok(void) { return usb.config != 0; }   /* (usb.c: SET_CONFIGURATI
+ 
+ static struct { uint8_t oct, pad[3]; } set = {0, {0, 0, 0}};   /* what survives a power-off */
+ 
++#if !BOARD_SMK37
++/* (0.11) while FM-1 Desktop's frames come, the panel goes out as itself: the app runs a firmware on an emulated FM-1
++ * and presses the same matrix lines, so the FM-1 is that emulator's panel, and shows its lights (link_frames.h 0F).
++ * On channel 16: a key or button 9F line 7F pressed / 8F line 00 let go (line 0..13 the matrix buttons, 14..40 the
++ * keys F3..G5), an encoder BF encoder detents (matrix encoder 0..6, two's complement, + = clockwise), MASTER BF 07
++ * 0..127. No octave, layers or acceleration here: the firmware in the app has its own. */
++#define RAW_PRESS 0x9Fu
++#define RAW_LET_GO 0x8Fu
++#define RAW_TURN 0xBFu
++static struct { uint32_t keys, buttons, master; uint8_t on; } raw;
++
++static uint32_t raw_line(uint32_t line, uint32_t was, uint32_t now, uint32_t pressed, uint32_t released)
++{                                               /* a press while down, or a tap shorter than a pass, goes out as both */
++    if (was && (released || pressed)) { midi_send(RAW_LET_GO, line, 0); was = 0; }
++    if (!was && (pressed || now)) { midi_send(RAW_PRESS, line, 127); was = 1; }
++    if (was && !now) { midi_send(RAW_LET_GO, line, 0); was = 0; }
++    return was;
++}
++
++static void raw_panel(void)
++{
++    uint32_t released, pressed = fm1_input_edges(&released), struck = fm1_input_note_edges(), k, keys = 0, buttons = 0;
++    int32_t adc;
++    for (k = 0; k < 27u; k++)
++        keys |= raw_line(14u + k, raw.keys >> k & 1u, fm1_in.notes >> k & 1u, struck >> k & 1u, 0) << k;
++    for (k = 0; k < 14u; k++)
++        buttons |= raw_line(k, raw.buttons >> k & 1u, fm1_in.buttons >> k & 1u, pressed >> k & 1u, released >> k & 1u) << k;
++    raw.keys = keys;
++    raw.buttons = buttons;
++    for (k = 0; k < 7u; k++)
++        for (int32_t d = fm1_enc_take(k); d;) {
++            int32_t e = d > 63 ? 63 : d < -63 ? -63 : d;
++            midi_send(RAW_TURN, k, (uint32_t)e & 127u);
++            d -= e;
++        }
++#ifdef DINGHY_HOST
++    adc = -1;
++#else
++    adc = fm1_adc_read(FM1_ADC_MASTER);
++#endif
++    if (adc >= 0) {
++        uint32_t v = (uint32_t)adc >> 3, d = v > raw.master ? v - raw.master : raw.master - v;
++        if (raw.master > 127u || d >= 2u || ((v == 0u || v == 127u) && d)) { midi_send(RAW_TURN, 7, v); raw.master = v; }
++    }
++    for (k = 0; k < FM1_NCOL; k++) fm1_led[k] = fm1_led_dim[k] = 0;
++    for (k = 0; k < FM1_NKEY; k++)
++        for (uint32_t c = 0; c < FM1_NCOL; c++)
++            for (uint32_t r = 1; r < 5u; r++)
++                if (FM1_KEYMAP[r][c] == (int8_t)k) {
++                    if (lf_looks[k] == 2u) fm1_led[c] |= (uint8_t)(1u << r);
++                    if (lf_looks[k] == 1u) fm1_led_dim[c] |= (uint8_t)(1u << r);
++                }
++}
++
++static void raw_switch(uint32_t on)             /* every line let go on the side that is left */
++{
++    uint32_t k;
++    if (!on)
++        for (k = 0; k < 41u; k++)
++            if ((k < 14u ? raw.buttons >> k : raw.keys >> (k - 14u)) & 1u) midi_send(RAW_LET_GO, k, 0);
++    for (k = 0; k < FM1_NCOL; k++) fm1_led_dim[k] = 0;
++    for (k = 0; k < FM1_NKEY; k++) lf_looks[k] = 0;
++    raw.keys = raw.buttons = 0;
++    raw.master = 0xFFFFu;
++    raw.on = (uint8_t)on;
++    fm1_input_edges(0);
++    fm1_input_note_edges();
++}
++#endif
++
+ static void app_main(void)
+ {
+     uint32_t prev = 0, k, t_change = 0, dirty = 0, lit_drawn = ~0u, status_drawn = ~0u, layer_drawn = ~0u, sent_drawn = ~0u;
+@@ -228,6 +285,22 @@ static void app_main(void)
+         platform_poll();
+ 
+         keys = fm1_in.notes;
++#if !BOARD_SMK37
++        if ((uint32_t)raw.on != (uint32_t)(m_on && lf_live())) {
++            if (!raw.on)
++                for (k = 0; k < 27u; k++)
++                    if (prev >> k & 1u) midi_send(0x80u | CH, held[k], 0);
++            raw_switch(!raw.on);
++            prev = keys;
++        }
++        if (raw.on) {
++            raw_panel();
++            midi_in();
++            lit = keys;
++            layer = 0;
++            goto controls_sent;
++        }
++#endif
+         down = keys & ~prev; up = prev & ~keys; prev = keys;
+         for (k = 0; k < 27u; k++) {
+             if (down >> k & 1u) { held[k] = (uint8_t)(base + k); midi_send(0x90u | CH, held[k], 100); }
+@@ -312,16 +385,25 @@ static void app_main(void)
+         for (k = 0; k < 27u; k++) fm1_led_key(KEY_LED(k), lit >> k & 1u);
+         for (k = 2; k < 14u; k++) fm1_led_key(k, k == BTN_PLAY ? (clk_run || (clk_on && fm1_ms - clk_beat_ms < 80u) || (fm1_in.buttons >> k & 1u)) : (fm1_in.buttons >> k & 1u));
          fm1_led_key(BTN_OCT_DOWN, oct < 0); fm1_led_key(BTN_OCT_UP, oct > 0);
++#if !BOARD_SMK37
++    controls_sent:
++#endif
  
          idle_ok = 1;
 +        lf_pump();
          if (m_on && (!usb_ok() || fm1_ms - m_ms > 3000u)) m_on = 0;   /* (0.4: the host's picture gone quiet) */
 -        if (m_on) { mirrored = 1; goto drawn; }   /* (the host's picture fills the screen) */
 +        if (m_on) {                             /* (the host's picture fills the screen; 0.8: a frame at a time) */
-+            if (!mirrored) { lf_mark_all(); cc(CC_OCTAVE, 64u + (uint32_t)oct); }
++            if (!mirrored) lf_mark_all();
 +            mirrored = 1;
 +            if (lf_due()) lf_present();
 +            goto drawn;
@@ -119,7 +207,7 @@ index a218832..9fd4144 100644
              lit_drawn = ~0u; view_linked = 0; here_drawn[0] = 1; here_drawn[1] = 0; sent_drawn = ~0u; status_drawn = ~0u; layer_drawn = ~0u;
          }
          if (lit != lit_drawn) { lit_drawn = lit; draw_keys(lit); }
-@@ -330,7 +324,7 @@ static void app_main(void)
+@@ -330,7 +412,7 @@ static void app_main(void)
              for (k = 0; k < 7u; k++) if (l_hot_t[k] && fm1_ms + 1u - l_hot_t[k] < 700u) hot |= 1u << k; else l_hot_t[k] = 0;
              if (!view_linked || l_ser != ser_drawn) {
                  if (!view_linked) { lcd_fill(0, 0, 240, 196, C_BLACK); view_linked = 1; hot_drawn = ~0u; }
@@ -130,10 +218,10 @@ index a218832..9fd4144 100644
              if (hot != hot_drawn) {
 diff --git a/firmware/src/link_frames.h b/firmware/src/link_frames.h
 new file mode 100644
-index 0000000..76e860f
+index 0000000..06b091a
 --- /dev/null
 +++ b/firmware/src/link_frames.h
-@@ -0,0 +1,350 @@
+@@ -0,0 +1,362 @@
 +/* SPDX-License-Identifier: GPL-3.0-only */
 +/* (0.8) Link frames: the host streams a 240 x 240 picture into a framebuffer here, and the screen shows it a
 + * frame at a time. Messages, F0 7D 56 4C cmd ... F7:
@@ -149,6 +237,8 @@ index 0000000..76e860f
 + *                                       1 refused: the host says hello again and repaints)
 + *   0C baud                             host: the LCD's SPI clock divider (1..8)
 + *   0D seq1 seq0                        here: the frame up to seq is on the screen
++ *   0F <41 looks>                       (ver 3, 0.11) host: the panel's lights, matrix line 0..40 (buttons 0..13,
++ *                                       keys 14..40): 0 off, 1 glow, 2 lit. Shown while the host's frames come
 + *   0E                                  host: the counters. Answer 0E and 10 counters of 5 digits (35 bits):
 + *                                       presents, LCD windows, LCD pixel transfers, pixels sent, updates
 + *                                       taken, their bytes, USB polls held for a full ring, us presenting,
@@ -171,7 +261,7 @@ index 0000000..76e860f
 +#define LF_SIDE 240u
 +#define LF_PIXELS (LF_SIDE * LF_SIDE)
 +#define LF_MSG 4096u
-+#define LF_VERSION 2u
++#define LF_VERSION 3u
 +
 +static uint16_t lf_fb[LF_PIXELS] __attribute__((section(".pool"), aligned(4)));
 +static uint8_t lf_msg[LF_MSG];
@@ -376,9 +466,19 @@ index 0000000..76e860f
 +    lf_answer(seq, 0);
 +}
 +
++static uint8_t lf_looks[FM1_NKEY];
++static void lf_leds(const uint8_t *looks)
++{
++    for (uint32_t line = 0; line < FM1_NKEY; line++) lf_looks[line] = looks[line];
++}
++
++/* (0.11) the host's frames are coming (its keepalive is 1 s): the panel is its emulated FM-1's (link.c) */
++static int lf_live(void) { return lf_last_ms != 0u && fm1_ms - lf_last_ms < 3000u; }
++
 +static void lf_take(const uint8_t *b, uint32_t n)
 +{
-+    if (b[0] == 0x08u) lf_hello();
++    if (b[0] == 0x0Fu && n == 1u + FM1_NKEY) lf_leds(b + 1);
++    else if (b[0] == 0x08u) lf_hello();
 +    else if (b[0] == 0x0Au) lf_update(b, n);
 +    else if (b[0] == 0x0Cu && n == 2u && b[1] >= 1u && b[1] <= 8u) { lcd_sync(); fm1_lcd_baud(b[1]); }
 +    else if (b[0] == 0x0Eu) lf_stats();

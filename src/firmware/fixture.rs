@@ -1,4 +1,4 @@
-use super::{BLOCK, HEIGHT, Host, Input, Picture, WIDTH};
+use super::{BLOCK, HEIGHT, Host, Input, LINES, Led, Picture, WIDTH};
 use crate::{diag::Event, link, paths};
 use anyhow::{Result, bail};
 
@@ -96,7 +96,11 @@ impl Fixture {
                 .collect()
         });
         self.shown.clone_from(&screen);
-        Picture { screen, link }
+        Picture {
+            screen,
+            link,
+            leds: [Led::Off; LINES],
+        }
     }
 
     pub fn flush(&mut self) -> Result<()> {

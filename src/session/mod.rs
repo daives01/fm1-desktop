@@ -18,7 +18,7 @@ use web_time::Instant;
 use crate::{
     catalog,
     diag::{Diag, Event},
-    firmware::{Firmware, Host, Input},
+    firmware::{Firmware, Host, Input, Leds},
     midi::Controls,
     paths, session_log,
 };
@@ -81,6 +81,7 @@ impl Status {
 pub struct Updates {
     pub rgba: Option<Vec<u8>>,
     pub device: Option<Vec<u8>>,
+    pub leds: Option<Leds>,
     pub status: Option<Status>,
     pub recording: Vec<Note>,
 }
@@ -340,6 +341,7 @@ impl Session {
         Updates {
             rgba: updates.rgba.take(),
             device: updates.device.take(),
+            leds: updates.leds.take(),
             status: updates.status.take(),
             recording: std::mem::take(&mut updates.recording),
         }

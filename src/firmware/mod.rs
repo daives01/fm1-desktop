@@ -1,9 +1,11 @@
 pub mod fixture;
 mod host;
+pub mod matrix;
 mod native;
 
 pub use fixture::Fixture;
 pub use host::Host;
+pub use matrix::{KEY0, KEYS, LINES, Led, Leds};
 pub use native::Native;
 
 use anyhow::Result;
@@ -12,8 +14,6 @@ use web_time::Instant;
 pub const WIDTH: usize = 480;
 pub const HEIGHT: usize = 320;
 pub const BLOCK: usize = 128;
-pub const KEYS: i32 = 27;
-pub const KEY0: i32 = 53;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Input {
@@ -37,6 +37,7 @@ impl Input {
 pub struct Picture {
     pub screen: Vec<u16>,
     pub link: Option<Vec<u16>>,
+    pub leds: Leds,
 }
 
 pub enum Firmware {

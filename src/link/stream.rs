@@ -2,6 +2,7 @@ use super::{
     codec::{self, PIXELS},
     wire::{self, Counters, Reply, SEQUENCES},
 };
+use crate::firmware::Leds;
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 use web_time::Instant;
 
@@ -60,6 +61,8 @@ pub struct Stream {
     last_show: Option<Instant>,
     changed_at: Option<Instant>,
     awaiting_show: VecDeque<(u16, Instant)>,
+    leds: Option<Leds>,
+    leds_shown: Option<Leds>,
     stats: Stats,
 }
 
@@ -83,6 +86,8 @@ impl Default for Stream {
             last_show: None,
             changed_at: None,
             awaiting_show: VecDeque::new(),
+            leds: None,
+            leds_shown: None,
             stats: Stats::default(),
         }
     }
@@ -125,6 +130,10 @@ impl Stream {
             None => now,
         };
         self.next = Some((frame, since));
+    }
+
+    pub fn leds(&mut self, leds: Leds) {
+        self.leds = Some(leds);
     }
 
     pub fn receive(&mut self, reply: Reply, now: Instant) {
@@ -226,6 +235,7 @@ impl Stream {
         self.flights.clear();
         self.model.clone_from(&self.confirmed);
         self.panel = Some(panel);
+        self.leds_shown = None;
         self.acked = sequence;
         self.awaiting_show.clear();
         self.phase = Phase::Streaming {
@@ -272,6 +282,13 @@ impl Stream {
         {
             self.resync();
             return self.poll(now);
+        }
+        if self.version().is_some_and(|v| v >= wire::LEDS_FROM_VERSION)
+            && self.leds != self.leds_shown
+            && let Some(leds) = self.leds
+        {
+            self.leds_shown = Some(leds);
+            return Some(wire::leds(&leds));
         }
         let room = capacity
             .saturating_sub(self.in_flight())
@@ -343,7 +360,10 @@ impl Stream {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::link::{codec::tests::scene, sim::Device, wire::read_update};
+    use crate::{
+        firmware::{LINES, Led},
+        link::{codec::tests::scene, sim::Device, wire::read_update},
+    };
 
     fn run(stream: &mut Stream, device: &mut Device, now: Instant) -> usize {
         let mut sent = 0;
@@ -459,6 +479,35 @@ pub mod tests {
         stream.reconnect();
         assert!(run(&mut stream, &mut device, now) < 64);
         assert_eq!(device.shown, scene(4));
+    }
+
+    #[test]
+    fn lights_reach_the_panel_once_a_change_and_again_after_a_reboot() {
+        let now = Instant::now();
+        let (mut stream, mut device) = (Stream::default(), Device::new(9));
+        let mut leds = [Led::Off; LINES];
+        leds[8] = Led::Lit;
+        leds[14] = Led::Glow;
+        stream.frame(scene(1).into(), now);
+        stream.leds(leds);
+        run(&mut stream, &mut device, now);
+        stream.leds(leds);
+        run(&mut stream, &mut device, now);
+        assert_eq!((device.leds, device.light_messages), (Some(leds), 1));
+        leds[8] = Led::Off;
+        stream.leds(leds);
+        run(&mut stream, &mut device, now);
+        assert_eq!((device.leds, device.light_messages), (Some(leds), 2));
+        let mut rebooted = Device::new(10);
+        stream.reconnect();
+        run(&mut stream, &mut rebooted, now);
+        assert_eq!(rebooted.leds, Some(leds));
+        let mut older = Device::new(11);
+        older.version = 2;
+        stream.reconnect();
+        run(&mut stream, &mut older, now);
+        assert_eq!(older.shown, scene(1));
+        assert_eq!(older.light_messages, 0, "a version 2 panel gets none");
     }
 
     #[test]

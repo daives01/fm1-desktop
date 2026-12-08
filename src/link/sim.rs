@@ -2,6 +2,7 @@ use super::{
     codec::{self, PIXELS, SIDE},
     wire::{self, Counters, Reply, SEQUENCES},
 };
+use crate::firmware::Leds;
 use std::ops::Range;
 
 const LONGEST_SYSEX: usize = 747;
@@ -17,6 +18,9 @@ pub struct Device {
     pub synced: bool,
     pub drop_next: bool,
     pub counters: Counters,
+    pub version: u8,
+    pub leds: Option<Leds>,
+    pub light_messages: usize,
     dirty: Vec<u32>,
 }
 
@@ -38,6 +42,9 @@ impl Device {
             synced: false,
             drop_next: false,
             counters: Counters::default(),
+            version: wire::LEDS_FROM_VERSION,
+            leds: None,
+            light_messages: 0,
             dirty: vec![0; SIDE],
         }
     }
@@ -46,7 +53,7 @@ impl Device {
         if message == wire::hello() {
             self.synced = true;
             return vec![Reply::Welcome {
-                version: 2,
+                version: self.version,
                 capacity: 16_128,
                 token: self.token,
                 sequence: self.sequence,
@@ -54,6 +61,11 @@ impl Device {
         }
         if message == wire::stats() {
             return vec![Reply::Stats(self.counters)];
+        }
+        if let Some(leds) = wire::read_leds(message) {
+            self.leds = Some(leds);
+            self.light_messages += 1;
+            return Vec::new();
         }
         if std::mem::take(&mut self.drop_next) {
             return Vec::new();

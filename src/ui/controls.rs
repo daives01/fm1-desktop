@@ -1,5 +1,8 @@
 use super::State;
-use crate::firmware::{Input, KEY0};
+use crate::firmware::{
+    Input, KEY0, Led,
+    matrix::{VELOCITY, button_line, key_line},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Button {
@@ -82,7 +85,7 @@ pub const BLOCK: [[Button; 6]; 2] = [
     ],
 ];
 
-const VELOCITY: f32 = 100. / 127.;
+const GLOW: f32 = 0.1;
 
 #[derive(Default)]
 pub struct Typing(Vec<(&'static str, Control)>);
@@ -128,11 +131,22 @@ impl Control {
 }
 
 impl State {
-    pub fn key_pitch(&self, k: i32) -> i32 {
-        KEY0 + 12 * self.panel.octave + k
+    pub fn key_pitch(k: i32) -> i32 {
+        KEY0 + k
     }
-    pub fn key_lit(&self, k: i32) -> bool {
-        self.lit(Control::Key(k))
+    pub fn key_down(&self, k: i32) -> bool {
+        self.down(Control::Key(k))
+    }
+    pub fn light(&self, control: Control) -> f32 {
+        let line = match control {
+            Control::Key(k) => key_line(k),
+            Control::Button(id) => button_line(id),
+        };
+        match line.map(|line| self.player.leds[usize::from(line)]) {
+            Some(Led::Lit) => 1.,
+            Some(Led::Glow) => GLOW,
+            _ => 0.,
+        }
     }
     pub fn key(&mut self, k: i32, down: bool) {
         self.hold(Control::Key(k), down);

@@ -5,7 +5,7 @@ JIELI_TOOLCHAIN="${JIELI_TOOLCHAIN:-$tools/jieli-toolchain}"
 AC79_SDK="${AC79_SDK:-$tools/ac79-sdk}"
 PYTHON="${PYTHON:-$tools/venv/bin/python3}"
 work="${1:?Usage: build-receiver.sh EMPTY_DIR [VERSION]}"
-version="${2:-0.10}"
+version="${2:-0.9.1}"
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 git clone --quiet https://github.com/zvenson/vibe-link "$work"
 git -C "$work" checkout --quiet 4adc7e9

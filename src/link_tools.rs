@@ -7,7 +7,7 @@
 use crate::{
     catalog,
     cli::{ms, play},
-    firmware::{BLOCK, Firmware, Host},
+    firmware::{BLOCK, Firmware, Host, LINES, Led},
     link::{
         Frame, PIXELS, SIDE, codec, legacy,
         sim::Device,
@@ -196,8 +196,12 @@ pub fn trace(args: &[String]) -> Result<()> {
     };
     exchange(&mut stream, at, &mut schedule);
     schedule.push(format!("{}:{}", at + 100, hex(&wire::stats())));
-    for frame in &frames {
+    for (i, frame) in frames.iter().enumerate() {
         at += if marks.is_empty() { 200 } else { 120 };
+        let mut leds = [Led::Off; LINES];
+        leds[i % LINES] = Led::Lit;
+        leds[(i + 7) % LINES] = Led::Glow;
+        stream.leds(leds);
         stream.frame(frame.clone(), now);
         exchange(&mut stream, at, &mut schedule);
         marks.push(at.to_string());

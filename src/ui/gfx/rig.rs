@@ -1,7 +1,7 @@
 use super::{
     super::{
         State,
-        controls::{BLOCK, Button},
+        controls::{BLOCK, Button, Control},
         finish::{FINISHES, c, shade},
         scene::{self, mm},
     },
@@ -205,8 +205,8 @@ impl Rig {
             } else {
                 scene::NATURAL_PX
             };
-            let lit = s.key_lit(k);
-            let down = press((2, k), if lit { scene::TRAVEL } else { 0. }, &mut step);
+            let held = s.key_down(k);
+            let down = press((2, k), if held { scene::TRAVEL } else { 0. }, &mut step);
             let mut key = Part::new(
                 if sharp { SHARP } else { NATURAL },
                 [mm(x), mm(y), -down],
@@ -215,7 +215,7 @@ impl Rig {
                 0.62,
             );
             key.p0 = [mm(x), mm(y), mm(size[0]), mm(size[1])];
-            key.mat[2] = f32::from(u8::from(lit));
+            key.mat[2] = s.light(Control::Key(k));
             key.p2 = [1., 0., 0., 0.];
             parts.push(key);
         }
@@ -349,7 +349,7 @@ fn button(
     };
     let down = press((1, b as i32), target);
     let mut part = Part::new(mesh, [at[0], at[1], -down], 2., rubber, 0.6);
-    part.mat[2] = f32::from(u8::from(s.button_pressed(b)));
+    part.mat[2] = s.light(Control::Button(b.id()));
     part.p2 = [0., 1., 0., 0.];
     part
 }

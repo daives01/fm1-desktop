@@ -3,7 +3,7 @@ use crate::au_install;
 use crate::{
     bridge, catalog,
     diag::Diag,
-    firmware::{self, Input},
+    firmware::{self, Input, LINES, Led, Leds},
     hub, link,
     midi::{Echo, Midi},
     paths,
@@ -81,6 +81,7 @@ struct Player {
     device_pixels: Pixels,
     has_device: bool,
     has_frame: bool,
+    leds: Leds,
     cuts: u64,
     notes: Vec<Note>,
 }
@@ -90,7 +91,6 @@ struct Panel {
     pressed: Option<controls::Button>,
     notes: Vec<(f64, controls::Control)>,
     held: Vec<controls::Control>,
-    octave: i32,
     master: u8,
     angles: [f32; 7],
     wheel: [f32; 7],
@@ -136,6 +136,7 @@ impl Player {
     fn clear(&mut self) {
         self.has_frame = false;
         self.has_device = false;
+        self.leds = [Led::Off; LINES];
         self.cuts = 0;
         self.status = Status::new(Tone::Idle, "Stopped");
     }
@@ -161,6 +162,10 @@ impl Player {
             self.pixels
                 .set(firmware::WIDTH as u32, firmware::HEIGHT as u32, rgba);
             self.has_frame = true;
+        }
+        if let Some(leds) = updates.leds {
+            changed = true;
+            self.leds = leds;
         }
         if let Some(rgba) = updates.device {
             changed = true;
@@ -224,6 +229,7 @@ impl State {
                 device_pixels: Pixels::new(),
                 has_device: false,
                 has_frame: false,
+                leds: [Led::Off; LINES],
                 cuts: 0,
                 notes: Vec::new(),
             },
@@ -232,7 +238,6 @@ impl State {
                 pressed: None,
                 notes: Vec::new(),
                 held: Vec::new(),
-                octave: 0,
                 master: 127,
                 angles: [0.; 7],
                 wheel: [0.; 7],
@@ -503,7 +508,7 @@ impl State {
             self.panel.held.push(control);
         }
     }
-    fn lit(&self, control: controls::Control) -> bool {
+    fn down(&self, control: controls::Control) -> bool {
         self.panel.held.contains(&control) || self.panel.notes.iter().any(|&(_, c)| c == control)
     }
     fn turn(&mut self, id: usize, steps: i32) {
@@ -529,17 +534,10 @@ impl State {
             }
         };
         match echo {
-            Echo::Note(note, down) => {
-                let key = note - firmware::KEY0 - 12 * self.panel.octave;
-                if (0..27).contains(&key) {
-                    press(controls::Control::Key(key), down);
-                }
-            }
             Echo::Turn(id, steps) => self.spin(id, steps),
             Echo::Key(id, down) => press(controls::Control::Key(id), down),
             Echo::Button(id, down) => press(controls::Control::Button(id), down),
             Echo::Master(value) => self.panel.master = value,
-            Echo::Octave(octave) => self.panel.octave = octave.clamp(-2, 2),
             Echo::Reset => self.panel.release(),
         }
     }
@@ -847,9 +845,14 @@ pub fn run() {
             ("fixture", |s| scene(s, Some(SYNTH))),
             ("keylit", |s| {
                 scene(s, Some(SYNTH));
-                s.panel.octave = 1;
                 s.panel.held.push(controls::Control::Key(9));
                 s.panel.held.push(controls::Control::Key(1));
+                for line in [14, 21, 28, 35] {
+                    s.player.leds[line] = Led::Glow;
+                }
+                for line in [8, 15, 23] {
+                    s.player.leds[line] = Led::Lit;
+                }
                 s.panel
                     .held
                     .push(controls::Control::Button(controls::Button::Save.id()));

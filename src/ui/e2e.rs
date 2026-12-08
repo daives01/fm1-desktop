@@ -1,6 +1,6 @@
 use super::{
     State,
-    controls::{BLOCK, Button},
+    controls::{BLOCK, Button, Control},
     scene::KNOBS,
 };
 use crate::{catalog::Entry, diag, fs, hub, paths, session::Tone};
@@ -385,4 +385,36 @@ fn a_beat_programmed_on_the_panel_plays_again_after_reopening() {
     bench.wait_until(22.);
     bench.reopen();
     beat(&mut bench, "after reopening");
+}
+
+#[test]
+fn the_panel_lights_up_as_sloop_lights_the_fm1() {
+    let mut bench = Bench::boot();
+    let keys = |bench: &Bench, lit: bool| -> Vec<i32> {
+        (0..27)
+            .filter(|&k| {
+                let light = bench.s.light(Control::Key(k));
+                if lit {
+                    light == 1.
+                } else {
+                    light > 0. && light < 1.
+                }
+            })
+            .collect()
+    };
+    let home = Control::Button(Button::Home.id());
+    assert_eq!(bench.s.light(home), 1., "HOME on SLOOP's home page");
+    assert_eq!(keys(&bench, false), [0; 0], "the synth track marks no keys");
+    bench.turn("ALGORITHM", 3);
+    assert_eq!(
+        keys(&bench, false),
+        [0, 7, 14, 21],
+        "the drum track's kit marks"
+    );
+    bench.s.key(3, true);
+    bench.wait(0.2);
+    assert_eq!(keys(&bench, true), [3], "a held key");
+    bench.s.key(3, false);
+    bench.wait(0.3);
+    assert_eq!(keys(&bench, true), [0; 0]);
 }

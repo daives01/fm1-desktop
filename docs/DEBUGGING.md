@@ -78,6 +78,7 @@ Every line has `t` (seconds on the session clock: virtual in `run`, since the en
 | `stats` | `seconds`, `blocks`, `p50_ms`, `p95_ms`, `max_ms` (firmware time per 128-frame block), `underruns` (CoreAudio callbacks that ran short), `peak`, `rms`, `draws`, `frames` (draws that changed the screen) | Each second of session time, and at the end of a run |
 | `frame` | `hash` (FNV-1a of the RGB565 screen), `draws` (draws since the previous change) | The screen changes |
 | `input` | `input` (script form, without `at`) | An input reaches the firmware. MIDI clock and active sensing are left out |
+| `leds` | `lit`, `glow` (FM-1 matrix lines: 0–13 the buttons, 14–40 the keys F3–G5) | The panel's lights change; they go to the on-screen panel and, from receiver version 3, to the FM-1 |
 | `panic` | | Held notes and controls are released (unplug, queue overflow) |
 | `record` | `op` (`start`, `stop`), `path`, `frames`, `seconds` | A recording (the Record button, ⌘R) opens its WAV (`start`, at the first sound when "Start on first sound" is on) or is finalized (`stop`: stopped, firmware stopped or switched, audio device lost). `frames` and `seconds` are zero on `start` |
 | `link` | `device`, `protocol` (`probing`, `frames`, `stock`), `shown`, `bytes`, `resyncs`, `latency_ms`, `receiver` (0.9 counters) | The Link mirror connects, changes protocol, or at most once a second while its counters move |

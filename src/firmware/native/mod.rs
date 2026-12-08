@@ -1,7 +1,7 @@
 mod flash;
 mod panel;
 
-use super::{BLOCK, HEIGHT, Host, Input, Picture, WIDTH, ms};
+use super::{BLOCK, HEIGHT, Host, Input, LINES, Led, Leds, Picture, WIDTH, ms};
 use crate::{
     diag::{Diag, Event},
     link::SIDE as LINK_SIDE,
@@ -28,6 +28,8 @@ const CLOCK_MHZ: u64 = 240;
 const SLICE: u32 = 20_000;
 const SLICES: usize = 4_000;
 const SCREEN_SIDE: usize = 320;
+const LIT: f32 = 0.05;
+const GLOW: f32 = 0.001;
 
 pub struct Native {
     machine: Machine,
@@ -146,6 +148,7 @@ impl Native {
         Ok(Picture {
             screen: self.screen.clone(),
             link,
+            leds: leds(self.machine.soc.periph.led_shown()),
         })
     }
 
@@ -215,6 +218,18 @@ impl Native {
         }
         self.console = console.len();
     }
+}
+
+fn leds(shown: [f32; LINES]) -> Leds {
+    shown.map(|fraction| {
+        if fraction >= LIT {
+            Led::Lit
+        } else if fraction >= GLOW {
+            Led::Glow
+        } else {
+            Led::Off
+        }
+    })
 }
 
 pub fn check(bytes: &[u8]) -> Result<()> {

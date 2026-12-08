@@ -208,8 +208,8 @@ pub fn key(k: i32, s: &State, w: f32, h: f32) -> El {
             let ink = ca(super::finish::FINISHES[s.look.finish].legend, 0.55);
             hint(s, l, w * 0.36, ink)
         }))
-        .label(note_name(s.key_pitch(k)))
-        .checked(s.key_lit(k))
+        .label(note_name(State::key_pitch(k)))
+        .checked(s.key_down(k))
         .on_drag(move |s: &mut State, d, _| match d.phase {
             Phase::Down => s.key(k, true),
             Phase::Up => s.key(k, false),

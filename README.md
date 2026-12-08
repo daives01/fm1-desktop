@@ -2,7 +2,7 @@
 
 # FM-1 Desktop
 
-An Apple Silicon macOS player for FM-1 firmware: the native `.fwsc` packages the hardware itself runs, on the embedded fm1-emu emulator. It runs firmware and audio on the Mac, mirrors the screen to an FM-1 running SLOOP Desktop (still a full SLOOP groovebox on its own) so the device's keys and knobs play it, and plays inside MainStage and Logic through an Audio Unit. The native window uses Rune and Metal. See [the compatibility and benchmark notes](docs/COMPATIBILITY.md).
+An Apple Silicon macOS player for FM-1 firmware: the native `.fwsc` packages the hardware itself runs, on the embedded fm1-emu emulator. It runs firmware and audio on the Mac, mirrors the screen to an FM-1 running SLOOP Desktop (still a full SLOOP groovebox on its own) so the device is its panel, keys, knobs and lights, and plays inside MainStage and Logic through an Audio Unit. The native window uses Rune and Metal. See [the compatibility and benchmark notes](docs/COMPATIBILITY.md).
 
 ## Run
 
@@ -12,7 +12,7 @@ Open `dist/FM-1 Desktop.app` after packaging. On the first launch with an empty 
 
 - The on-screen panel is the FM-1's: every key, button and knob reaches the firmware as the hardware's own key matrix and encoders. Play the on-screen keys or the Mac's keyboard in Ableton's layout: hold **A W S E D F T G Y H U J K O L P ; '** to play keys and **Z**/**X** to press OCT− / OCT+. Press **1**–**7** to pick a knob (1–4 are KNOB1–4, then SELECT, PRESETS and ALGORITHM) and **↑**/**↓** to turn it. Without an FM-1 connected, the keys and knobs show these letters and numbers. Any CoreMIDI controller plays notes too. **Stop firmware** controls the desktop session.
 - **Record** (or ⌘R) saves exactly what the firmware renders as a stereo WAV (24-bit or 32-bit float) to `~/Downloads` by default; the folder, format and whether the file starts at the first sound are under Recording in the options menu.
-- With SLOOP Desktop, the FM-1 Desktop Connector or stock Link running on the FM-1, connect it via USB and keep **Link mirror** on (the default; the app remembers the setting). The app sends the firmware's 240 × 240 screen 1:1. SLOOP Desktop and the connector receive whole frames over the [Link frames protocol](docs/COMPATIBILITY.md#link-frames-receivers-08-to-010); stock Link falls back to the stock 128-byte packets.
+- With SLOOP Desktop, the FM-1 Desktop Connector or stock Link running on the FM-1, connect it via USB and keep **Link mirror** on (the default; the app remembers the setting). The app sends the firmware's 240 × 240 screen 1:1. SLOOP Desktop and the connector receive whole frames over the [Link frames protocol](docs/COMPATIBILITY.md#link-frames-receivers-08-to-091); stock Link falls back to the stock 128-byte packets.
 - The offline library and saved files are in `~/Library/Application Support/FM-1 Desktop`. Set `FM1_HOME` before launch to use a separate library and state. State is isolated by firmware content (or by Hub id for Hub installs, so updates keep it).
 
 ### Build and package
@@ -87,7 +87,7 @@ The first command runs tests, replays SLOOP and AMB-1 from the Hub (downloaded i
 
 ## Physical validation
 
-Flash SLOOP Desktop or the FM-1 Desktop Connector (see [the compatibility notes](docs/COMPATIBILITY.md#link-frames-receivers-08-to-010)), then run `fm1-desktop link-check /path/to/Firmware.fwsc` with the FM-1 connected. It reports the handshake, a full-screen test card, small-change latency and animation rate as acknowledged by the device. Then enable the mirror in the app, switch between firmware and play while the screen repaints. The menu shows the protocol and the latest time to screen. Record the Link revision and FM-1 hardware variant with any results.
+Flash SLOOP Desktop or the FM-1 Desktop Connector (see [the compatibility notes](docs/COMPATIBILITY.md#link-frames-receivers-08-to-091)), then run `fm1-desktop link-check /path/to/Firmware.fwsc` with the FM-1 connected. It reports the handshake, a full-screen test card, small-change latency and animation rate as acknowledged by the device. Then enable the mirror in the app, switch between firmware and play while the screen repaints. The menu shows the protocol and the latest time to screen. Record the Link revision and FM-1 hardware variant with any results.
 
 ## License
 

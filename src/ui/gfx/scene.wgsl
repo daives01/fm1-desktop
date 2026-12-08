@@ -211,6 +211,7 @@ fn fs_main(in: Vout) -> @location(0) vec4f {
         s.rough = mix(s.rough, 0.55, d.a);
         s.ao = mix(1.0, 0.55, clamp(-in.world.z / 28.6, 0.0, 1.0) * (1.0 - top));
     } else if id == 2 {
+        let light = clamp(in.mat.z, 0.0, 1.0);
         let fine = noise(in.local.xy * 40.0);
         s.rough = clamp(s.rough + (fine - 0.5) * 0.05, 0.0, 1.0);
         let d = device_decal_at(mm) * top;
@@ -222,17 +223,13 @@ fn fs_main(in: Vout) -> @location(0) vec4f {
             let y1 = -size.y * 0.5 + size.y * 0.44;
             let inside = (1.0 - smoothstep(strip_w * 0.7, strip_w, abs(in.local.x)))
                 * smoothstep(y0, y0 + 0.3, in.local.y) * (1.0 - smoothstep(y1 - 0.3, y1, in.local.y)) * top;
-            if in.mat.z > 0.5 {
-                s.emit += vec3f(1.0, 0.86, 0.72) * 3.2 * inside;
-                s.albedo = mix(s.albedo, vec3f(1.0, 0.95, 0.9), inside);
-            } else {
-                s.albedo = mix(s.albedo, s.albedo * 0.25, inside);
-                s.rough = mix(s.rough, 0.3, inside);
-            }
+            let lit = mix(s.albedo, vec3f(1.0, 0.95, 0.9), inside);
+            let dark = mix(s.albedo, s.albedo * 0.25, inside);
+            s.emit += vec3f(1.0, 0.86, 0.72) * 3.2 * inside * light;
+            s.albedo = mix(dark, lit, light);
+            s.rough = mix(mix(s.rough, 0.3, inside), s.rough, light);
         }
-        if in.mat.z > 0.5 {
-            s.emit += vec3f(1.0, 0.93, 0.82) * 2.4 * d.a + in.albedo.rgb * 0.04;
-        }
+        s.emit += (vec3f(1.0, 0.93, 0.82) * 2.4 * d.a + in.albedo.rgb * 0.04) * light;
     } else if id == 3 {
         let r = in.p2.x;
         let ang = atan2(in.local.y, in.local.x);

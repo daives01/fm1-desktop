@@ -1,4 +1,5 @@
 use super::codec::Update;
+use crate::firmware::{LINES, Led, Leds};
 
 const HEADER: [u8; 4] = [0xf0, 0x7d, 0x56, 0x4c];
 const END: u8 = 0xf7;
@@ -9,6 +10,8 @@ const ACK: u8 = 0x0b;
 const LCD_CLOCK: u8 = 0x0c;
 const SHOWN: u8 = 0x0d;
 const STATS: u8 = 0x0e;
+const LEDS: u8 = 0x0f;
+pub const LEDS_FROM_VERSION: u8 = 3;
 const COUNTERS: usize = 10;
 pub const SEQUENCES: u16 = 1 << 14;
 const ENVELOPE: usize = HEADER.len() + 7 + 3 + 1;
@@ -97,6 +100,28 @@ pub fn hello() -> Vec<u8> {
 
 pub fn stats() -> Vec<u8> {
     message(STATS, &[])
+}
+
+pub fn leds(leds: &Leds) -> Vec<u8> {
+    message(LEDS, &leds.map(|led| led as u8))
+}
+
+pub fn read_leds(message: &[u8]) -> Option<Leds> {
+    let body = message.strip_prefix(&HEADER)?.strip_suffix(&[END])?;
+    let (&LEDS, looks) = body.split_first()? else {
+        return None;
+    };
+    let looks: &[u8; LINES] = looks.try_into().ok()?;
+    let mut leds = [Led::Off; LINES];
+    for (led, &look) in leds.iter_mut().zip(looks) {
+        *led = match look {
+            0 => Led::Off,
+            1 => Led::Glow,
+            2 => Led::Lit,
+            _ => return None,
+        };
+    }
+    Some(leds)
 }
 
 pub fn lcd_clock(divider: u8) -> Vec<u8> {

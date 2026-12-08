@@ -8,7 +8,7 @@ pub use watch::{Watch, Window};
 
 use crate::fs;
 use crate::{
-    firmware::Input,
+    firmware::{Input, Led, Leds},
     link::{Protocol, Stats},
     session::{Status, Tone},
 };
@@ -58,6 +58,7 @@ pub enum Event<'a> {
         draws: u64,
     },
     Input(Input),
+    Leds(&'a Leds),
     Panic,
     Record {
         op: &'static str,
@@ -301,6 +302,7 @@ impl Event<'_> {
             Event::Stats(_) => "stats",
             Event::Frame { .. } => "frame",
             Event::Input(_) => "input",
+            Event::Leds(_) => "leds",
             Event::Panic => "panic",
             Event::Record { .. } => "record",
             Event::Link { .. } => "link",
@@ -332,6 +334,14 @@ impl Event<'_> {
             Event::Stats(window) => window.json(),
             Event::Frame { hash, draws } => json!({ "hash": hex(*hash), "draws": draws }),
             Event::Input(input) => json!({ "input": input_json(*input) }),
+            Event::Leds(leds) => {
+                let lines = |look| {
+                    (0..leds.len())
+                        .filter(|&line| leds[line] == look)
+                        .collect::<Vec<_>>()
+                };
+                json!({ "lit": lines(Led::Lit), "glow": lines(Led::Glow) })
+            }
             Event::Panic => json!({}),
             Event::Record {
                 op,

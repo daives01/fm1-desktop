@@ -7,6 +7,7 @@ pub mod wire;
 pub use codec::{PIXELS, SIDE};
 pub use stream::Stats;
 
+use crate::firmware::Leds;
 use std::sync::Arc;
 use stream::Stream;
 use web_time::Instant;
@@ -14,9 +15,16 @@ use wire::Reply;
 
 pub type Frame = Arc<[u16]>;
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum Mirror {
+    Frame(Frame),
+    Leds(Leds),
+}
+
 pub struct Display {
     mode: Mode,
     frame: Option<Frame>,
+    leds: Option<Leds>,
 }
 
 enum Mode {
@@ -29,6 +37,7 @@ impl Default for Display {
         Self {
             mode: Mode::Frames(Box::default()),
             frame: None,
+            leds: None,
         }
     }
 }
@@ -64,6 +73,9 @@ impl Display {
                 if let Some(frame) = &self.frame {
                     stream.frame(frame.clone(), Instant::now());
                 }
+                if let Some(leds) = self.leds {
+                    stream.leds(leds);
+                }
                 self.mode = Mode::Frames(Box::new(stream));
             }
         }
@@ -75,6 +87,13 @@ impl Display {
             Mode::Frames(stream) => stream.frame(frame.clone(), now),
         }
         self.frame = Some(frame);
+    }
+
+    pub fn leds(&mut self, leds: Leds) {
+        if let Mode::Frames(stream) = &mut self.mode {
+            stream.leds(leds);
+        }
+        self.leds = Some(leds);
     }
 
     pub fn receive(&mut self, reply: Reply, now: Instant) {
