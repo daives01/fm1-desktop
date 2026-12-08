@@ -1,11 +1,10 @@
-use crate::firmware::Input;
+use crate::firmware::{Input, KEYS as NOTE_KEYS};
 use fm1_soc::{Action, machine::Machine};
 
 const KEY_MIN_MS: u64 = 100;
 const KEYS: usize = 41;
 const ENCODERS: usize = 7;
 const NOTE_KEY0: i32 = 14;
-const NOTE_KEYS: i32 = 27;
 const ADC_MASTER: u8 = 4;
 
 pub struct Panel {

@@ -12,6 +12,8 @@ use web_time::Instant;
 pub const WIDTH: usize = 480;
 pub const HEIGHT: usize = 320;
 pub const BLOCK: usize = 128;
+pub const KEYS: i32 = 27;
+pub const KEY0: i32 = 53;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Input {

@@ -1,5 +1,5 @@
 use super::State;
-use crate::firmware::Input;
+use crate::firmware::{Input, KEY0};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Button {
@@ -82,7 +82,6 @@ pub const BLOCK: [[Button; 6]; 2] = [
     ],
 ];
 
-pub const KEY0: i32 = 53;
 const VELOCITY: f32 = 100. / 127.;
 
 #[derive(Default)]

@@ -91,6 +91,65 @@ fn link_octave(bytes: &[u8]) -> Option<i32> {
     }
 }
 
+struct Controller {
+    octave: i32,
+    held: [Option<i32>; 128],
+}
+
+impl Controller {
+    fn new() -> Self {
+        Self {
+            octave: 0,
+            held: [None; 128],
+        }
+    }
+
+    fn translate(&mut self, bytes: &[u8]) -> Vec<firmware::Input> {
+        if let Some(octave) = link_octave(bytes) {
+            return self.shift(octave.clamp(-2, 2));
+        }
+        if let Some(key) = self.key(bytes) {
+            return vec![key];
+        }
+        translate(bytes, true).into_iter().collect()
+    }
+
+    fn shift(&mut self, octave: i32) -> Vec<firmware::Input> {
+        let id = if octave > self.octave { 8 } else { 7 };
+        let taps = (octave - self.octave).unsigned_abs() as usize;
+        self.octave = octave;
+        [true, false]
+            .repeat(taps)
+            .into_iter()
+            .map(|down| firmware::Input::Button { id, down })
+            .collect()
+    }
+
+    fn key(&mut self, bytes: &[u8]) -> Option<firmware::Input> {
+        let [status, note, velocity] = *bytes else {
+            return None;
+        };
+        let down = match status {
+            0x90 => velocity > 0,
+            0x80 => false,
+            _ => return None,
+        };
+        let held = self.held.get_mut(usize::from(note))?;
+        let id = if down {
+            let id = i32::from(note) - firmware::KEY0 - 12 * self.octave;
+            *held = Some(id).filter(|id| (0..firmware::KEYS).contains(id));
+            (*held)?
+        } else {
+            held.take()?
+        };
+        Some(firmware::Input::Key {
+            id,
+            down,
+            velocity: f32::from(velocity.max(1)) / 127.,
+        })
+    }
+}
+
 pub fn translate(bytes: &[u8], from_link: bool) -> Option<firmware::Input> {
     if bytes.first().is_none_or(|b| *b == 0xf0) {
         return None;
@@ -123,6 +182,7 @@ pub enum Echo {
     Turn(usize, i32),
     Button(i32, bool),
     Note(i32, bool),
+    Key(i32, bool),
     Master(u8),
     Octave(i32),
     Reset,
@@ -133,13 +193,13 @@ pub fn echo(input: firmware::Input) -> Option<Echo> {
     match input {
         Input::Encoder { id, steps } => Some(Echo::Turn(usize::try_from(id).ok()?, steps as i32)),
         Input::Button { id, down } => Some(Echo::Button(id, down)),
+        Input::Key { id, down, .. } => Some(Echo::Key(id, down)),
         Input::Master(value) => Some(Echo::Master(value)),
         Input::Midi([status, note, velocity]) => match status & 0xf0 {
             0x90 => Some(Echo::Note(i32::from(note), velocity > 0)),
             0x80 => Some(Echo::Note(i32::from(note), false)),
             _ => None,
         },
-        _ => None,
     }
 }
 
@@ -423,12 +483,21 @@ impl<P: Ports> Hub<P> {
             let commands = self.commands.clone();
             let route = self.route.clone();
             let echoes = self.echoes.clone();
+            let mut controller = Controller::new();
             let received = move |bytes: &[u8]| {
                 if link && let Some(reply) = wire::parse(bytes) {
                     let _ = commands.send(Command::Reply(source.clone(), reply));
-                } else if link && let Some(octave) = link_octave(bytes) {
+                    return;
+                }
+                if link && let Some(octave) = link_octave(bytes) {
                     echoes.send(Echo::Octave(octave));
-                } else if let Some(event) = translate(bytes, link) {
+                }
+                let events = if link {
+                    controller.translate(bytes)
+                } else {
+                    translate(bytes, false).into_iter().collect()
+                };
+                for event in events {
                     if let Some(controls) = route.lock().unwrap().as_ref() {
                         controls.deliver(event);
                     }
@@ -513,6 +582,36 @@ mod tests {
         assert!(is_link("VIBE FM Link (emu)"));
         assert!(is_link("SLOOP Desktop"));
         assert!(!is_link("IAC Driver Bus 1"));
+    }
+
+    #[test]
+    fn link_keys_press_the_panel_keys_across_octaves() {
+        let mut link = Controller::new();
+        let key = |id, down, velocity: u8| Input::Key {
+            id,
+            down,
+            velocity: f32::from(velocity) / 127.,
+        };
+        let taps = |id| [true, false].map(|down| Input::Button { id, down });
+        assert_eq!(link.translate(&[0xb0, 58, 66]), [taps(8), taps(8)].concat());
+        assert_eq!(
+            link.translate(&[0x90, 53 + 24 + 5, 100]),
+            [key(5, true, 100)]
+        );
+        assert_eq!(link.translate(&[0xb0, 58, 65]), taps(7));
+        assert_eq!(link.translate(&[0x80, 53 + 24 + 5, 0]), [key(5, false, 1)]);
+        assert_eq!(
+            link.translate(&[0x90, 53 + 12 + 26, 100]),
+            [key(26, true, 100)]
+        );
+        assert_eq!(
+            link.translate(&[0x90, 53 + 12 + 27, 100]),
+            [Input::midi(&[0x90, 92, 100])]
+        );
+        assert_eq!(
+            link.translate(&[0x91, 60, 100]),
+            [Input::midi(&[0x91, 60, 100])]
+        );
     }
 
     #[test]

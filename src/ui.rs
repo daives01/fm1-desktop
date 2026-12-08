@@ -530,12 +530,13 @@ impl State {
         };
         match echo {
             Echo::Note(note, down) => {
-                let key = note - controls::KEY0 - 12 * self.panel.octave;
+                let key = note - firmware::KEY0 - 12 * self.panel.octave;
                 if (0..27).contains(&key) {
                     press(controls::Control::Key(key), down);
                 }
             }
             Echo::Turn(id, steps) => self.spin(id, steps),
+            Echo::Key(id, down) => press(controls::Control::Key(id), down),
             Echo::Button(id, down) => press(controls::Control::Button(id), down),
             Echo::Master(value) => self.panel.master = value,
             Echo::Octave(octave) => self.panel.octave = octave.clamp(-2, 2),

@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     diag::{self, Event, Watch},
-    firmware::{self, BLOCK, Firmware, Input},
+    firmware::{self, BLOCK, Firmware, Input, KEYS},
     link::Frame,
 };
 use anyhow::Result;
@@ -18,7 +18,6 @@ const DRAW_EVERY: Duration = Duration::from_micros(16_667);
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 const BLOCKS_PER_TURN: usize = 4;
 const LONGEST_CATCH_UP: Duration = Duration::from_millis(24);
-const KEYS: i32 = 27;
 const BUTTONS: i32 = 25;
 
 pub type Display = Box<dyn Fn(Frame) + Send>;
