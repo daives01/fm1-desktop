@@ -58,8 +58,8 @@ Download `FM-1-Desktop-VERSION.dmg` from [Releases](https://github.com/daives01/
 ### Releasing
 
 ```sh
-# unsigned local test: produces dist/release/FM-1-Desktop-0.1.0.dmg and SHA256SUMS
-scripts/release.sh 0.1.0
+# unsigned local test: produces dist/release/FM-1-Desktop-0.1.1.dmg and SHA256SUMS
+scripts/release.sh 0.1.1
 
 # a draft GitHub release with SLOOP Desktop attached (add SIGN_ID and NOTARY_PROFILE to sign and notarize)
 scripts/build-sloop-desktop.sh "$(mktemp -d)/sloop"

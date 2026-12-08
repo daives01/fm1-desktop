@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.1 - 2026-12-08
 
 - FM-1 Desktop runs in the browser at https://fm1.daniel-ives.com (WebGPU, Web Audio, Web MIDI). See "Play in the browser" in the README for what differs from the Mac app.
 - A first launch with an empty library gets SLOOP from the Firmware Hub and inserts it.
@@ -12,6 +12,7 @@
 - The FM-1 Desktop Connector and stock Link are no longer supported: the mirror needs SLOOP Desktop, which is SLOOP whenever it is not mirroring.
 - A MIDI controller's notes reach the firmware's MIDI input, as on the hardware, and no longer press the window's keys. The `leds` event reports the lights.
 - While the Audio Unit is attached, the firmware takes MIDI only from the host, so a controller both the host and the app hear no longer plays twice. Switching firmware releases every held note and line.
+- The Audio Unit's version now follows the app's (0.1.1), so MainStage and Logic re-read it after an update. MainStage had kept a description from before 0.1.0's single stereo bus and offered Multi-Output layouts that don't play.
 - When the firmware stops or halts, the mirror stops too, and the FM-1 returns to SLOOP 3 s later instead of showing the last frame.
 - The screen is the FM-1's own 240 × 240 picture everywhere: the window, the Audio Unit's window and `run`'s PNGs (they were a 480 × 320 letterbox).
 - A key or button tapped faster than the emulator scans is held for 30 ms instead of 100 ms, so quick repeated taps keep up.
