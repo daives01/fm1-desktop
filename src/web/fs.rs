@@ -13,8 +13,10 @@ use web_time::SystemTime;
 extern "C" {
     #[wasm_bindgen(catch)]
     async fn load_all() -> Result<JsValue, JsValue>;
-    fn put(key: &str, bytes: &[u8], modified: f64);
-    fn remove(key: &str);
+    fn watch(flush: &js_sys::Function) -> bool;
+    fn schedule(delay: u32);
+    fn commit(changes: &js_sys::Array) -> js_sys::Promise;
+    fn warning(message: &str);
 }
 
 struct Node {
@@ -27,7 +29,7 @@ struct Disk {
     files: BTreeMap<PathBuf, Node>,
     dirs: BTreeSet<PathBuf>,
     dirty: BTreeSet<PathBuf>,
-    scheduled: bool,
+    writable: bool,
 }
 
 thread_local! {
@@ -36,6 +38,10 @@ thread_local! {
 
 fn with<T>(f: impl FnOnce(&mut Disk) -> T) -> T {
     DISK.with(|disk| f(&mut disk.borrow_mut()))
+}
+
+pub fn writable() -> bool {
+    with(|disk| disk.writable)
 }
 
 fn clean(path: &Path) -> PathBuf {
@@ -71,17 +77,13 @@ impl Disk {
     }
 
     fn touch(&mut self, path: PathBuf) {
-        self.dirty.insert(path);
-        if !self.scheduled {
-            self.scheduled = true;
-            let flush = Closure::once_into_js(persist);
-            if let Some(window) = web_sys::window() {
-                let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-                    flush.unchecked_ref(),
-                    250,
-                );
-            }
+        if !self.writable || path.extension().is_some_and(|ext| ext == "wav") {
+            return;
         }
+        if self.dirty.is_empty() {
+            schedule(250);
+        }
+        self.dirty.insert(path);
     }
 
     fn store(&mut self, path: PathBuf, bytes: Vec<u8>) {
@@ -100,32 +102,61 @@ impl Disk {
 }
 
 fn persist() {
-    let (writes, removes) = with(|disk| {
-        disk.scheduled = false;
-        let mut writes = Vec::new();
-        let mut removes = Vec::new();
-        for path in std::mem::take(&mut disk.dirty) {
-            match disk.files.get(&path) {
-                Some(node) => writes.push((path, node.bytes.borrow().clone(), node.modified)),
-                None => removes.push(path),
+    let changes = js_sys::Array::new();
+    let dirty = with(|disk| {
+        for path in &disk.dirty {
+            let entry = js_sys::Array::of1(&JsValue::from_str(&path.to_string_lossy()));
+            if let Some(node) = disk.files.get(path) {
+                entry.push(&js_sys::Uint8Array::from(node.bytes.borrow().as_slice()));
+                entry.push(&to_millis(node.modified).into());
+            }
+            changes.push(&entry);
+        }
+        std::mem::take(&mut disk.dirty)
+    });
+    if dirty.is_empty() {
+        return;
+    }
+    let result = commit(&changes);
+    wasm_bindgen_futures::spawn_local(async move {
+        match wasm_bindgen_futures::JsFuture::from(result).await {
+            Ok(_) if with(|disk| disk.dirty.is_empty()) => warning(""),
+            Ok(_) => (),
+            Err(error) => {
+                with(|disk| {
+                    if disk.dirty.is_empty() {
+                        schedule(3000);
+                    }
+                    disk.dirty.extend(dirty);
+                });
+                warning(&format!(
+                    "Changes are unsaved. Retrying… {}",
+                    super::js_error(error)
+                ));
             }
         }
-        (writes, removes)
     });
-    for (path, bytes, modified) in writes {
-        put(&path.to_string_lossy(), &bytes, to_millis(modified));
-    }
-    for path in removes {
-        remove(&path.to_string_lossy());
-    }
 }
 
 pub async fn load() {
-    let Ok(entries) = load_all().await else {
-        return;
+    let entries = match load_all().await {
+        Ok(entries) => entries,
+        Err(error) => {
+            warning(&format!(
+                "Temporary session. Could not load browser storage. {}",
+                super::js_error(error)
+            ));
+            return;
+        }
     };
+    let flush = Closure::wrap(Box::new(persist) as Box<dyn Fn()>);
+    let writable = watch(flush.as_ref().unchecked_ref());
+    if writable {
+        flush.forget();
+    }
     let entries: js_sys::Array = entries.unchecked_into();
     with(|disk| {
+        disk.writable = writable;
         for entry in entries.iter() {
             let entry: js_sys::Array = entry.unchecked_into();
             let Some(key) = entry.get(0).as_string() else {

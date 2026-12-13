@@ -82,7 +82,12 @@ pub struct Updates {
     pub rgba: Option<Vec<u8>>,
     pub leds: Option<Leds>,
     pub status: Option<Status>,
+}
+
+#[derive(Default)]
+pub struct Reports {
     pub recording: Vec<Note>,
+    pub save_error: Option<String>,
 }
 
 #[derive(Default)]
@@ -118,6 +123,7 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 pub struct Shared {
     updates: Mutex<Updates>,
+    reports: Arc<Mutex<Reports>>,
     wake: Wake,
     diag: Diag,
     pub meters: Meters,
@@ -131,9 +137,12 @@ pub struct Shared {
 }
 
 impl Shared {
-    fn new(wake: Wake, diag: Diag) -> Arc<Self> {
+    fn new(wake: Wake, diag: Diag, previous: Option<&Session>) -> Arc<Self> {
         Arc::new(Self {
             updates: Mutex::default(),
+            reports: previous
+                .map(|s| s.shared.reports.clone())
+                .unwrap_or_default(),
             wake,
             diag,
             meters: Meters::default(),
@@ -156,6 +165,14 @@ impl Shared {
         self.diag.emit(Event::Status(&status));
         self.updates().status = Some(status);
         (self.wake)();
+    }
+
+    fn end(&self) {
+        self.stop.store(true, Relaxed);
+        if matches!(self.record.lock().unwrap().take(), Some(Command::Start(_))) {
+            self.reports.lock().unwrap().recording.push(Note::Cancelled);
+            (self.wake)();
+        }
     }
 
     fn stopped(&self) -> bool {
@@ -233,7 +250,7 @@ impl Session {
         diag: Diag,
     ) -> Self {
         let (tx, rx) = sync_channel(QUEUE);
-        let shared = Shared::new(wake, diag);
+        let shared = Shared::new(wake, diag, previous.as_ref());
         let worker = shared.clone();
         let previous = previous.and_then(Session::detach);
         let thread = thread::spawn(move || work(&path, previous, &worker, &rx, output, display));
@@ -252,7 +269,7 @@ impl Session {
             Some(dir) => Host::open(dir)?,
             None => Host::detached(),
         };
-        let shared = Shared::new(Arc::new(|| {}), diag);
+        let shared = Shared::new(Arc::new(|| {}), diag, None);
         let tape = Tape::default();
         let now = Instant::now();
         let engine = engine(&bytes, host, Box::new(tape.clone()), &shared, now)?;
@@ -325,8 +342,29 @@ impl Session {
         }
     }
 
-    pub fn record(&self, command: Command) {
-        *self.shared.record.lock().unwrap() = Some(command);
+    pub fn record(&self, command: Command) -> bool {
+        let mut pending = self.shared.record.lock().unwrap();
+        if self.shared.stopped() {
+            return false;
+        }
+        if matches!(command, Command::Stop) && matches!(*pending, Some(Command::Start(_))) {
+            *pending = None;
+            drop(pending);
+            self.shared
+                .reports
+                .lock()
+                .unwrap()
+                .recording
+                .push(Note::Cancelled);
+            (self.shared.wake)();
+        } else {
+            *pending = Some(command);
+        }
+        true
+    }
+
+    pub fn reports(&self) -> Reports {
+        std::mem::take(&mut *self.shared.reports.lock().unwrap())
     }
 
     pub fn switch_output(&self, output: Output) {
@@ -336,13 +374,7 @@ impl Session {
     }
 
     pub fn take(&self) -> Updates {
-        let mut updates = self.shared.updates();
-        Updates {
-            rgba: updates.rgba.take(),
-            leds: updates.leds.take(),
-            status: updates.status.take(),
-            recording: std::mem::take(&mut updates.recording),
-        }
+        std::mem::take(&mut *self.shared.updates())
     }
 
     pub fn meters(&self) -> &Meters {
@@ -350,7 +382,7 @@ impl Session {
     }
 
     pub fn cancel(&self) {
-        self.shared.stop.store(true, Relaxed);
+        self.shared.end();
     }
 
     pub fn audio_active(&self) -> bool {
@@ -360,7 +392,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Relaxed);
+        self.shared.end();
         if let Run::Inline { clock, .. } = &mut self.run {
             let _ = clock.save();
         }
@@ -431,7 +463,7 @@ fn work(
         shared.diag.emit(Event::Error(&format!("{e:#}")));
         shared.status(Status::fault(&e));
     }
-    shared.stop.store(true, Relaxed);
+    shared.end();
     session_log::write(format_args!(
         "{name}: worker ended after {:.0} ms",
         ms(run_start)
@@ -525,7 +557,7 @@ impl Offline {
         let began = Instant::now();
         let diag = host.diag().clone();
         let fw = Firmware::boot(bytes, host, sink.rate())?;
-        let shared = Shared::new(Arc::new(|| {}), diag);
+        let shared = Shared::new(Arc::new(|| {}), diag, None);
         let t0 = Instant::now();
         let engine = Engine::new(fw, sink, shared, t0)
             .ready(Status::new(Tone::Running, "Firmware loaded"), began);
@@ -611,8 +643,66 @@ fn run(mut engine: Engine, shared: &Arc<Shared>, rx: &Receiver<Input>) -> Result
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    let began = Instant::now();
-    let result = engine.save();
-    session_log::write(format_args!("Firmware saved in {:.0} ms", ms(began)));
-    result
+    engine.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::firmware::fixture;
+    use std::{fs, sync::mpsc::channel};
+
+    #[test]
+    fn switching_firmware_delivers_the_finished_take_to_the_next_session() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("fm1-switch-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let firmware = dir.join("synth.fwsc");
+        fs::write(&firmware, fixture::SYNTH)?;
+        let path = dir.join("take.wav");
+        let (tx, rx) = channel();
+        let start = |previous| {
+            let tx = tx.clone();
+            Session::start(
+                firmware.clone(),
+                previous,
+                Output::Silent,
+                Box::new(|_| {}),
+                Arc::new(move || {
+                    let _ = tx.send(());
+                }),
+                Diag::default(),
+            )
+        };
+        let first = start(None);
+        assert!(first.record(Command::Start(Request {
+            path: path.clone(),
+            format: Format::Pcm24,
+            wait: true
+        })));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while first.reports().recording.is_empty() {
+            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+        }
+        let second = start(Some(first));
+        let saved = loop {
+            if let Some(note) = second.reports().recording.pop() {
+                break note;
+            }
+            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+        };
+        let Note::Saved {
+            path: saved,
+            frames,
+            ..
+        } = saved
+        else {
+            panic!("expected a completed take")
+        };
+        assert_eq!(saved, path);
+        assert!(frames > 0);
+        assert_eq!(fs::metadata(path)?.len(), 44 + frames * 6);
+        drop(second);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 }

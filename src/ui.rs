@@ -7,7 +7,7 @@ use crate::{
     hub,
     midi::{Echo, Midi},
     paths,
-    session::{Note, Output, Session, Sink, Status, Tone},
+    session::{Output, Session, Sink, Status, Tone},
     update,
 };
 use rune::{Anim, App, AppSpec, Cx, El, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, el};
@@ -81,7 +81,7 @@ struct Player {
     has_frame: bool,
     leds: Leds,
     cuts: u64,
-    notes: Vec<Note>,
+    save_error: Option<String>,
 }
 
 struct Panel {
@@ -135,6 +135,7 @@ impl Player {
         self.has_frame = false;
         self.leds = [Led::Off; LINES];
         self.cuts = 0;
+        self.save_error = None;
         self.status = Status::new(Tone::Idle, "Stopped");
     }
 
@@ -146,7 +147,6 @@ impl Player {
         let cuts = session.meters().underruns.load(Relaxed);
         let mut changed = cuts != self.cuts;
         self.cuts = cuts;
-        self.notes.extend(updates.recording);
         if let Some(status) = updates.status {
             self.status = status;
             changed = true;
@@ -220,7 +220,7 @@ impl State {
                 has_frame: false,
                 leds: [Led::Off; LINES],
                 cuts: 0,
-                notes: Vec::new(),
+                save_error: None,
             },
             panel: Panel {
                 typing: controls::Typing::default(),
@@ -252,34 +252,27 @@ impl State {
         }
     }
     fn save_prefs(&self) {
-        if self.player.headless {
+        if self.player.headless || !paths::can_save_prefs() {
             return;
         }
-        let name = finish::FINISHES[self.look.finish].name;
-        let calm = self.look.calm;
-        let library = self.look.sidebar;
-        let mirror = self.link.mirror;
-        let last = self
+        let mut prefs = paths::prefs();
+        let mut set = |key: &str, value: serde_json::Value| {
+            if prefs.get::<serde_json::Value>(key).as_ref() != Some(&value) {
+                let _ = prefs.set(key, &value);
+            }
+        };
+        set(PREF_FINISH, finish::FINISHES[self.look.finish].name.into());
+        set(PREF_CALM, self.look.calm.into());
+        set(PREF_LIBRARY, self.look.sidebar.into());
+        set(PREF_MIRROR, self.link.mirror.into());
+        if let Some(entry) = self
             .library
             .selected
             .and_then(|i| self.library.entries.get(i))
-            .map(|entry| entry.key.clone());
-        let record = self.record.clone();
-        let write = move || {
-            let mut prefs = paths::prefs();
-            let _ = prefs.set(PREF_FINISH, name);
-            let _ = prefs.set(PREF_CALM, &calm);
-            let _ = prefs.set(PREF_LIBRARY, &library);
-            let _ = prefs.set(PREF_MIRROR, &mirror);
-            if let Some(last) = last {
-                let _ = prefs.set(PREF_LAST, &last);
-            }
-            record.save(&mut prefs);
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        std::thread::spawn(write);
-        #[cfg(target_arch = "wasm32")]
-        write();
+        {
+            set(PREF_LAST, entry.key.as_str().into());
+        }
+        self.record.save(set);
     }
     fn set_library(&mut self, on: bool) {
         self.look.sidebar = on;
@@ -811,7 +804,9 @@ pub fn run() {
                 s.resume();
                 let mut prefs = paths::prefs();
                 if s.library.entries.is_empty() && prefs.get::<bool>(PREF_STARTER) != Some(true) {
-                    let _ = prefs.set(PREF_STARTER, &true);
+                    if paths::can_save_prefs() {
+                        let _ = prefs.set(PREF_STARTER, &true);
+                    }
                     s.get_starter();
                 } else if hub::stale(paths::home()) {
                     s.refresh_hub();
@@ -856,16 +851,17 @@ pub fn run() {
             ("empty", |s| scene(s, None)),
             ("recording", |s| {
                 scene(s, Some(SYNTH));
-                s.record.take =
-                    record::Take::On(s.record.folder.join("Test Synth 2026-12-06 142530.wav"));
+                s.record.take = record::Take::On;
                 if let Some(session) = &s.player.session {
                     session.meters().recorded_ms.store(83_400, Relaxed);
                 }
             }),
             ("saved", |s| {
                 scene(s, Some(SYNTH));
-                s.record.take =
-                    record::Take::Saved(s.record.folder.join("Test Synth 2026-12-06 142530.wav"));
+                s.record.take = record::Take::Saved {
+                    path: s.record.folder.join("Test Synth 2026-12-06 142530.wav"),
+                    full: false,
+                };
             }),
             ("white-blue", |s| {
                 s.look.finish = 1;

@@ -42,6 +42,17 @@ pub fn is_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
+pub fn can_save_prefs() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        fs::writable()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        true
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn prefs() -> rune::prefs::Prefs {
     rune::prefs::Prefs::at(home().join("Interface.json"))

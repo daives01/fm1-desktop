@@ -308,7 +308,14 @@ impl Plugin {
             prop::SAMPLE_RATE => put(out, config.format.rate),
             prop::STREAM_FORMAT => put(out, config.format),
             prop::ELEMENT_COUNT => put(out, u32::from(scope != INPUT)),
-            prop::LATENCY => put(out, AHEAD as f64 / config.format.rate),
+            prop::LATENCY => {
+                let ahead = self
+                    .bridge
+                    .get()
+                    .filter(|b| b.owner() == Some(self.token))
+                    .map_or(AHEAD, Bridge::ahead);
+                put(out, ahead as f64 / config.format.rate)
+            }
             prop::TAIL_TIME => put(out, 0_f64),
             prop::COCOA_UI => match view::cocoa_info() {
                 Some(info) => put(out, info),
@@ -642,7 +649,7 @@ impl Plugin {
             rt.flowing = false;
             return false;
         }
-        bridge.beat_plugin();
+        bridge.beat_plugin(frames as u32);
         let stage = &mut rt.stage[..frames];
         let got = bridge.pop_audio(stage);
         stage[got..].fill([0.; 2]);

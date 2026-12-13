@@ -187,7 +187,7 @@ fn main() {
         );
         unit
     };
-    let bridge = Bridge::open().ok();
+    let mut bridge = None;
     let mut left = vec![0_f32; SLICE];
     let mut right = vec![0_f32; SLICE];
     let mut list = Buffers {
@@ -238,6 +238,9 @@ fn main() {
     let mut streaming = false;
     while began.elapsed().as_secs_f64() < wait.max(0.2) {
         tick(&mut stamp, &mut list, &left, &right);
+        if bridge.is_none() {
+            bridge = Bridge::open().ok();
+        }
         if let Some(bridge) = &bridge
             && bridge.queued() > 0
         {
@@ -256,7 +259,9 @@ fn main() {
         let block = tick(&mut stamp, &mut list, &left, &right);
         pre_peak = block.iter().fold(pre_peak, |p, s| p.max(s.abs()));
     }
-    let base = bridge.as_ref().map_or(0, Bridge::underruns);
+    let bridge =
+        bridge.unwrap_or_else(|| Bridge::open().expect("shared audio bridge after warmup"));
+    let base = bridge.underruns();
 
     let mut wav: Vec<f32> = Vec::new();
     let mut note_at = None;
@@ -287,7 +292,7 @@ fn main() {
         }
         wav.extend(samples);
     }
-    let underruns = bridge.as_ref().map_or(0, Bridge::underruns) - base;
+    let underruns = bridge.underruns() - base;
     let peak = wav.iter().fold(0_f32, |p, s| p.max(s.abs()));
     write_wav(&out, rate as u32, &wav);
     match first {
@@ -300,7 +305,7 @@ fn main() {
             "peak {peak:.4}, pre-note peak {pre_peak:.5}, underruns {underruns}, latency none (no sound after note-on)"
         ),
     }
-    stereo(unit, rate, &mut stamp);
+    stereo(unit, rate, &mut stamp, &bridge);
     // SAFETY: valid unit.
     unsafe {
         AudioUnitUninitialize(unit);
@@ -383,7 +388,7 @@ fn probe(unit: Unit) {
     assert!(cocoa[0] != 0 && cocoa[1] != 0);
 }
 
-fn stereo(unit: Unit, rate: f64, stamp: &mut Stamp) {
+fn stereo(unit: Unit, rate: f64, stamp: &mut Stamp, bridge: &Bridge) {
     for (label, frames, own) in [
         ("provided 256", 256_usize, true),
         ("null mData 256", 256, false),
@@ -396,7 +401,11 @@ fn stereo(unit: Unit, rate: f64, stamp: &mut Stamp) {
         // SAFETY: valid unit.
         unsafe { MusicDeviceMIDIEvent(unit, 0x90, 64, 110, 0) };
         let blocks = (rate * 0.4) as usize / frames + 1;
-        for _ in 0..blocks {
+        let mut baseline = 0;
+        for block in 0..blocks.max(4) {
+            if block == 2 {
+                baseline = bridge.underruns();
+            }
             let mut list = Buffers {
                 count: 2,
                 buffers: [
@@ -439,5 +448,10 @@ fn stereo(unit: Unit, rate: f64, stamp: &mut Stamp) {
         unsafe { MusicDeviceMIDIEvent(unit, 0x80, 64, 0, 0) };
         println!("stereo {label}: peak {peak:.4}");
         assert!(peak > 1e-4, "{label}: silent");
+        assert_eq!(
+            bridge.underruns(),
+            baseline,
+            "{label}: underrun after warmup"
+        );
     }
 }

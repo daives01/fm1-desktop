@@ -1,5 +1,5 @@
 use crate::fs;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::{
     io::{BufWriter, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -50,7 +50,20 @@ impl Wav {
         })
     }
 
+    fn remaining(&self) -> u64 {
+        let overhead = if self.format == Format::Float32 {
+            50
+        } else {
+            36
+        };
+        (u64::from(u32::MAX) - overhead) / (2 * u64::from(self.format.bytes())) - self.frames
+    }
+
     pub fn push(&mut self, frames: &[[f32; 2]]) -> Result<()> {
+        ensure!(
+            frames.len() as u64 <= self.remaining(),
+            "WAV size limit reached"
+        );
         for sample in frames.iter().flatten() {
             match self.format {
                 Format::Pcm16 => self
@@ -144,7 +157,9 @@ pub enum Note {
         path: PathBuf,
         frames: u64,
         rate: u32,
+        full: bool,
     },
+    Cancelled,
     Failed(String),
 }
 
@@ -195,15 +210,17 @@ impl Recorder {
     }
 
     pub fn stop(&mut self) -> Option<Note> {
-        let State::Taking { mut wav, path } = std::mem::replace(&mut self.state, State::Idle)
-        else {
-            return None;
+        let (mut wav, path) = match std::mem::replace(&mut self.state, State::Idle) {
+            State::Taking { wav, path } => (wav, path),
+            State::Armed(_) => return Some(Note::Cancelled),
+            State::Idle => return None,
         };
         Some(match wav.finish() {
             Ok(()) => Note::Saved {
                 path,
                 frames: wav.frames(),
                 rate: wav.rate(),
+                full: wav.remaining() == 0,
             },
             Err(error) => Note::Failed(format!("{error:#}")),
         })
@@ -237,9 +254,15 @@ impl Recorder {
         let State::Taking { wav, .. } = &mut self.state else {
             return None;
         };
-        let error = wav.push(frames).err()?;
-        self.state = State::Idle;
-        Some(Note::Failed(format!("{error:#}")))
+        let count = frames.len().min(wav.remaining() as usize);
+        if let Err(error) = wav.push(&frames[..count]) {
+            self.state = State::Idle;
+            return Some(Note::Failed(format!("{error:#}")));
+        }
+        if wav.remaining() == 0 {
+            return self.stop();
+        }
+        None
     }
 }
 
@@ -249,6 +272,36 @@ mod tests {
 
     fn le(bytes: &[u8]) -> u32 {
         bytes.iter().rev().fold(0, |n, b| n << 8 | u32::from(*b))
+    }
+
+    #[test]
+    fn the_last_block_stops_at_a_whole_frame_within_the_riff_limit() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("fm1-limit-{}.wav", std::process::id()));
+        for format in [Format::Float32, Format::Pcm24] {
+            let mut recorder = Recorder::new(48000);
+            recorder.command(Command::Start(Request {
+                path: path.clone(),
+                format,
+                wait: false,
+            }));
+            let State::Taking { wav, .. } = &mut recorder.state else {
+                panic!("expected an open take")
+            };
+            wav.frames = wav.remaining() - 1;
+            let Some(Note::Saved {
+                frames, full: true, ..
+            }) = recorder.feed(&[[0.; 2]; 128])
+            else {
+                panic!("expected the size limit to finalize the take")
+            };
+            let bytes = fs::read(&path)?;
+            fs::remove_file(&path)?;
+            let stride = u64::from(format.bytes()) * 2;
+            let size = u64::from(le(&bytes[4..8]));
+            assert_eq!(size, frames * stride + bytes.len() as u64 - stride - 8);
+            assert!(size + stride > u64::from(u32::MAX));
+        }
+        Ok(())
     }
 
     #[test]

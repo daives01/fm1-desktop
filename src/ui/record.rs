@@ -28,12 +28,12 @@ const DOT: f32 = 10.;
 pub enum Take {
     Idle,
     Armed,
-    On(PathBuf),
-    Saved(PathBuf),
+    On,
+    Finishing,
+    Saved { path: PathBuf, full: bool },
     Failed(String),
 }
 
-#[derive(Clone)]
 pub struct Record {
     pub folder: PathBuf,
     pub float: bool,
@@ -55,10 +55,10 @@ impl Record {
         }
     }
 
-    pub fn save(&self, prefs: &mut Prefs) {
-        let _ = prefs.set(PREF_FOLDER, &self.folder.to_string_lossy().into_owned());
-        let _ = prefs.set(PREF_FLOAT, &self.float);
-        let _ = prefs.set(PREF_WAIT, &self.wait);
+    pub fn save(&self, mut set: impl FnMut(&str, serde_json::Value)) {
+        set(PREF_FOLDER, self.folder.to_string_lossy().as_ref().into());
+        set(PREF_FLOAT, self.float.into());
+        set(PREF_WAIT, self.wait.into());
     }
 
     fn format(&self) -> Format {
@@ -70,7 +70,7 @@ impl Record {
     }
 
     fn live(&self) -> bool {
-        matches!(self.take, Take::Armed | Take::On(_))
+        matches!(self.take, Take::Armed | Take::On)
     }
 }
 
@@ -149,6 +149,9 @@ impl State {
         let Some(session) = &self.player.session else {
             return;
         };
+        if self.record.take == Take::Finishing {
+            return;
+        }
         if self.record.live() {
             session.record(Command::Stop);
             self.halt_record();
@@ -160,26 +163,36 @@ impl State {
             .and_then(|i| self.library.entries.get(i))
             .map_or("FM-1", |entry| entry.name.as_str());
         let stem = format!("{} {}", file_stem(name), stamp());
-        session.record(Command::Start(Request {
+        if session.record(Command::Start(Request {
             path: unused(&self.record.folder, &stem),
             format: self.record.format(),
             wait: self.record.wait,
-        }));
-        self.record.take = Take::Armed;
+        })) {
+            self.record.take = Take::Armed;
+        }
     }
 
     pub fn halt_record(&mut self) {
-        self.record.take = match std::mem::replace(&mut self.record.take, Take::Idle) {
-            Take::On(path) => Take::Saved(path),
-            Take::Armed => Take::Idle,
-            other => other,
-        };
+        if self.record.live() {
+            self.record.take = Take::Finishing;
+        }
     }
 
     pub fn settle_record(&mut self, now: f64, tx: &mut Tx) -> bool {
-        let mut changed = false;
-        for note in std::mem::take(&mut self.player.notes) {
-            changed = true;
+        let Some(session) = self
+            .player
+            .session
+            .as_ref()
+            .or(self.player.retiring.as_ref())
+        else {
+            return false;
+        };
+        let reports = session.reports();
+        let mut changed = reports.save_error.is_some() || !reports.recording.is_empty();
+        if reports.save_error.is_some() {
+            self.player.save_error = reports.save_error;
+        }
+        for note in reports.recording {
             #[cfg(target_arch = "wasm32")]
             if let Note::Saved { path, .. } = &note
                 && let Err(e) = download(path)
@@ -188,10 +201,11 @@ impl State {
                 continue;
             }
             match (note, &self.record.take) {
-                (Note::Started { path }, Take::Armed) => self.record.take = Take::On(path),
-                (Note::Saved { path, .. }, Take::On(open)) if *open == path => {
-                    self.record.take = Take::Saved(path);
+                (Note::Started { .. }, Take::Armed) => self.record.take = Take::On,
+                (Note::Saved { path, full, .. }, _) => {
+                    self.record.take = Take::Saved { path, full }
                 }
+                (Note::Cancelled, _) => self.record.take = Take::Idle,
                 (Note::Failed(message), _) => self.record.take = Take::Failed(message),
                 _ => (),
             }
@@ -228,15 +242,16 @@ fn dot(on: bool) -> El {
 }
 
 fn button(s: &State) -> El {
-    let ready = s.player.session.is_some();
+    let ready = s.player.session.is_some() && s.record.take != Take::Finishing;
     let live = s.record.live();
     let label = match &s.record.take {
         Take::Armed => "Waiting for sound".to_string(),
-        Take::On(_) => clock(s.recorded_ms()),
+        Take::On => clock(s.recorded_ms()),
+        Take::Finishing => "Finishing…".to_string(),
         _ => "Record".to_string(),
     };
     let mut ink = TextStyle::new(13., 550.);
-    if matches!(s.record.take, Take::On(_)) {
+    if matches!(s.record.take, Take::On) {
         ink = ink.mono();
     }
     row()
@@ -262,7 +277,7 @@ fn button(s: &State) -> El {
         .press_fill(white(0.12))
         .focus_ring(2., 2., c(LOUD))
         .on_press(|s: &mut State| s.toggle_record())
-        .child(dot(matches!(s.record.take, Take::On(_))))
+        .child(dot(matches!(s.record.take, Take::On)))
         .child(text(label).font(ink).color(c(LOUD)))
 }
 
@@ -302,16 +317,22 @@ pub fn cluster(s: &State, right: f32) -> El {
         .gap(6.)
         .items_center()
         .justify_end();
-    match &s.record.take {
-        Take::Saved(path) => {
+    match (&s.record.take, &s.player.save_error) {
+        (Take::Failed(message), _) => {
+            line = line.child(note(format!("Recording failed: {message}"), true));
+        }
+        (_, Some(message)) => line = line.child(note(message.clone(), true)),
+        (Take::Saved { path, full }, _) => {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            line = line.child(note(format!("Saved {name}"), false));
+            let label = if *full {
+                "WAV limit reached. Saved"
+            } else {
+                "Saved"
+            };
+            line = line.child(note(format!("{label} {name}"), *full));
             if cfg!(not(target_arch = "wasm32")) {
                 line = line.child(reveal(path.clone()));
             }
-        }
-        Take::Failed(message) => {
-            line = line.child(note(format!("Recording failed: {message}"), true));
         }
         _ => (),
     }

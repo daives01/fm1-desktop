@@ -11,7 +11,9 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-
 #status { position: fixed; inset: 0; display: grid; place-items: center; font: 15px/1.5 system-ui, sans-serif; color: #c9c9cc; text-align: center; padding: 24px; box-sizing: border-box; }
 #status img { width: 96px; height: 96px; display: block; margin: 0 auto 16px; }
 #status a { color: #8ab4ff; }
+#storage-warning { position: fixed; z-index: 1000; inset: auto 0 0; background: #571f1f; color: #fff; text-align: center; font: 14px/1.5 system-ui, sans-serif; padding: 6px; }
 </style>
+<div id="storage-warning" role="alert" hidden></div>
 <div id="status"><div><img src="icon.png" alt=""><span id="message">Loading FM-1 Desktop…</span></div></div>
 <script type="module">
 const message = document.querySelector('#message');

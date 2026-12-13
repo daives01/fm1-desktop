@@ -76,7 +76,6 @@ pub struct Engine {
     origin: Instant,
     watch: Watch,
     tick: Duration,
-    ahead: usize,
     draw_at: Instant,
     save_at: Instant,
     screen: Frame,
@@ -87,7 +86,6 @@ pub struct Engine {
 impl Engine {
     pub fn new(fw: Firmware, sink: Box<dyn Sink>, shared: Arc<Shared>, now: Instant) -> Self {
         let rate = sink.rate();
-        let ahead = sink.ahead();
         Self {
             fw,
             pacing: Pacing::of(&*sink, now),
@@ -98,7 +96,6 @@ impl Engine {
             display: Box::new(|_| {}),
             ready: Some((Status::new(Tone::Running, "Firmware loaded"), None)),
             tick: Duration::from_secs_f64(BLOCK as f64 / f64::from(rate)),
-            ahead,
             draw_at: now,
             save_at: now + SAVE_EVERY,
             screen: Frame::from([]),
@@ -117,7 +114,6 @@ impl Engine {
         }
         self.pacing = Pacing::of(&*sink, now);
         self.tick = Duration::from_secs_f64(BLOCK as f64 / f64::from(rate));
-        self.ahead = sink.ahead();
         self.sink = sink;
         self.shared.status(ready);
     }
@@ -229,13 +225,14 @@ impl Engine {
             };
             clock
         } else {
+            let ahead = self.sink.ahead();
             let mut queued = self.sink.queued().unwrap_or(0);
-            while queued + BLOCK <= self.ahead && rendered < BLOCKS_PER_TURN {
+            while queued + BLOCK <= ahead && rendered < BLOCKS_PER_TURN {
                 self.render(&mut blocks[rendered], watching)?;
                 rendered += 1;
                 queued += BLOCK;
             }
-            let spare = (queued + BLOCK).saturating_sub(self.ahead);
+            let spare = (queued + BLOCK).saturating_sub(ahead);
             now + self.tick * spare as u32 / BLOCK as u32
         };
         if rendered > 0 {
@@ -272,18 +269,21 @@ impl Engine {
                 frames: 0,
                 seconds: 0.,
             }),
-            Note::Saved { path, frames, rate } => diag.emit(Event::Record {
+            Note::Saved {
+                path, frames, rate, ..
+            } => diag.emit(Event::Record {
                 op: "stop",
                 path,
                 frames: *frames,
                 seconds: *frames as f64 / f64::from(*rate),
             }),
+            Note::Cancelled => (),
             Note::Failed(message) => diag.emit(Event::Log(message)),
         }
         if !matches!(note, Note::Started { .. }) {
             self.shared.meters.recorded_ms.store(0, Relaxed);
         }
-        self.shared.updates().recording.push(note);
+        self.shared.reports.lock().unwrap().recording.push(note);
         (self.shared.wake)();
     }
 
@@ -293,7 +293,7 @@ impl Engine {
         let pic = self.fw.picture()?;
         let screen = pic
             .screen
-            .filter(|screen| **screen != *self.screen)
+            .filter(|screen| self.ready.is_some() || **screen != *self.screen)
             .map(Frame::from);
         let changed = screen.is_some();
         if let Some(screen) = &screen {
@@ -351,6 +351,20 @@ impl Engine {
 
     pub fn screen(&self) -> &[u16] {
         &self.screen
+    }
+
+    pub fn finish(mut self) -> Result<()> {
+        self.stop_recording();
+        let began = Instant::now();
+        let result = self.save();
+        if let Err(error) = &result {
+            self.shared.reports.lock().unwrap().save_error =
+                Some(format!("Could not save firmware: {error:#}"));
+            (self.shared.wake)();
+        } else {
+            crate::session_log::write(format_args!("Firmware saved in {:.0} ms", super::ms(began)));
+        }
+        result
     }
 
     pub fn save(&mut self) -> Result<()> {
@@ -428,6 +442,7 @@ mod tests {
                     counter.fetch_add(1, Relaxed);
                 }),
                 Diag::default(),
+                None,
             );
             let fw = Firmware::boot(fixture::SYNTH, host, 48000).unwrap();
             let t0 = Instant::now();

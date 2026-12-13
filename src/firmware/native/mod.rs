@@ -59,10 +59,8 @@ impl Native {
         };
         let mut machine = catch_unwind(AssertUnwindSafe(|| Machine::from_stock(stock, &options)))
             .map_err(|_| anyhow!("The emulator failed to start the firmware"))?;
-        let flash = Flash::open(host.dir());
-        if let Err(error) = flash.restore(&mut machine) {
-            diag.emit(Event::Error(&format!("{error:#}")));
-        }
+        let flash = Flash::open(host.dir())?;
+        flash.restore(&mut machine)?;
         diag.emit(Event::Boot {
             phase: "init",
             ms: ms(began),

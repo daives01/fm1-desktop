@@ -44,6 +44,8 @@ struct Layout {
     plugin_beat: AtomicU64,
     owner: AtomicU64,
     underruns: AtomicU64,
+    slice_frames: AtomicU32,
+    midi_overflow: AtomicU32,
     audio_write: Cursor,
     audio_read: Cursor,
     midi_write: Cursor,
@@ -60,6 +62,8 @@ struct Layout {
     screen: [AtomicU32; SCREEN_WORDS],
     names: [AtomicU32; LIBRARY_SLOTS * NAME_WORDS],
 }
+
+const _: () = assert!(std::mem::offset_of!(Layout, audio_write) == 256);
 
 pub struct Bridge {
     layout: *const Layout,
@@ -189,8 +193,14 @@ impl Bridge {
         self.l().plugin_beat.load(Acquire)
     }
 
-    pub fn beat_plugin(&self) {
+    pub fn beat_plugin(&self, frames: u32) {
+        self.l().slice_frames.fetch_max(frames, Relaxed);
         self.l().plugin_beat.fetch_add(1, Release);
+    }
+
+    pub fn ahead(&self) -> usize {
+        let frames = self.l().slice_frames.load(Relaxed) as usize;
+        (frames + AHEAD / 2).clamp(AHEAD, RING_FRAMES)
     }
 
     pub fn owner(&self) -> Option<Token> {
@@ -206,9 +216,13 @@ impl Bridge {
         if current != 0 && !owner_gone {
             return false;
         }
-        owner
+        let claimed = owner
             .compare_exchange(current, token.0.get(), AcqRel, Acquire)
-            .is_ok()
+            .is_ok();
+        if claimed {
+            self.l().slice_frames.store(0, Relaxed);
+        }
+        claimed
     }
 
     pub fn release(&self, token: Token) {
@@ -422,6 +436,7 @@ impl Bridge {
         }
         let write = l.midi_write.0.load(Relaxed);
         if write - l.midi_read.0.load(Acquire) >= MIDI_SLOTS as u64 {
+            l.midi_overflow.store(1, Release);
             return false;
         }
         let mut packed = [0; 4];
@@ -430,6 +445,10 @@ impl Bridge {
         l.midi[write as usize % MIDI_SLOTS].store(u32::from_le_bytes(packed), Relaxed);
         l.midi_write.0.store(write + 1, Release);
         true
+    }
+
+    pub fn take_midi_overflow(&self) -> bool {
+        self.l().midi_overflow.swap(0, Acquire) != 0
     }
 
     pub fn drop_midi(&self) {
@@ -554,6 +573,15 @@ mod tests {
         assert!(!plugin.push_midi(&[0xf0, 1, 2, 3]));
         assert_eq!(app.pop_midi(), Some(([0x90, 60, 100], 3)));
         assert_eq!(app.pop_midi(), Some(([0xc0, 5, 0], 2)));
+        assert_eq!(app.pop_midi(), None);
+
+        for _ in 0..MIDI_SLOTS {
+            assert!(plugin.push_midi(&[0x90, 60, 100]));
+        }
+        assert!(!plugin.push_midi(&[0x80, 60, 0]));
+        assert!(app.take_midi_overflow());
+        app.drop_midi();
+        assert!(!app.take_midi_overflow());
         assert_eq!(app.pop_midi(), None);
 
         app.set_status("Jiant FM");

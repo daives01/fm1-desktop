@@ -2,7 +2,7 @@ use super::{
     Diag, Display, Engine, Event, INPUTS_PER_TURN, Input, Kind, Opened, Output, QUEUE, Run,
     SILENT_RATE, Session, Shared, Silent, Sink, Status, Tone, Wake, boot, ms, web_audio::Device,
 };
-use crate::{session_log, web::sleep};
+use crate::web::sleep;
 use anyhow::Result;
 use std::{
     cell::Cell,
@@ -28,7 +28,7 @@ pub fn start(
     diag: Diag,
 ) -> Session {
     let (tx, rx) = sync_channel(QUEUE);
-    let shared = Shared::new(wake, diag);
+    let shared = Shared::new(wake, diag, previous.as_ref());
     let ended = Ended::default();
     let previous = previous.and_then(|session| {
         session.cancel();
@@ -100,7 +100,7 @@ async fn work(
         shared.diag.emit(Event::Error(&format!("{e:#}")));
         shared.status(Status::fault(&e));
     }
-    shared.stop.store(true, Relaxed);
+    shared.end();
     ended.set(true);
 }
 
@@ -143,8 +143,5 @@ async fn run(mut engine: Engine, shared: &Arc<Shared>, rx: &Receiver<Input>) -> 
         let next = engine.step(Instant::now())?;
         sleep(next.saturating_duration_since(Instant::now())).await;
     }
-    let began = Instant::now();
-    let result = engine.save();
-    session_log::write(format_args!("Firmware saved in {:.0} ms", ms(began)));
-    result
+    engine.finish()
 }

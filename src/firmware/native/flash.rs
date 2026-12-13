@@ -13,13 +13,14 @@ pub struct Flash {
 }
 
 impl Flash {
-    pub fn open(dir: Option<&Path>) -> Self {
+    pub fn open(dir: Option<&Path>) -> Result<Self> {
         let path = dir.map(|dir| dir.join(FILE));
-        let saved = path
-            .as_ref()
-            .and_then(|path| fs::read(path).ok())
-            .unwrap_or_default();
-        Self { path, saved }
+        let saved = match path.as_ref().map(fs::read).transpose() {
+            Ok(bytes) => bytes.unwrap_or_default(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error).context("Read saved flash"),
+        };
+        Ok(Self { path, saved })
     }
 
     pub fn restore(&self, machine: &mut Machine) -> Result<()> {
