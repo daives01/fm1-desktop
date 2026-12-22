@@ -13,6 +13,16 @@ impl Ports for Midir {
     type Sending = MidiOutputConnection;
 
     fn inputs(&self) -> Vec<Port> {
+        #[cfg(target_os = "macos")]
+        {
+            use core_foundation::runloop::{CFRunLoop, kCFRunLoopDefaultMode};
+            // SAFETY: The default mode is a static CoreFoundation string. Poll this thread for CoreMIDI topology changes before scanning both directions.
+            CFRunLoop::run_in_mode(
+                unsafe { kCFRunLoopDefaultMode },
+                std::time::Duration::ZERO,
+                false,
+            );
+        }
         let Some(discovery) = &self.input else {
             return Vec::new();
         };
