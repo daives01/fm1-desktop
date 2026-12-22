@@ -37,5 +37,5 @@ else
     compiler="$dir/blood"
 fi
 "$compiler" --version | grep -Fq "blood $version " || { echo "Expected Blood $version." >&2; exit 1; }
-cd "$base/blood"
+cd "${BLOOD_PROJECT:-$base/blood}"
 exec "$compiler" "$@"

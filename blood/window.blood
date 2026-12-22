@@ -1,24 +1,25 @@
 namespace fm1
 
-pub extern service Window {
-    fn install_au(folder: [u8]) -> i32 = "fm1_install_au"
-    fn open(w: f64, h: f64) = "fm1_window"
-    fn event(mut values: [f64], mut data: [u8], wait: f64) -> i32 = "fm1_event"
-    fn picker(folder: u8) = "fm1_picker"
-    fn reveal(path: [u8], link: u8) = "fm1_reveal"
-    fn access(x: f64, y: f64, w: f64, h: f64, label: [u8], index: i32) = "fm1_access"
-    fn begin(w: f64, h: f64, scale: f64) -> i32 = "fm1_begin"
-    fn rect(x: f64, y: f64, w: f64, h: f64, radius: f64, top: u32, bottom: u32, alpha: f64, stroke: f64) = "fm1_rect"
-    fn shadow(x: f64, y: f64, blur: f64, opacity: f64) = "fm1_shadow"
-    fn line(x: f64, y: f64, x2: f64, y2: f64, width: f64, color: u32, alpha: f64) = "fm1_line"
-    fn label(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, weight: f64, color: u32, align: u8, mono: u8) = "fm1_label"
-    fn paragraph(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, color: u32) = "fm1_paragraph"
-    fn flatten() = "fm1_flatten"
-    fn lcd(x: f64, y: f64, w: f64, h: f64) = "fm1_lcd"
-    fn pixels(rgb: [u8]) = "fm1_pixels"
-    fn end(dest: [u8]) -> i32 = "fm1_end"
+pub service Window {
+    fn install_au(folder: [u8]) -> i32
+    fn open(w: f64, h: f64)
+    fn event(mut values: [f64], mut data: [u8], wait: f64) -> i32
+    fn picker(folder: u8)
+    fn reveal(path: [u8], link: u8)
+    fn access(x: f64, y: f64, w: f64, h: f64, label: [u8], index: i32)
+    fn begin(w: f64, h: f64, scale: f64) -> i32
+    fn rect(x: f64, y: f64, w: f64, h: f64, radius: f64, top: u32, bottom: u32, alpha: f64, stroke: f64)
+    fn shadow(x: f64, y: f64, blur: f64, opacity: f64)
+    fn line(x: f64, y: f64, x2: f64, y2: f64, width: f64, color: u32, alpha: f64)
+    fn label(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, weight: f64, color: u32, align: u8, mono: u8)
+    fn paragraph(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, color: u32)
+    fn flatten()
+    fn lcd(x: f64, y: f64, w: f64, h: f64)
+    fn pixels(rgb: [u8])
+    fn end(dest: [u8]) -> i32
 }
 
+@repr(C)
 @derive(Copy, std.Json)
 pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
 

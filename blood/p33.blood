@@ -1,0 +1,105 @@
+namespace fm1
+
+pub const P33_CON: u32 = 0x13e08
+pub const P33_DAT: u32 = 0x13e0c
+pub const P33_RST_SRC: u16 = 0x12
+pub const P33_WDT_CON: u16 = 0x80
+pub const P33_PR_PWR: u16 = 0xa0
+pub const P33_RST_WDT: u8 = 4
+pub const P33_RST_SOFT: u8 = 0x40
+
+@derive(Copy, Eq)
+pub enum P33Event { Wdt { fed: bool }, Reset }
+
+@derive(Copy, Eq)
+pub struct P33Snapshot {
+    con: u32
+    dat: u32
+    step: u8
+    cmd: u8
+    addr: u16
+    changed: u64
+}
+
+pub struct P33 {
+    con: u32 = 0
+    dat: u32 = 0
+    step: u8 = 0
+    cmd: u8 = 0
+    addr: u16 = 0
+    regs: Vec<u8> = Vec.zeroed_u8(0x800)
+    changed: u64 = 0
+    event: Option<P33Event> = .None
+}
+
+pub fn P33.wdt_ms(con: u8) -> u64 {
+    let t = (con & 15).to_u64()
+    if t <= 9 { 1 << t } else { 1000 << (t-10) }
+}
+
+pub fn P33.take_event(mut p: P33) -> Option<P33Event> {
+    std.mem.replace(mut p.event,.None)
+}
+
+pub fn P33.chip_reset(mut p: P33, cause: u8) {
+    p.regs[P33_RST_SRC.to_u64()] = cause
+    p.regs[P33_WDT_CON.to_u64()] = 0
+    p.con = 0
+    p.dat = 0
+    p.step = 0
+    p.event = .None
+    p.changed += 1
+}
+
+priv fn p33_index(addr: u16, rtc: bool) -> u64 {
+    (addr.to_u64() & 0x3ff) | (if rtc { 0x400 } else { 0 })
+}
+
+pub fn P33.reg(p: P33, addr: u16, rtc: bool) -> u8 { p.regs[p33_index(addr,rtc)] }
+
+pub fn P33.snap(p: P33) -> P33Snapshot {
+    P33Snapshot { con: p.con, dat: p.dat, step: p.step, cmd: p.cmd, addr: p.addr, changed: p.changed }
+}
+
+pub fn P33.read(p: P33, addr: u32) -> u32 {
+    if (addr & ~3) == P33_CON { p.con & ~0x12 } else { p.dat }
+}
+
+priv fn P33.transfer(mut p: P33, byte: u8) -> u8 {
+    let step = p.step
+    if step < 255 { p.step += 1 }
+    if step == 0 { p.cmd = byte; p.addr = (byte.to_u16() & 3) << 8; return 0 }
+    if step == 1 { p.addr |= byte.to_u16(); return 0 }
+    if step != 2 { return 0 }
+    let index = p33_index(p.addr,(p.con & 0x100) != 0)
+    let previous = p.regs[index]
+    if (p.cmd & 0x80) != 0 { return previous }
+    let result = match (p.cmd >> 5) & 3 {
+        0 => byte
+        1 => previous | byte
+        2 => previous & byte
+        _ => previous ^ byte
+    }
+    if index == P33_WDT_CON.to_u64() {
+        p.event = .Some(.Wdt { fed: (result & 0x40) != 0 })
+        result &= ~0x40
+    } else if index == P33_PR_PWR.to_u64() && (result & 0x10) != 0 {
+        p.event = .Some(.Reset)
+        result &= ~0x10
+    }
+    if result != previous {
+        p.regs[index] = result
+        p.changed += 1
+    }
+    0
+}
+
+pub fn P33.write(mut p: P33, addr: u32, value: u32) {
+    if (addr & ~3) == P33_DAT { p.dat = value; return }
+    if (value & 1) == 0 { p.step = 0 }
+    p.con = value
+    if (value & 0x11) == 0x11 {
+        let byte = p.dat.to_u8()
+        p.dat = p.transfer(byte).to_u32()
+    }
+}

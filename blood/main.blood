@@ -1,8 +1,10 @@
 namespace fm1
 
+pub struct Error { pub message: str }
+
 pub const USAGE: str = "FM-1 Desktop · Blood\n  fm1-desktop [--dev] [--window-script FILE.json] [FILE.fwsc ...]\n  fm1-desktop import FILE.fwsc ...\n  fm1-desktop hub list|get|remove|update|refresh\n  fm1-desktop run|replay|bridge|audio-check|link-bench|link-trace|link-check\n  fm1-desktop --list-scenes | --scene NAME --snap FILE.png\n"
 
-pub fn dispatch(args: Vec<str>) needs { Window, Native, Audio, Ports, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process } fails { Error, std.sys.IoError } {
+pub fn dispatch(args: Vec<str>) needs { Window, JitMemory, Audio, Ports, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process } fails { Error, std.sys.IoError } {
     if args.is_empty() { desktop(args)?; return }
     let rest = args[1..args.len()]
     match args[0] {
@@ -29,7 +31,7 @@ pub fn dispatch(args: Vec<str>) needs { Window, Native, Audio, Ports, std.tasks.
 }
 
 pub fn main() -> u8 {
-    provide { Window, Native, Audio, Ports, std.tasks.PoolTasks, std.sys.Host } {
+    provide { std.Unsafe } { provide { MacWindow, JitMemory, MacAudio, MacPorts, std.tasks.PoolTasks, std.sys.Host } {
         try {
             dispatch(std.os.args())?
             0
@@ -37,5 +39,5 @@ pub fn main() -> u8 {
             Error { message } => { std.sys.Stdio.eprintln(message); 1 }
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$path: ${kind.message()}"); 1 }
         }
-    }
+    } }
 }

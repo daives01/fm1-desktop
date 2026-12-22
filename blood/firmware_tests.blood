@@ -1,7 +1,7 @@
 namespace fm1
 
 test "virtual synth handles independent inputs and persists dirty state" {
-    provide { Native, std.sys.MemFs } {
+    provide { std.Unsafe } { provide { JitMemory, std.sys.MemFs } {
         let fw = Firmware.boot(SYNTH, "saves", 48000)?
         assert fw.draw()
         assert !fw.draw()
@@ -16,12 +16,10 @@ test "virtual synth handles independent inputs and persists dirty state" {
         let out: [f32; 256] = [0.0; 256]
         fw.audio(mut out)?
         assert out[254] == 0.5 && out[255] == -0.25
-    }
+    } }
 }
 
 test "native emulator rejects malformed packages without entering the run loop" {
-    provide { Native } {
-        let bad = try validate("not an FM-1 firmware")
-        assert bad.is_err()
-    }
+    let bad = try validate("not an FM-1 firmware")
+    assert bad.is_err()
 }

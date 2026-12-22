@@ -1,0 +1,107 @@
+namespace fm1
+
+// SAFETY: Darwin JIT allocation. All calls stay on the emulation thread. Only
+// compiler-produced instruction words are copied into the code arena.
+pub shareable extern service JitMemory {
+    fn map(addr: u64, bytes: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap"
+    fn unmap(addr: u64, bytes: u64) -> i32 = "munmap"
+    fn write_protect(on: i32) = "pthread_jit_write_protect_np"
+    fn copy_words(dst: u64, @ptr src: [u32], bytes: u64) -> u64 = "memcpy"
+    fn invalidate(addr: u64, bytes: u64) = "sys_icache_invalidate"
+    @indirect fn enter(entry: u64, @ptr mut r: [u32], @ptr mut ram: [u8], @ptr xip: [u8], budget: u32, @ptr dispatch: [u64], stop: u32, flags: u32, @ptr marks: [u8]) -> u64
+}
+
+pub const ARENA_SIZE: u64 = 33554432
+
+priv fn reserve_code() -> u64 needs { JitMemory } {
+    // SAFETY: MAP_PRIVATE | MAP_ANON | MAP_JIT. Thread write protection prevents
+    // execution while the calling thread is appending new code.
+    let p = JitMemory.map(0,ARENA_SIZE,7,0x1802,-1,0)
+    if p == std.u64.MAX { 0 } else { p }
+}
+
+priv fn publish_code(dst: u64, code: [u32]) needs { JitMemory } {
+    let bytes = code.len()*4
+    JitMemory.write_protect(0)
+    let _ = JitMemory.copy_words(dst,code,bytes)
+    JitMemory.write_protect(1)
+    JitMemory.invalidate(dst,bytes)
+}
+
+pub struct Translator {
+    base: u64 = 0
+    used: u64 = 0
+    slots: Vec<u64> = []
+    ram_blocks: Vec<u32> = []
+    hits: Vec<u8> = []
+    generation: u64 = NEVER
+    builder: ArmBlock = ArmBlock {}
+}
+
+pub fn Translator.open(mut t: Translator, bytes: u64) needs { JitMemory } {
+    if bytes < 8 || bytes > FLASH_SIZE { return }
+    t.base = reserve_code()
+    if t.base == 0 { return }
+    let code = ArmBlock.prelude(bytes.to_u32())
+    publish_code(t.base,code)
+    t.used = code.len()*4
+    t.slots = Vec.filled(1048576,0)
+    t.hits = Vec.zeroed_u8(1048576)
+}
+
+pub fn Machine.finish(mut m: Machine) needs { JitMemory } {
+    if m.jit.base != 0 { let _ = JitMemory.unmap(m.jit.base,ARENA_SIZE); m.jit.base = 0 }
+}
+
+priv fn Translator.translate(mut t: Translator, mut b: Board, pc: u32, slot: u32) needs { JitMemory } {
+    if t.hits[slot] < 3 { t.hits[slot] += 1; return }
+    if t.used >= ARENA_SIZE || !t.builder.compile(b,pc,(t.used/4).to_u32(),t.slots,t.base) {
+        t.slots[slot] = 1
+        return
+    }
+    let size = t.builder.code.len()*4
+    if size > ARENA_SIZE-t.used { t.slots[slot] = 1; return }
+    if slot >= 524288 {
+        let first = (pc-RAM_BASE)>>6
+        let last = (t.builder.read_to-RAM_BASE-1)>>6
+        for line in first.to_u64()..last.to_u64()+1 { b.executable[line] = 1 }
+        t.ram_blocks.push(slot)
+    }
+    publish_code(t.base+t.used,t.builder.code)
+    t.slots[slot] = t.base+t.used
+    t.used += size
+}
+
+@overflow(wrap)
+pub fn Translator.execute(mut t: Translator, mut cpu: Cpu, mut b: Board, budget: u32, stop: u32) -> u32 needs { JitMemory } {
+    if cpu.pc&1 != 0 || t.base == 0 || cpu.pending || cpu.rep_end != 0 || !cpu.skips.is_empty() { return 0 }
+    let off = cpu.pc-XIP_BASE
+    if off >= b.xip.len() {
+        if cpu.pc-RAM_BASE >= 1048576 { return 0 }
+        off = 1048576+(cpu.pc-RAM_BASE)
+    }
+    if b.code_write {
+        for block in t.ram_blocks { t.slots[block] = 0 }
+        t.ram_blocks.clear()
+        b.executable = Vec.zeroed_u8(16385)
+        b.code_write = false
+    }
+    if t.generation != b.generation {
+        if t.generation != NEVER {
+            t.slots = Vec.filled(t.slots.len(),0)
+            t.hits = Vec.zeroed_u8(t.hits.len())
+            t.ram_blocks.clear()
+            b.executable = Vec.zeroed_u8(16385)
+            t.used = ArmBlock.prelude(b.xip.len().to_u32()).len()*4
+        }
+        t.generation = b.generation
+    }
+    let slot = off>>1
+    if t.slots[slot] == 0 { t.translate(mut b,cpu.pc,slot) }
+    let entry = t.slots[slot]
+    if entry <= 1 { return 0 }
+    let result = JitMemory.enter(entry,mut cpu.r,mut b.ram,b.xip,budget,t.slots,stop,cpu.flags,b.executable)
+    cpu.pc = result.to_u32()
+    cpu.flags = cpu.r[19]
+    budget-(result>>32).to_u32()
+}

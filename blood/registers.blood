@@ -1,0 +1,333 @@
+namespace fm1
+
+priv fn reg_index(addr: u32) -> u32 {
+    if addr >= 0x10000 && addr < 0x14000 { return (addr-0x10000)>>2 }
+    if addr >= 0x1eee000 && addr < 0x1eef400 { return 4096+((addr-0x1eee000)>>2) }
+    if addr >= 0x50000 && addr < 0x51040 { return 5376+((addr-0x50000)>>2) }
+    if addr == 0x2fc44 { return 6416 }
+    if addr >= 0x40300 && addr < 0x40310 { return 6417+((addr-0x40300)>>2) }
+    6421
+}
+
+pub fn Board.setup(mut b: Board) {
+    b.regs[reg_index(0x119a0)] = 0x45400203
+    b.regs[reg_index(0x119a4)] = 0x3f503026
+    b.regs[reg_index(0x1eee380)] = 0x7ffffff
+    b.regs[reg_index(0x1eee388)] = 0x7ffffff
+    b.regs[reg_index(0x2fc44)] = 0x1c09e7c
+}
+
+pub fn Board.illegal(mut b: Board) {
+    b.regs[reg_index(0x1eef0d4)] |= 2
+    if b.io.priority(0,1)&1 != 0 { b.io.irq(1,true); b.io.next_due = 0 }
+}
+
+pub fn Board.mirror(mut b: Board, start: u64, end: u64) {
+    let lo = std.num.max(start,16384)
+    let hi = std.num.min(end,b.xip.len()+16384)
+    if hi > lo {
+        b.xip.copy_from_slice(lo-16384,b.flash,lo,hi-lo)
+        for cached in mut b.cache { cached.pc = BAD_PC }
+        b.generation += 1
+    }
+}
+
+priv fn Board.sync_flash(mut b: Board) {
+    if b.spi.changed is .Some(range) {
+        let (lo,hi) = range
+        b.spi.changed = .None
+        b.mirror(lo,hi)
+    }
+}
+
+priv fn Board.power(mut b: Board, addr: u32, v: u32) {
+    b.p33.write(addr,v)
+    let .Some(event) = b.p33.take_event() else { return }
+    match event {
+        .Wdt { fed } => {
+            let con = b.p33.reg(P33_WDT_CON,false)
+            let old = b.io.watchdog
+            if con&16 == 0 { b.io.watchdog = NEVER }
+            else if fed || old == NEVER { b.io.watchdog = b.io.cycles+P33.wdt_ms(con)*240000 }
+            b.io.next_due = if b.io.watchdog < old { 0 } else { std.num.min(b.io.next_due,b.io.watchdog) }
+        }
+        .Reset => { b.reset = P33_RST_SOFT; b.io.next_due = 0 }
+    }
+}
+
+@overflow(wrap)
+pub fn Board.service_due(mut b: Board) {
+    let due = b.io.advance()
+    if due.reset { b.reset = P33_RST_WDT }
+    if due.byte is .Some(data) {
+        let (at,value) = data
+        b.store(at,1,value.to_u32())
+    }
+    let at = due.at
+    let n = due.count
+    while n != 0 {
+        let sample = b.load(at,4).to_i32()>>8
+        b.io.audio.push(std.num.clamp(sample,-32768,32767).to_i16())
+        n -= 1
+        at += 4
+    }
+}
+
+@overflow(wrap)
+priv fn Peripheral.read_register(mut p: Peripheral, addr: u32, core: u32, fallback: u32) -> u32 {
+    if addr >= 0x10400 && addr < 0x10800 {
+        let i = (addr>>8)&3
+        match addr&255 {
+            0 => return p.timers[i].control | (if p.pending&(16<<i.to_u64()) != 0 { 0x8000 } else { 0 })
+            4 => return p.timers[i].count(p.cycles)
+            8 => return p.timers[i].period
+            _ => return fallback
+        }
+    }
+    if addr&0xfffffd80 == 0x1eef100 { return p.config[((addr>>2)&31)+((addr>>4)&32)] }
+    match addr {
+        0x10800 => p.t4_control
+        0x10804 => p.counter(core)
+        0x10900 => p.t5_control | (if p.pending>>63 != 0 { 0x8000 } else { 0 })
+        0x10904 => {
+            if p.t5_next == NEVER { return 0 }
+            let period = p.t5_duration()
+            ((period-std.num.min(p.t5_next-p.cycles,period))/40).to_u32()%std.num.max(1,p.t5_period)
+        }
+        0x10908 => p.t5_period
+        0x12e00 => p.dac_control | (p.dac_half<<15)
+        0x12e04 => p.channels
+        0x12e08 => p.dac_status
+        0x12e0c => p.dac_mode
+        0x12e1c => p.dac_addr
+        0x12e20 => p.dac_words
+        0x13100 => p.adc_control
+        0x13104 => p.matrix.sample
+        0x1eef1a0 => p.latched
+        0x1eef1a4 => 0
+        0x1eef0ec => p.tick_control | (if p.pending&8 != 0 { 128 } else { 0 })
+        0x1eef0f0 => {
+            if p.tick_next == NEVER { return 0 }
+            (std.num.min(p.cycles-p.tick_start,SYSTEM_TICK)*p.tick_period.to_u64()/SYSTEM_TICK).to_u32()
+        }
+        0x1eef0f4 => p.tick_period
+        0x12100 => p.uart.control
+        0x1211c => p.uart.start
+        0x12120 => p.uart.end
+        0x12124 => p.uart.limit
+        0x12110 => p.uart.timeout
+        0x12128 => p.uart.count
+        0x50004 => {
+            let rows = p.matrix.rows()
+            (p.matrix.pa|65535) & ~((rows&1)|((rows&30)<<4))
+        }
+        0x50044 => 65535 & ~((p.matrix.rows()&32)<<2)
+        _ => fallback
+    }
+}
+
+@overflow(wrap)
+priv fn signal_unit(addr: u32) -> bool {
+    addr-HW_SRC_BASE < 36 || addr-HW_EQ_BASE < 32 || addr-HW_EQ_RAM < 832 || addr-HW_DSP_BASE < 16
+}
+
+pub fn Board.io_read(mut b: Board, addr: u32) -> u32 {
+    if signal_unit(addr) { return b.hw_read(addr,b.io.cycles) }
+    let v = b.regs[reg_index(addr)]
+    if addr >= 0x11c00 && addr < 0x11c20 { return b.spi.read(addr) }
+    match addr {
+        0x1eee000 | 0x1eee004 => (v&0xffffffeb) | (if b.paused[(addr>>2)&1] { 16 } else { 0 })
+        0x1eee008 => v | 0x4000
+        0x1eee244 => b.debug_cause
+        0x11978 => (v&0xffff00ff)|0x48020
+        0x11d00 | 0x11e00 => v | 0x8000
+        0x13504 => b.crc
+        0x13b00 | 0x13b04 => {
+            let x = b.random
+            x ^= x<<13
+            x ^= x>>7
+            x ^= x<<17
+            b.random = x
+            if addr == 0x13b00 { x.to_u32() } else { (x>>32).to_u32() }
+        }
+        0x13e08 | 0x13e0c => b.p33.read(addr)
+        _ => b.io.read_register(addr,b.core,v)
+    }
+}
+
+priv fn Peripheral.write_register(mut p: Peripheral, addr: u32, v: u32) {
+    if (addr >= 0x10400 && addr <= 0x1091f && addr != 0x10808 && addr != 0x10904) ||
+        (addr >= 0x1eef000 && addr < 0x1eef400) || (addr >= 0x12e00 && addr < 0x12e40) ||
+        (addr >= 0x12100 && addr < 0x12130) || addr == 0x500c0 {
+        p.next_due = 0
+    }
+    if addr >= 0x10400 && addr < 0x10800 {
+        let i = (addr>>8)&3
+        let current = p.timers[i].count(p.cycles)
+        match addr&255 {
+            0 => {
+                if v&0x4000 != 0 { p.irq(4+i,false) }
+                if v&0xffff3fff == p.timers[i].control { return }
+                p.timers[i].initial = current
+                p.timers[i].control = v&0xffff3fff
+            }
+            4 => p.timers[i].initial = v
+            8 => { p.timers[i].initial = current; p.timers[i].period = v }
+            _ => return
+        }
+        p.timers[i].arm(p.cycles)
+        return
+    }
+    if addr&0xfffffd80 == 0x1eef100 { p.config[((addr>>2)&31)+((addr>>4)&32)] = v; return }
+    match addr {
+        0x10800 => {
+            if p.t4_control&1 == 0 && v&1 != 0 { p.t4_start = p.cycles }
+            p.t4_control = v&0xffffbfff
+        }
+        0x10804 => p.t4_start = p.cycles
+        0x10900 => {
+            if v&0x4000 != 0 { p.irq(63,false) }
+            if p.t5_control&1 == 0 && v&1 != 0 { p.t5_next = p.cycles+p.t5_duration() }
+            else if v&1 == 0 { p.t5_next = NEVER }
+            p.t5_control = v&0xffff3fff
+        }
+        0x10908 => p.t5_period = v
+        0x12e00 => {
+            if p.dac_control&0x800 == 0 && v&0x800 != 0 {
+                p.dac_half = 0
+                p.dac_next = p.cycles+p.half_duration()
+            } else if v&0x800 == 0 { p.dac_next = NEVER }
+            p.dac_control = v&32767
+        }
+        0x12e04 => p.channels = v&65535
+        0x12e08 => { p.dac_status &= ~((v&15)<<4); p.irq(11,p.dac_status != 0) }
+        0x12e0c => p.dac_mode = v&255
+        0x12e1c => p.dac_addr = v
+        0x12e20 => p.dac_words = v&65535
+        0x13100 => {
+            let status = p.adc_control&128
+            if v&64 != 0 {
+                status = if v&16 != 0 { 128 } else { 0 }
+                if status != 0 { p.matrix.sample = p.matrix.convert((v>>8)&15,p.cycles) }
+                let pending = p.pending
+                p.irq(24,v&48 == 48)
+                if pending != p.pending { p.next_due = 0 }
+            }
+            p.adc_control = (v&0xffffff7f)|status
+        }
+        0x1eef0ec => {
+            if v&64 != 0 { p.irq(3,false) }
+            if p.tick_control&1 == 0 && v&1 != 0 {
+                p.tick_start = p.cycles
+                p.tick_next = p.cycles+SYSTEM_TICK
+            } else if v&1 == 0 { p.tick_next = NEVER }
+            p.tick_control = v&63
+        }
+        0x1eef0f0 => { p.tick_start = p.cycles; if p.tick_next != NEVER { p.tick_next = p.cycles+SYSTEM_TICK } }
+        0x1eef0f4 => p.tick_period = v
+        0x1eef1a0 => p.latched |= v
+        0x1eef1a4 => p.latched &= ~v
+        0x12100 => {
+            if v&128 != 0 { p.uart.count = p.uart.since; p.uart.since = 0 }
+            let mask = ((v&0x400)<<1)|((v&0x3000)<<2)
+            p.uart.control = (p.uart.control&0xc800& ~mask)|(v&0x37f)
+            p.uart_irq()
+        }
+        0x1211c => { p.uart.start = v; p.uart.head = 0 }
+        0x12120 => p.uart.end = v
+        0x12124 => p.uart.limit = v&65535
+        0x12110 => p.uart.timeout = v
+        0x12118 => { p.uart.control |= 0x8000; p.uart_irq() }
+        _ => if addr >= 0x50000 && addr < 0x50200 { p.matrix.gpio(addr,v,p.cycles) }
+    }
+}
+
+priv fn Board.release_core(mut b: Board) {
+    if b.released { return }
+    b.released = true
+    b.io.next_due = 0
+}
+
+@overflow(wrap)
+priv fn Board.spi_transfer(mut b: Board, addr: u32, v: u32) {
+    let display = addr < 0x11e00
+    let base = addr&0xffffff00
+    let irq = b.regs[reg_index(base)]&0x2000 != 0
+    let baud = b.regs[reg_index(base+4)].to_u64()+1
+    let data = b.regs[reg_index(0x50080)]&256 != 0
+    let dma = addr&255 == 16
+    let count = if dma { std.num.min(v,if display { 262144 } else { 64 }) } else { 1 }
+    let from = b.regs[reg_index(base+12)]
+    let off = (from-RAM_BASE).to_u64()
+    if dma && display && off+count.to_u64() <= b.ram.len() {
+        b.lcd.feed_bytes(b.ram[off..off+count.to_u64()],data)
+    } else {
+        let i: u32 = 0
+        while i < count {
+            let byte = if dma { b.load(from+i,1) } else { v&255 }
+            if display { b.lcd.feed(byte.to_u8(),data) }
+            else { b.io.matrix.shift = ((b.io.matrix.shift<<8)|byte)&65535 }
+            i += 1
+        }
+    }
+    if dma { b.regs[reg_index(addr)] = 0 }
+    if display && irq {
+        let clock = std.num.max(1,60000000/baud)
+        b.io.spi1_at = b.io.cycles+std.num.max(count.to_u64(),1)*1920000000/clock
+        b.io.next_due = 0
+    } else if !display {
+        b.io.next_due = 0
+        let n = if dma { std.num.max(1,v.to_u64()) } else { 1 }
+        if irq { b.io.spi2_at = if (NEVER-b.io.cycles)/baud/80 < n { NEVER } else { b.io.cycles+n*80*baud } }
+    }
+}
+
+pub fn Board.io_write(mut b: Board, addr: u32, v: u32) {
+    if addr >= 0x11c00 && addr < 0x11c20 {
+        b.spi.write(addr,v,mut b.flash)
+        b.sync_flash()
+        return
+    }
+    if signal_unit(addr) { b.hw_write(addr,v,b.io.cycles); return }
+    let key = reg_index(addr)
+    if key == 6421 { return }
+    let old = b.regs[key]
+    b.regs[key] = v
+    match addr {
+        0x10008 => if v&8 != 0 && old&8 == 0 { b.release_core() }
+        0x1eee000 | 0x1eee004 => {
+            let id = (addr>>2)&1
+            if v&4 != 0 { b.paused[id] = true }
+            else if v&8 != 0 { b.paused[id] = false; if id == 1 { b.release_core() } }
+        }
+        0x1eee244 => if b.console.len() < 1048576 {
+            for i in 0..4 { b.console.push((v>>(i.to_u32()*8)).to_u8()) }
+        }
+        0x1eee248 => b.debug_cause &= ~v
+        0x1eef0d4 => b.regs[key] = old& ~v
+        0x1eee344 => b.regs[key] &= 0xfffbffff
+        0x1eee380 | 0x1eee384 | 0x1eee388 | 0x1eee38c => b.io.next_due = 0
+        0x500c0 => {
+            b.spi.set_cs(v&1 == 0,mut b.flash)
+            b.sync_flash()
+            b.io.next_due = 0
+        }
+        0x13e08 | 0x13e0c => b.power(addr,v)
+        0x11d00 => {
+            if v&0x4000 != 0 || v&0x2000 == 0 { b.io.irq(16,false) }
+            if v&0x2000 == 0 { b.io.spi1_at = NEVER }
+            b.regs[key] &= 0xffff3fff
+        }
+        0x11e00 => { if v&0x4000 != 0 { b.io.irq(37,false) }; b.regs[key] &= 0xffff3fff }
+        0x11d08 | 0x11d10 | 0x11e08 | 0x11e10 => b.spi_transfer(addr,v)
+        0x13500 => {
+            let crc = b.crc^((v&255)<<8)
+            for _ in 0..8 { crc = (crc<<1)^(if crc&0x8000 != 0 { 0x1021 } else { 0 }) }
+            b.crc = crc&65535
+        }
+        0x13504 => b.crc = v&65535
+        0x11800 => b.regs[key] &= 0xffff8fff
+        0x11804 => b.regs[key] = v&0xff7f00  // No cable attached, so the SIE never reports completion.
+        _ => b.io.write_register(addr,v)
+    }
+}

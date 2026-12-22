@@ -1,0 +1,152 @@
+namespace fm1
+
+pub const OVL_BASE: u32 = 0x04000000
+pub const SRAM2_BASE: u32 = 0x01f00000
+pub const VEC_BASE: u32 = 0x01c7fe00
+pub const BAD_PC: u32 = 0xffffffff
+
+@derive(Copy)
+pub struct Decoded {
+    pc: u32 = BAD_PC
+    raw: u64 = 0
+    op: Insn = Insn {}
+}
+
+pub struct Board {
+    ram: Vec<u8> = Vec.zeroed_u8(1048576)
+    overlay: Vec<u8> = Vec.zeroed_u8(524288)
+    sram: Vec<u8> = Vec.zeroed_u8(262144)
+    xip: Vec<u8>
+    pristine: Vec<u8>
+    flash: Vec<u8>
+    hwdsp: HwDsp = HwDsp {}
+    hweq: HwEq = HwEq {}
+    hwsrc: HwSrc = HwSrc {}
+    regs: Vec<u32> = Vec.filled(6422,0)
+    crc: u32 = 0
+    random: u64 = 0x9e3779b97f4a7c15
+    debug_cause: u32 = 0
+    released: bool = false
+    paused: [bool;2] = [false;2]
+    reset: u8 = 0
+    spi: SpiFlash = SpiFlash {}
+    lcd: Lcd = Lcd {}
+    p33: P33 = P33 {}
+    generation: u64 = 0
+    executable: Vec<u8> = Vec.zeroed_u8(16385)
+    code_write: bool = false
+    io: Peripheral = Peripheral {}
+    cache: Vec<Decoded> = Vec.filled(65536,Decoded {})
+    owner: u32 = 2
+    waiting: [u32;2] = [0;2]
+    fault: u32 = BAD_PC
+    core: u32 = 0
+    console: Vec<u8> = []
+}
+
+pub fn Board.boot(move cart: Cartridge) -> Board {
+    let bus = Board { xip: move cart.xip, pristine: cart.flash.clone(), flash: move cart.flash }
+    bus.setup()
+    let at = (BOOT_INFO-RAM_BASE).to_u64()
+    bus.ram.put_u32_le(at,BOOT_INFO+24)
+    bus.ram.put_u32_le(at+4,0x4000)
+    bus.ram.put_u32_le(at+8,XIP_BASE)
+    bus.ram.put_u32_le(at+12,0xf80a0000|cart.chip.to_u32())
+    bus.ram.put_u32_le(at+16,0xffffffff)
+    bus.ram.put_u32_le(at+20,0xffffffff)
+    bus.ram.copy_from_slice(at+24,bus.flash,0,32)
+    jl_header(mut bus.ram.slice_mut(at+24,at+56),65535)
+    bus
+}
+
+priv fn window6(mem: [u8], at: u64) -> u64 {
+    if at+8 <= mem.len() { return std.bytes.load_u64_le(mem,at)&0xffffffffffff }
+    let result: u64 = 0
+    for k in 0..6 {
+        if at+k >= mem.len() { break }
+        result |= mem[at+k].to_u64()<<(8*k)
+    }
+    result
+}
+
+@overflow(wrap)
+pub fn Board.fetch(bus: Board, pc: u32) -> u64 {
+    let pos = (pc-XIP_BASE).to_u64()
+    if pos < bus.xip.len() { return window6(bus.xip,pos) }
+    if pc-RAM_BASE < bus.ram.len() { return window6(bus.ram,(pc-RAM_BASE).to_u64()) }
+    if pos+0x4000 < FLASH_SIZE { return window6(bus.flash,pos+0x4000) }
+    if pc-OVL_BASE < bus.overlay.len() { return window6(bus.overlay,(pc-OVL_BASE).to_u64()) }
+    if pc-SRAM2_BASE < bus.sram.len() { return window6(bus.sram,(pc-SRAM2_BASE).to_u64()) }
+    0
+}
+
+@overflow(wrap)
+pub fn Board.instruction(mut bus: Board, pc: u32) -> Insn {
+    let idx = ((pc>>1) ^ (pc>>17))&65535
+    let same = bus.cache[idx].pc == pc
+    if same && pc-XIP_BASE < bus.xip.len() { return bus.cache[idx].op }
+    let raw = bus.fetch(pc)
+    if same && bus.cache[idx].raw == raw { return bus.cache[idx].op }
+    let op = decode_pi(raw)
+    bus.cache[idx] = Decoded { pc,raw,op }
+    op
+}
+
+priv fn tail_word(bytes: [u8], at: u64) -> u32 {
+    if at+4 <= bytes.len() { return word(bytes,at) }
+    let v: u32 = 0
+    for j in 0..4 {
+        if at+j < bytes.len() { v |= bytes[at+j].to_u32()<<(8*j.to_u32()) }
+    }
+    v
+}
+
+@overflow(wrap)
+priv fn Board.read_word(mut bus: Board, addr: u32) -> u32 {
+    let o = (addr-RAM_BASE).to_u64()
+    if o < bus.ram.len() { return tail_word(bus.ram,o) }
+    let x = (addr-XIP_BASE).to_u64()
+    if x < bus.xip.len() { return tail_word(bus.xip,x) }
+    if x+16384 < FLASH_SIZE { return tail_word(bus.flash,x+16384) }
+    if addr-OVL_BASE < bus.overlay.len() { return tail_word(bus.overlay,(addr-OVL_BASE).to_u64()) }
+    if addr-SRAM2_BASE < bus.sram.len() { return tail_word(bus.sram,(addr-SRAM2_BASE).to_u64()) }
+    bus.io_read(addr)
+}
+
+@overflow(wrap)
+pub fn Board.load(mut bus: Board, addr: u32, width: u32) -> u32 {
+    if width >= 4 { return bus.read_word(addr) }
+    if width == 1 && addr-RAM_BASE < bus.ram.len() { return bus.ram[addr-RAM_BASE].to_u32() }
+    let v = bus.read_word(addr&0xfffffffc)
+    if width == 1 { (v >> ((addr&3)*8))&255 } else { (v >> ((addr&2)*8))&65535 }
+}
+
+priv fn patch_word(mut mem: Vec<u8>, at: u64, v: u32) {
+    if at+4 <= mem.len() { mem.put_u32_le(at,v); return }
+    for j in 0..4 {
+        if at+j < mem.len() { mem[at+j] = (v>>(8*j.to_u32())).to_u8() }
+    }
+}
+
+@overflow(wrap)
+pub fn Board.store(mut bus: Board, addr: u32, width: u32, value: u32) {
+    let off = (addr-RAM_BASE).to_u64()
+    if off < bus.ram.len() {
+        if bus.executable[off>>6] != 0 || bus.executable[(off>>6)+1] != 0 { bus.code_write = true }
+        if width == 1 { bus.ram[off] = value.to_u8(); return }
+        if width == 2 && addr&1 == 0 { bus.ram.put_u16_le(off,value.to_u16()); return }
+        if width >= 4 { patch_word(mut bus.ram,off,value); return }
+    }
+    let at = addr
+    let v = value
+    if width < 4 {
+        let bits: u32 = if width == 1 { 255 } else { 65535 }
+        let shift = (addr & (4-width))*8
+        at &= 0xfffffffc
+        v = (bus.read_word(at)& ~(bits<<shift)) | ((v&bits)<<shift)
+    }
+    if at-RAM_BASE < bus.ram.len() { patch_word(mut bus.ram,(at-RAM_BASE).to_u64(),v) }
+    else if at-OVL_BASE < bus.overlay.len() { patch_word(mut bus.overlay,(at-OVL_BASE).to_u64(),v) }
+    else if at-SRAM2_BASE < bus.sram.len() { patch_word(mut bus.sram,(at-SRAM2_BASE).to_u64(),v) }
+    else { bus.io_write(at,v) }
+}

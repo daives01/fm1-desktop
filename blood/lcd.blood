@@ -1,0 +1,94 @@
+namespace fm1
+
+pub struct Lcd {
+    pub fb: Vec<u16> = Vec.filled(57600,0)
+    pub revision: u32 = 0
+    pub frames: u64 = 0
+    pub pixels_in_window: u64 = 0
+    pub display_on: bool = false
+    pub inverted: bool = false
+    x0: u16 = 0
+    y0: u16 = 0
+    x1: u16 = 239
+    y1: u16 = 239
+    x: u16 = 0
+    y: u16 = 0
+    command: u8 = 0
+    needed: u8 = 0
+    received: u8 = 0
+    argument: u32 = 0
+    pixel_hi: Option<u8> = .None
+}
+
+@overflow(wrap)
+priv fn Lcd.start(mut lcd: Lcd, cmd: u8) {
+    lcd.command = cmd
+    lcd.argument = 0
+    lcd.received = 0
+    match cmd {
+        0x2a | 0x2b => lcd.needed = 4
+        0x36 | 0x3a => lcd.needed = 1
+        0x2c => {
+            lcd.pixels_in_window = 0
+            lcd.x = lcd.x0
+            lcd.y = lcd.y0
+            lcd.pixel_hi = .None
+            lcd.needed = 0
+        }
+        0x21 => lcd.inverted = true
+        0x22 => lcd.inverted = false
+        0x29 => lcd.display_on = true
+        0x28 => lcd.display_on = false
+        0x01 => {
+            for value in mut lcd.fb { value = 0 }
+            lcd.revision += 1
+            lcd.display_on = false
+            lcd.inverted = false
+            lcd.frames += 1
+        }
+        _ => {}
+    }
+}
+
+@overflow(wrap)
+priv fn Lcd.pixel(mut lcd: Lcd, color: u16) {
+    if lcd.x0 > lcd.x1 || lcd.y0 > lcd.y1 { return }
+    lcd.pixels_in_window += 1
+    if lcd.x < 240 && lcd.y < 240 {
+        let index = lcd.y.to_u64()*240+lcd.x.to_u64()
+        if lcd.fb[index] != color {
+            lcd.fb[index] = color
+            lcd.revision += 1
+        }
+    }
+    if lcd.x >= lcd.x1 {
+        lcd.x = lcd.x0
+        if lcd.y >= lcd.y1 {
+            lcd.y = lcd.y0
+            lcd.frames += 1
+        } else { lcd.y += 1 }
+    } else { lcd.x += 1 }
+}
+
+pub fn Lcd.feed(mut lcd: Lcd, byte: u8, data: bool) {
+    if !data { lcd.start(byte); return }
+    if lcd.needed != 0 {
+        lcd.argument = (lcd.argument << 8) | byte.to_u32()
+        lcd.received += 1
+        if lcd.received < lcd.needed { return }
+        lcd.needed = 0
+        let start = (lcd.argument >> 16).to_u16()
+        let end = std.num.min(lcd.argument.to_u16(),239)
+        if lcd.command == 0x2a { lcd.x0 = start; lcd.x1 = end }
+        if lcd.command == 0x2b { lcd.y0 = start; lcd.y1 = end }
+        return
+    }
+    if lcd.pixel_hi is .Some(hi) {
+        lcd.pixel_hi = .None
+        lcd.pixel((hi.to_u16() << 8) | byte.to_u16())
+    } else { lcd.pixel_hi = .Some(byte) }
+}
+
+pub fn Lcd.feed_bytes(mut lcd: Lcd, bytes: [u8], data: bool) {
+    for byte in bytes { lcd.feed(byte,data) }
+}

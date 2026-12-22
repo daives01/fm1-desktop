@@ -1,0 +1,198 @@
+namespace fm1
+
+pub const XIP_BASE: u32 = 0x02000000
+pub const RAM_BASE: u32 = 0x01c00000
+pub const BOOT_INFO: u32 = 0x01c7fc00
+pub const FLASH_SIZE: u64 = 1048576
+
+pub struct Cartridge {
+    identity: str
+    entry: u32
+    xip: Vec<u8>
+    flash: Vec<u8>
+    chip: u16
+}
+
+pub fn half(b: [u8], offset: u64) -> u16 {
+    b[offset].to_u16() | (b[offset+1].to_u16() << 8)
+}
+
+pub fn word(b: [u8], offset: u64) -> u32 {
+    std.bytes.load_u32_le(b, offset)
+}
+
+priv fn checksum16(b: [u8]) -> u16 {
+    let c: u16 = 0
+    for x in b {
+        c ^= x.to_u16() << 8
+        for _ in 0..8 { c = (c << 1) ^ (if c & 32768 != 0 { 0x1021 } else { 0 }) }
+    }
+    c
+}
+
+pub fn checksum32(b: [u8]) -> u32 {
+    let c: u32 = 0xffffffff
+    for x in b {
+        c ^= x.to_u32()
+        for _ in 0..8 { c = (c >> 1) ^ (if c & 1 != 0 { 0xedb88320 } else { 0 }) }
+    }
+    ~c
+}
+
+priv fn jl_header(mut bytes: [u8], initial: u16) {
+    let state = initial
+    for byte in mut bytes {
+        byte ^= state.to_u8()
+        state = (state << 1) ^ (if state & 32768 != 0 { 0x1021 } else { 0 })
+    }
+}
+
+priv fn chip_config(record: [u8]) -> u16 {
+    let total: u32 = 0
+    for i in 0..16 { total += record[i].to_u32() }
+    let threshold = total.to_u8()
+    if threshold >= 224 { threshold = 170 } else if threshold <= 16 { threshold = 85 }
+    let config: u16 = 0
+    for i in 0..16 {
+        if (record[16+i] ^ record[15-i]) < threshold { config |= 1 << i.to_u16() }
+    }
+    config
+}
+
+priv fn jl_name(data: [u8], at: u64, name: str) -> bool {
+    let start = at+16
+    data[start+name.len()] == 0 && std.bytes.starts_with(data[start..at+32], name)
+}
+
+priv fn lay_resources(mut flash: Vec<u8>, data: [u8], offset: u64) {
+    if data.len() < 32 || data.len() % 4096 != 0 || checksum32(data[0..28]) != word(data,28) { return }
+    let base: u64 = match word(data,0) {
+        0x3153524d => 0xcb000
+        0x31534552 => offset
+        _ => return
+    }
+    let len = word(data,4).to_u64()
+    if base < 0x97000 || base % 4096 != 0 || base+data.len() > 0xe0000 || len+32 > data.len() { return }
+    flash.copy_from_slice(base,data,0,data.len())
+    if checksum32(data[32..32+len]) != word(data,8) {
+        for i in 0..32 { flash[base+i] = 255 }
+    }
+}
+
+priv fn init_bank(mut flash: Vec<u8>, user: u64) {
+    let voices = user+0x4000
+    let settings = user+0x10000
+    if settings+128*59 > flash.len() { return }
+    for i in voices..voices+128*128 { if flash[i] != 255 { return } }
+    for i in 0..128 { flash.copy_from_slice(voices+i*128, PRESETS, std.num.min(i,8)*128,128) }
+    for i in settings..settings+128*59 { flash[i] = 0 }
+}
+
+priv fn cartridge_image(file: [u8], blocks: u64, identity: str) -> Cartridge fails { Error } {
+    if blocks < 20 || blocks*48 > file.len() { fail Error { message: "Truncated FM-1 package" } }
+    let stream = Vec.zeroed_u8(file.len()-blocks)
+    for i in 0..blocks { stream.copy_from_slice(i*47,file,i*48,47) }
+    stream.copy_from_slice(blocks*47,file,blocks*48,file.len()-blocks*48)
+    jl_header(mut stream.slice_mut(0,64),65535)
+    if checksum16(stream[2..64]) != half(stream,0) { fail Error { message: "Invalid FM-1 header" } }
+    let beg: u64 = 0
+    let size: u64 = 0
+    let resources: u64 = 0
+    for k in 0..half(stream,8).to_u64() {
+        let pos = 64+80*k
+        if pos+80 > blocks*47 { break }
+        jl_header(mut stream.slice_mut(pos,pos+80),65535)
+        if half(stream,pos) == 0 && size == 0 {
+            beg = word(stream,pos+8).to_u64()
+            size = word(stream,pos+12).to_u64()
+        }
+        if half(stream,pos) == 101 { resources = pos }
+    }
+    if size < 64 || beg+size > stream.len() { fail Error { message: "Missing or truncated FM-1 flash" } }
+    let flash = stream.slice(beg,beg+size)
+    let image = flash.clone()
+    let chip: Option<u16> = .None
+    let backup: Option<u16> = .None
+    let area = size
+    let pos: u64 = 32
+    while pos+32 <= size {
+        jl_header(mut image.slice_mut(pos,pos+32),65535)
+        let at = word(image,pos+4).to_u64()
+        if jl_name(image,pos,"isd_config.ini") && at+34 <= size {
+            let config = chip_config(image[at..at+32])
+            if checksum16(image[at..at+32]) == half(image,at+32) { chip = .Some(config) }
+            else { backup = .Some(config) }
+        }
+        if jl_name(image,pos,"app_dir_head") && image[pos+12] == 129 && area == size { area = at }
+        if half(image,pos+14) != 0 { break }
+        pos += 32
+    }
+    if chip.is_none() { chip = backup }
+    let .Some(config) = chip else { fail Error { message: "Missing chip configuration" } }
+    let first = 32+(32-area%32)%32
+    if area+first > size { fail Error { message: "Missing FM-1 app area" } }
+    let end = area+first
+    let limit = end
+    let entry: Option<u32> = .None
+    let bank = FLASH_SIZE
+    pos = area
+    while pos < limit {
+        let stop = std.num.min(pos+32,size)
+        jl_header(mut image.slice_mut(pos,stop),config ^ ((pos-area)>>2).to_u16())
+        if pos == area {
+            end = area+word(image,area+8).to_u64()
+            if end > size { fail Error { message: "Truncated FM-1 app" } }
+            limit = end
+        }
+        pos += 32
+    }
+    pos = area+32
+    while pos+32 <= end {
+        let at = word(image,pos+4)
+        if jl_name(image,pos,"app.bin") && entry.is_none() { entry = .Some(at) }
+        if jl_name(image,pos,"USR") && bank == FLASH_SIZE { bank = at.to_u64() }
+        if jl_name(image,pos,"PRCT") && at == 0 {
+            let extended = word(image,pos+8).to_u64()
+            if extended > end && extended <= size { limit = extended }
+        }
+        if half(image,pos+14) != 0 { break }
+        pos += 32
+    }
+    let .Some(start) = entry else { fail Error { message: "Missing app.bin" } }
+    if start >= size-area || start & 1 != 0 { fail Error { message: "Invalid app entry" } }
+    let past = std.num.min(area+((limit-area+31)/32)*32,size)
+    pos = area+((end-area+31)/32)*32
+    while pos < limit {
+        let stop = std.num.min(pos+32,limit)
+        jl_header(mut image.slice_mut(pos,stop),config ^ ((pos-area)>>2).to_u16())
+        pos += 32
+    }
+    if past > limit {
+        image.copy_from_slice(limit,flash,limit,past-limit)
+    }
+    flash.resize_u8(FLASH_SIZE,255)
+    if resources != 0 {
+        let res = word(stream,resources+8).to_u64()
+        let count = word(stream,resources+12).to_u64()
+        if res+count <= stream.len() { lay_resources(mut flash,stream[res..res+count],word(stream,resources+20).to_u64()) }
+    }
+    init_bank(mut flash,bank)
+    Cartridge { identity: identity.clone(), entry: XIP_BASE+start, xip: image.slice(area,size), flash: move flash, chip: config }
+}
+
+@overflow(wrap)
+pub fn cartridge(file: [u8]) -> Cartridge fails { Error } {
+    let blocks: u64 = 0
+    while blocks*48+48 <= file.len() && (blocks < 20 || file[blocks*48+47] == 125) { blocks += 1 }
+    let count = blocks
+    while count > 0 && file[count*48-1] == 125 { count -= 1 }
+    let label = std.bytes.Bytes.new()
+    for i in 0..count { label.push_byte(file[i*48+47] - (i+1).to_u8()) }
+    let identity = label.to_str() ?? ""
+    let id = std.text.ascii_lower_str(identity)
+    if id.starts_with("smk") || id.starts_with("mke") || id.starts_with("starrykey") {
+        fail Error { message: "Only FM-1 firmware packages are supported" }
+    }
+    if blocks > 20 { return cartridge_image(file,blocks,identity) ?? cartridge_image(file,20,identity)? }
+    cartridge_image(file,blocks,identity)?
+}

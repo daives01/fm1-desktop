@@ -1,0 +1,213 @@
+namespace fm1
+
+pub const TOKEN_PROPERTY: u32 = 0x6631746b
+priv const CLASS_INFO: u32 = 0
+priv const SAMPLE_RATE: u32 = 2
+priv const PARAMETER_LIST: u32 = 3
+priv const STREAM_FORMAT: u32 = 8
+priv const ELEMENT_COUNT: u32 = 11
+priv const LATENCY: u32 = 12
+priv const CHANNELS: u32 = 13
+priv const MAX_FRAMES: u32 = 14
+priv const TAIL_TIME: u32 = 20
+priv const LAST_ERROR: u32 = 22
+priv const PRESETS: u32 = 24
+priv const HOST_CALLBACKS: u32 = 27
+priv const IN_PLACE: u32 = 29
+priv const COCOA_UI: u32 = 31
+priv const PRESENT_PRESET: u32 = 36
+priv const ALLOCATE: u32 = 51
+
+priv fn au_number(dict: u64, key: std.ffi.CStr, number: i32) needs { SystemAU } {
+    let name = au_string(key)
+    let value = SystemAU.number(0,3,[number])
+    if name != 0 && value != 0 { SystemAU.insert(dict,name,value) }
+    if name != 0 { SystemAU.release(name) }
+    if value != 0 { SystemAU.release(value) }
+}
+
+priv fn class_info() -> u64 needs { SystemAU } {
+    let dict = SystemAU.dictionary(0,0,SystemAU.keys().raw(),SystemAU.values().raw())
+    if dict == 0 { return 0 }
+    au_number(dict,c"version",0)
+    au_number(dict,c"type",0x61756d75)
+    au_number(dict,c"subtype",0x466d3164)
+    au_number(dict,c"manufacturer",0x466d446b)
+    let name = au_string(c"name")
+    let value = au_string(c"FM-1 Desktop: FM-1 Desktop")
+    if name != 0 && value != 0 { SystemAU.insert(dict,name,value) }
+    if name != 0 { SystemAU.release(name) }
+    if value != 0 { SystemAU.release(value) }
+    dict
+}
+
+pub fn host_put32(addr: u64, value: u32) needs { AUMemory } {
+    if addr%4 == 0 { AUMemory.store32(addr,value,0); return }
+    for i in 0..4 { AUMemory.store8(addr+i,((value >> (i*8).to_u32()) & 255).to_u8(),0) }
+}
+
+pub fn host_put64(addr: u64, value: u64) needs { AUMemory } {
+    if addr%8 == 0 { AUMemory.store64(addr,value,0); return }
+    host_put32(addr, (value & 0xffffffff).to_u32())
+    host_put32(addr+4, (value >> 32).to_u32())
+}
+
+priv fn host_get32(addr: u64) -> u32 needs { AUMemory } {
+    if addr%4 == 0 { return AUMemory.load32(addr,0) }
+    let value: u32 = 0
+    for i in 0..4 { value |= AUMemory.load8(addr+i,0).to_u32() << (i*8).to_u32() }
+    value
+}
+
+priv fn host_get64(addr: u64) -> u64 needs { AUMemory } {
+    if addr%8 == 0 { return AUMemory.load64(addr,0) }
+    host_get32(addr).to_u64() | (host_get32(addr+4).to_u64()<<32)
+}
+
+priv fn property(id: u32, scope: u32, element: u32) -> (i32, u32, u8) {
+    if id == PARAMETER_LIST { return (0,0,0) }
+    if id == ELEMENT_COUNT {
+        if scope > 2 { return (INVALID_SCOPE,0,0) }
+        return (0,4,0)
+    }
+    if id == ALLOCATE {
+        if scope != 1 && scope != 2 { return (INVALID_SCOPE,0,0) }
+        return (0,4,1)
+    }
+    if id == 1 || id == 23 { return (if scope == 1 { INVALID_ELEMENT } else { INVALID_SCOPE },0,0) }
+    let size: u32 = if id == CLASS_INFO || id == SAMPLE_RATE || id == LATENCY || id == TAIL_TIME || id == PRESETS || id == TOKEN_PROPERTY { 8 }
+        else if id == CHANNELS || id == MAX_FRAMES || id == LAST_ERROR || id == IN_PLACE { 4 }
+        else if id == PRESENT_PRESET || id == COCOA_UI { 16 }
+        else if id == STREAM_FORMAT { 40 }
+        else if id == HOST_CALLBACKS { 48 }
+        else { return (INVALID_PROPERTY,0,0) }
+    let expected: u32 = if id == STREAM_FORMAT || id == SAMPLE_RATE { 2 } else { 0 }
+    if scope != expected { return (INVALID_SCOPE,0,0) }
+    if element != 0 { return (INVALID_ELEMENT,0,0) }
+    let write = id == CLASS_INFO || id == SAMPLE_RATE || id == STREAM_FORMAT || id == PRESENT_PRESET || id == MAX_FRAMES || id == HOST_CALLBACKS
+    (0,size,if write { 1 } else { 0 })
+}
+
+@c_fn("fm1_au_property_info")
+pub fn property_info(_unit: u64, id: u32, scope: u32, element: u32, size: u64, writable: u64) -> i32 needs { AUMemory } {
+    let (status,bytes,can_write) = property(id,scope,element)
+    if status == 0 {
+        if size != 0 { host_put32(size,bytes) }
+        if writable != 0 { AUMemory.store8(writable,can_write,0) }
+    }
+    status
+}
+
+priv fn stream_format(p: AUMap, out: u64) needs { AUMemory } {
+    let flags = p.get32(UNIT_FLAGS)
+    let stride: u32 = if flags & 32 == 0 { 8 } else { 4 }
+    host_put64(out,p.get64(UNIT_RATE))
+    host_put32(out+8,0x6c70636d)
+    host_put32(out+12,flags)
+    host_put32(out+16,stride)
+    host_put32(out+20,1)
+    host_put32(out+24,stride)
+    host_put32(out+28,2)
+    host_put32(out+32,32)
+    host_put32(out+36,0)
+}
+
+@c_fn("fm1_au_get_property")
+pub fn get_property(unit: u64, id: u32, scope: u32, element: u32, out: u64, size: u64) -> i32
+    needs { AUMemory, SystemAU, Entry, ViewAPI } {
+    let (status,bytes,_) = property(id,scope,element)
+    if status != 0 { return status }
+    if size == 0 || unit == 0 { return PARAM_ERR }
+    if out != 0 && host_get32(size) < bytes { return PARAM_ERR }
+    host_put32(size,bytes)
+    if out == 0 || bytes == 0 { return 0 }
+    let p = AUMap { raw: unit }
+    if id == COCOA_UI { return cocoa_info(out) }
+    if id == CLASS_INFO { host_put64(out,class_info()); return 0 }
+    if id == PRESETS { host_put64(out,SystemAU.array(0,[unit+UNIT_PRESET],1,0)); return 0 }
+    SystemAU.lock(unit+UNIT_LOCK)
+    defer SystemAU.unlock(unit+UNIT_LOCK)
+    if id == SAMPLE_RATE { host_put64(out,p.get64(UNIT_RATE)) }
+    else if id == STREAM_FORMAT { stream_format(p,out) }
+    else if id == ELEMENT_COUNT { host_put32(out,if scope == 1 { 0 } else { 1 }) }
+    else if id == LATENCY {
+        let b = AUMap { raw: p.get64(UNIT_BRIDGE) }
+        let ahead: u64 = if b.raw != 0 && b.get64(AU_OWNER) == p.get64(UNIT_TOKEN) { b.ahead() } else { 512 }
+        let latency = ahead.to_f64() / std.f64.from_bits(p.get64(UNIT_RATE))
+        host_put64(out,latency.to_bits())
+    }
+    else if id == TAIL_TIME { host_put64(out,0) }
+    else if id == CHANNELS { host_put32(out,2 << 16) }
+    else if id == MAX_FRAMES { host_put32(out,p.get32(UNIT_LIMIT)) }
+    else if id == LAST_ERROR || id == IN_PLACE { host_put32(out,0) }
+    else if id == HOST_CALLBACKS { let _ = AUMemory.copy(out,unit+UNIT_HOST,48) }
+    else if id == PRESENT_PRESET { let _ = AUMemory.copy(out,unit+UNIT_PRESET,16) }
+    else if id == ALLOCATE { host_put32(out,p.get32(if scope == 1 { UNIT_ALLOC_IN } else { UNIT_ALLOC_OUT })) }
+    else if id == TOKEN_PROPERTY { host_put64(out,p.get64(UNIT_TOKEN)) }
+    else { return INVALID_PROPERTY }
+    0
+}
+
+priv fn set_format(p: AUMap, id: u32, data: u64, size: u32) -> i32 needs { AUMemory } {
+    if p.get32(UNIT_LIVE) != 0 { return INITIALIZED }
+    let flags = p.get32(UNIT_FLAGS)
+    if id == SAMPLE_RATE {
+        if size != 8 { return INVALID_VALUE }
+    } else {
+        if size != 40 { return INVALID_VALUE }
+        flags = host_get32(data+12)
+        let planar = (flags & 32) != 0
+        let stride: u32 = if planar { 4 } else { 8 }
+        if host_get32(data+8) != 0x6c70636d || (flags & 1) == 0 || host_get32(data+20) != 1 ||
+            host_get32(data+24) != stride || host_get32(data+28) != 2 || host_get32(data+32) != 32 {
+            return FORMAT_NOT_SUPPORTED
+        }
+        flags = if planar { 41 } else { 9 }
+    }
+    let rate = std.f64.from_bits(host_get64(data))
+    if !(rate >= 8000.0 && rate <= 384000.0) { return INVALID_VALUE }
+    p.put64(UNIT_RATE,rate.to_bits())
+    p.put32(UNIT_FLAGS,flags)
+    0
+}
+
+priv fn update_property(p: AUMap, id: u32, scope: u32, data: u64, size: u32) -> i32 needs { AUMemory, SystemAU } {
+    SystemAU.lock(p.raw+UNIT_LOCK)
+    defer SystemAU.unlock(p.raw+UNIT_LOCK)
+    if id == CLASS_INFO || id == PRESENT_PRESET { return 0 }
+    if data == 0 { return INVALID_VALUE }
+    if id == SAMPLE_RATE || id == STREAM_FORMAT { return set_format(p,id,data,size) }
+    if id == MAX_FRAMES {
+        if size != 4 { return INVALID_VALUE }
+        let frames = host_get32(data)
+        if frames < 1 || frames.to_u64() > AU_CAPACITY { return INVALID_VALUE }
+        p.put32(UNIT_LIMIT,frames)
+        return 0
+    }
+    if id == HOST_CALLBACKS {
+        if size > 48 { return INVALID_VALUE }
+        let _ = AUMemory.copy(p.raw+UNIT_HOST,data,size.to_u64())
+        return 0
+    }
+    if id == ALLOCATE {
+        if size != 4 { return INVALID_VALUE }
+        p.put32(if scope == 1 { UNIT_ALLOC_IN } else { UNIT_ALLOC_OUT }, host_get32(data))
+        return 0
+    }
+    NOT_WRITABLE
+}
+
+@c_fn("fm1_au_set_property")
+pub fn set_property(unit: u64, id: u32, scope: u32, element: u32, data: u64, size: u32) -> i32
+    needs { AUMemory, SystemAU, HostRelay } {
+    let (error,_,write) = property(id,scope,element)
+    if error != 0 { return error }
+    if write == 0 { return NOT_WRITABLE }
+    if unit == 0 { return PARAM_ERR }
+    let p = AUMap { raw: unit }
+    let result = update_property(p,id,scope,data,size)
+    if result != 0 { return result }
+    if id == SAMPLE_RATE || id == STREAM_FORMAT { property_changed(p,STREAM_FORMAT,2,0) }
+    else if id == MAX_FRAMES { property_changed(p,id,scope,0) }
+    0
+}

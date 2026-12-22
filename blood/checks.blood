@@ -35,7 +35,7 @@ priv fn check_bridge(commands: std.sync.Channel<Command>, bus: Mutex<Updates>, p
 }
 
 pub fn serve(path: str, mode: Mode, duration: u64)
-    needs { std.tasks.Tasks, Native, Audio, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { Error, std.sys.IoError } {
+    needs { std.tasks.Tasks, JitMemory, Audio, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { Error, std.sys.IoError } {
     let home = home_dir()
     let mapping = std.sys.Env.var("FM1_TEST_BRIDGE") ?? ""
     if !mapping.is_empty() && !mapping.starts_with("/fm1-test-") { fail Error { message: "Invalid test bridge name" } }
@@ -52,7 +52,7 @@ pub fn serve(path: str, mode: Mode, duration: u64)
     }
 }
 
-pub fn bridge(args: [str]) needs { std.tasks.Tasks, Native, Audio, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { Error, std.sys.IoError } {
+pub fn bridge(args: [str]) needs { std.tasks.Tasks, JitMemory, Audio, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { Error, std.sys.IoError } {
     if args.len() == 1 { serve(args[0], .Bridge, 0)? }
     else if args.len() == 3 && args[1] == "--for" {
         let duration = seconds(args[2])?

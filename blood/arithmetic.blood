@@ -1,0 +1,210 @@
+namespace fm1
+
+pub fn pi_compare(k: u32, x: u32, y: u32) -> bool {
+    let base = match k >> 1 {
+        0 => x == y
+        1 => x >= y
+        2 => (x & y) == 0
+        4 => x > y
+        5 => x.to_i32() >= y.to_i32()
+        8 => std.f32.from_bits(x) == std.f32.from_bits(y)
+        9 => !(std.f32.from_bits(x) < std.f32.from_bits(y))
+        12 => !(std.f32.from_bits(x) <= std.f32.from_bits(y))
+        13 => std.f32.from_bits(x) >= std.f32.from_bits(y)
+        14 => std.f32.from_bits(x) > std.f32.from_bits(y)
+        _ => x.to_i32() > y.to_i32()
+    }
+    base != (k&1 != 0)
+}
+
+priv fn nz(v: u32) -> u32 { if v == 0 { 4 } else { (v>>31)*8 } }
+
+priv fn limit32(x: i64) -> u32 { std.num.clamp(x,-2147483648,2147483647).to_u32() }
+
+priv fn plus(mut flags: u32, a: u32, b: u32, carry: u32) -> u32 {
+    let sum = a.to_u64()+b.to_u64()+carry.to_u64()
+    let r = sum.to_u32()
+    flags = nz(r) | ((sum>>32).to_u32()*2) | (((a^r)&(b^r))>>31)
+    r
+}
+
+@overflow(wrap)
+pub fn math_op(mut flags: u32, op: Op, a: u32, b: u32) -> u32 {
+    let n = b & 255
+    let r = match op {
+        .Move => return b
+        .Add => return plus(mut flags,a,b,0)
+        .Sub => return plus(mut flags,a,~b,1)
+        .ReverseSub => return plus(mut flags,b,~a,1)
+        .AddCarry | .SubBorrow => {
+            let carry = (flags>>1)&1
+            return plus(mut flags,a,if op == .SubBorrow { ~b } else { b },carry)
+        }
+        .And => a & b
+        .Or => a | b
+        .Xor => a ^ b
+        .AndNot => a & ~b
+        .Multiply => a*b
+        .Left => if n >= 32 { 0 } else { a<<n }
+        .Right => if n >= 32 { 0 } else { a>>n }
+        .Arithmetic => (a.to_i32() >> std.num.min(n,31).to_i32()).to_u32()
+        .SaturatingLeft => limit32(a.to_i32().to_i64() << std.num.min(n,32).to_i64())
+        _ => 0
+    }
+    if n != 0 && (op == .Left || op == .Right || op == .Arithmetic || op == .SaturatingLeft) {
+        let shift = if op == .Left || op == .SaturatingLeft { 32-std.num.min(n,32) } else { std.num.min(n,32)-1 }
+        flags = (flags&1) | (((a>>shift)&1)<<1)
+    }
+    flags = (flags&3) | nz(r)
+    r
+}
+
+pub fn pi_float(mut flags: u32, op: u32, a: u32, b: u32, acc: u32) -> u32 {
+    let x = std.f32.from_bits(a)
+    let y = std.f32.from_bits(b)
+    if op == 5 || op == 6 {
+        flags = if x.is_nan() || y.is_nan() { 3 } else if x < y { 8 } else if x > y { 2 } else { 6 }
+        if x.is_nan() { return b }
+        if y.is_nan() { return a }
+        if x == 0.0 && y == 0.0 { return if op == 6 { a&b } else { a|b } }
+        return if (op == 6 && x > y) || (op == 5 && x < y) { a } else { b }
+    }
+    if op == 0x8f { return a.to_i32().to_f32().to_bits() }
+    if op == 0x9f { return a.to_f32().to_bits() }
+    if op&15 == 15 {
+        let mode = op>>4
+        if x.is_nan() {
+            if mode < 4 { return if a>>31 != 0 { 0x80000000 } else { 0x7fffffff } }
+            if mode < 8 { return if a>>31 != 0 { 0 } else { 0xffffffff } }
+            return (a&0x80000000) | 0x7fc00000
+        }
+        let rounded = match mode&3 { 0 => x.round_ties_even(), 1 => x.trunc(), 2 => x.ceil(), _ => x.floor() }
+        return if mode < 4 { rounded.to_i32().to_u32() } else if mode < 8 { rounded.to_u32() } else { rounded.to_bits() }
+    }
+    let value = match op {
+        0 => x + y
+        1 => x - y
+        2 => x * y
+        3 => x / y
+        7 => std.f32.from_bits(acc) + x*y
+        _ => std.f32.from_bits(acc) - x*y
+    }
+    if value.is_nan() { 0x7f800001 } else { value.to_bits() }
+}
+
+@overflow(wrap)
+pub fn unary_op(mut flags: u32, i: Insn, a: u32, b: u32, old: u32) -> u32 {
+    let r = match i.op {
+        .MoveLow => return (old&0xffff0000) | i.v
+        .MoveHigh => return (old&65535) | (i.v<<16)
+        .ByteWrite => return (old & ~(255<<i.k)) | (i.v<<i.k)
+        .Extend => match i.k {
+            0 => a&255
+            1 => a.to_i8().to_u32()
+            2 => a&65535
+            3 => a.to_i16().to_u32()
+            4 => a>>16
+            _ => (a.to_i32()>>16).to_u32()
+        }
+        .Invert => ~a
+        .Negate => return 0-a
+        .Absolute => return if a == 0x80000000 { 0x7fffffff } else if a>>31 != 0 { 0-a } else { a }
+        .Reverse => match i.k {
+            0 => a.swap_bytes()
+            1 => ((a&0x00ff00ff)<<8) | ((a>>8)&0x00ff00ff)
+            2 => a.to_u16().swap_bytes().to_i16().to_u32()
+            _ => return old
+        }
+        .CountZeros => if i.k == 1 && a>>31 != 0 { (~a).leading_zeros() } else { a.leading_zeros() }
+        .Saturate => if i.k != 0 { std.num.clamp(a.to_i32(),-32768,32767).to_u32() } else { std.num.min(a,65535) }
+        .Rotate => a.rotate_right(i.v)
+        .Extract => if i.v == 0 { 0 } else if i.x == 1 { extend_bits(a>>i.k,i.v) } else { (a>>i.k)&((1<<i.v)-1) }
+        .Insert => {
+            let mask: u32 = ((1<<i.v)-1)<<i.k
+            (old & ~mask) | ((a<<i.k)&mask)
+        }
+        .Divide => if b == 0 { 0 } else if i.k == 1 { (a.to_i32().to_i64()/b.to_i32().to_i64()).to_u32() } else { a/b }
+        _ => return old
+    }
+    flags = (flags&3) | nz(r)
+    r
+}
+
+@overflow(wrap)
+pub fn dual_op(mut regs: [u32], mut flags: u32, w: u32) {
+    let kind = w&255
+    let d = w>>28
+    let p = d&14
+    let a = (w>>20)&15
+    let b = regs[(w>>24)&15]
+    let source = (regs[a&14].to_u64()) | (regs[(a&14)+1].to_u64()<<32)
+    let value = regs[p].to_u64() | (regs[p+1].to_u64()<<32)
+    let field = ((w>>16)&15)|((w>>20)&48)
+    let signed = d&1 != 0
+    let y = value
+    match kind {
+        0xd4 | 0xdc => y = value.rotate_right((if kind == 0xdc { b&63 } else { field }).to_u64())
+        0xde | 0xdf => {
+            let count = if kind == 0xdf { b&255 } else { field }
+            let sign = if kind == 0xdf { w&65536 != 0 } else { w&0x08000000 != 0 }
+            let result = if sign { limit32(source.to_i64()>>std.num.min(count,63).to_i64()) }
+                else if count >= 64 { 0 } else { std.num.min(source>>count,0xffffffff).to_u32() }
+            let carry: u32 = if count != 0 && (source>>(std.num.min(count,64)-1).to_u64())&1 != 0 { 2 } else { 0 }
+            flags = (flags&1) | carry | nz(result)
+            regs[d] = result
+            return
+        }
+        0xd0 | 0xd8 => {
+            let n = if kind == 0xd8 { b&255 } else if field == 0 { 64 } else { field }
+            let op = if kind == 0xd8 { (w>>16)&3 } else { (w>>26)&3 }
+            y = match op {
+                0 => if n >= 64 { 0 } else { value<<n }
+                1 => {
+                    let t = value.to_i64()
+                    if t == 0 { 0 }
+                    else if n >= 64 || ((t<<n.to_i64())>>n.to_i64()) != t { if t < 0 { 0x8000000000000000 } else { 0x7fffffffffffffff } }
+                    else { value<<n }
+                }
+                2 => if n >= 64 { 0 } else { value>>n }
+                _ => (value.to_i64()>>std.num.min(n,63).to_i64()).to_u64()
+            }
+            if n != 0 {
+                let bit: u32 = if op < 2 { 64-std.num.min(n,64) } else { std.num.min(n,64)-1 }
+                flags = (flags&13) | (((value>>bit)&1).to_u32()*2)
+            }
+        }
+        0xf8 | 0xfc | 0xfe => {
+            y = if signed { (regs[a].to_i32().to_i64()*b.to_i32().to_i64()).to_u64() } else { regs[a].to_u64()*b.to_u64() }
+            if kind == 0xfc { y += value; flags = (flags&13) | (if y < value { 2 } else { 0 }) }
+            if kind == 0xfe { flags = (flags&13) | (if value >= y { 2 } else { 0 }); y = value-y }
+        }
+        _ => {
+            if b == 0 { y = 0 }
+            else if signed {
+                y = if b == 0xffffffff { 0-source } else { (source.to_i64()/b.to_i32().to_i64()).to_u64() }
+            } else { y = source/b.to_u64() }
+        }
+    }
+    regs[p] = y.to_u32()
+    regs[p+1] = (y>>32).to_u32()
+}
+
+@overflow(wrap)
+pub fn pi_dsp(mut flags: u32, w: u32, a: u32, b: u32, old: u32) -> Option<u32> {
+    let kind = w&0xefff
+    if kind == 0xe0b0 {
+        let r = plus(mut flags,old.reverse_bits(),b.reverse_bits(),0).reverse_bits()
+        flags = (flags&3)|nz(r)
+        return .Some(r)
+    }
+    if kind == 0xe439 {
+        let lhs = a.to_i32().to_i64()
+        let rhs = b.to_i32().to_i64()
+        return .Some(limit32(if w&0x80000 != 0 { lhs-rhs } else { lhs+rhs }))
+    }
+    if kind&0xfffe == 0xe434 {
+        if w&65536 == 0 { return .Some(if w&1 == 0 { std.num.max(a,b) } else { std.num.min(a,b) }) }
+        return .Some((if w&1 == 0 { std.num.max(a.to_i32(),b.to_i32()) } else { std.num.min(a.to_i32(),b.to_i32()) }).to_u32())
+    }
+    .None
+}

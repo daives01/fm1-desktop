@@ -1,19 +1,30 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-au_version=$(echo "$version" | awk -F. '{ print $1 * 65536 + $2 * 256 + $3 }')
-profile=${1:-release}
-dest=${2:?Usage: build-au.sh release|debug DESTINATION_DIR}
+profile=${1:-blood}
+dest=${2:?Usage: build-au.sh blood|release|debug DESTINATION_DIR}
 case "$profile" in
-  release) cargo build --release --locked -p fm1-desktop-au ;;
-  debug) cargo build --locked -p fm1-desktop-au ;;
-  *) echo 'Profile must be release or debug.' >&2; exit 1 ;;
+    blood|release) mode=--release ;;
+    debug) mode=--dev ;;
+    *) echo 'Expected blood, release or debug.' >&2; exit 1 ;;
 esac
+version=$(sed -n 's/^[[:space:]]*version: "\(.*\)"/\1/p' blood/package.blood | head -n 1)
+test -n "$version"
+au_version=$(echo "$version" | awk -F. '{ print $1 * 65536 + $2 * 256 + $3 }')
+mkdir -p target
+work=$(mktemp -d "$PWD/target/blood-au.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+cp au-blood/*.blood blood/au_bridge.blood "$work/"
+export BLOOD_PROJECT="$work"
+if [ "${FM1_CHECK_AU:-0}" = 1 ]; then
+    scripts/blood.sh check
+    scripts/blood.sh lint
+    scripts/blood.sh test --release --timeout 60
+fi
+scripts/blood.sh build fm1 "$mode" --emit cdylib -o "$work/FM-1 Desktop"
 component="$dest/FM-1 Desktop.component"
-rm -rf "$component"
 mkdir -p "$component/Contents/MacOS"
-install -m 755 "${CARGO_TARGET_DIR:-target}/$profile/libfm1_desktop_au.dylib" "$component/Contents/MacOS/FM-1 Desktop"
+install -m 755 "$work/FM-1 Desktop" "$component/Contents/MacOS/FM-1 Desktop"
 cat > "$component/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

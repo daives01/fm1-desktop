@@ -1,0 +1,38 @@
+namespace fm1
+
+priv fn png_chunk(mut out: std.bytes.Bytes, kind: str, data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    out.push_str(kind)
+    out.push_bytes(data)
+    out.push_u32_be(std.hash.crc32_from(std.hash.crc32(kind),data))
+}
+
+pub fn write_png(path: str, rgb: [u8], width: u32, height: u32) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if width == 0 || height == 0 || width > 0x7fffffff || height > 0x7fffffff {
+        fail Error { message: "Invalid PNG dimensions" }
+    }
+    let row = width.to_u64()*3
+    if rgb.len() != row*height.to_u64() { fail Error { message: "Incomplete RGB image" } }
+    let scanlines = Vec.zeroed_u8(rgb.len()+height.to_u64())
+    for y in 0..height.to_u64() {
+        scanlines.copy_from_slice(y*(row+1)+1,rgb,y*row,row)
+    }
+    let data = std.compress.deflate.deflate_zlib(scanlines)
+    let header = Vec.zeroed_u8(13)
+    header.put_u32_be(0,width)
+    header.put_u32_be(4,height)
+    header[8] = 8
+    header[9] = 2
+    let out = std.bytes.Bytes.with_capacity(data.len()+57)
+    out.push_u32_be(0x89504e47)
+    out.push_u32_be(0x0d0a1a0a)
+    png_chunk(mut out,"IHDR",header)
+    let pos: u64 = 0
+    while pos < data.len() {
+        let end = std.num.min(pos+0x7fffffff,data.len())
+        png_chunk(mut out,"IDAT",data[pos..end])
+        pos = end
+    }
+    png_chunk(mut out,"IEND",[])
+    std.sys.Fs.write(path,std.bytes.Bytes.into_vec(move out))?
+}

@@ -11,7 +11,7 @@ pub struct Simulation {
 }
 
 pub fn Simulation.advance(mut clock: Simulation, mut fw: Firmware, amount: u64)
-    needs { Native, std.sys.Fs } fails { Error, std.sys.IoError } {
+    needs { JitMemory, std.sys.Fs } fails { Error, std.sys.IoError } {
     clock.time += amount
     let block: [f32;256] = [0.0;256]
     while std.num.min(clock.audio,std.num.min(clock.draw,clock.save)) <= clock.time {
@@ -30,7 +30,7 @@ pub fn Simulation.advance(mut clock: Simulation, mut fw: Firmware, amount: u64)
 }
 
 pub fn Desktop.advance_scene(mut s: Desktop, mut fw: Firmware, mut clock: Simulation, delta: u64)
-    needs { Native, Window, std.sys.Fs } fails { Error, std.sys.IoError } {
+    needs { JitMemory, Window, std.sys.Fs } fails { Error, std.sys.IoError } {
     if delta > 3600000000000 { fail Error { message: "Scene time exceeds one hour" } }
     if s.clear_lcd { Window.pixels([]); s.clear_lcd = false }
     let queued = std.mem.take(mut s.queued)

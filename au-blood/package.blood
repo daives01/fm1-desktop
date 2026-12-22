@@ -1,0 +1,16 @@
+Package {
+    name: "fm1"
+    ffi: Ffi {
+        symbols: [
+            "Fm1DesktopFactory", "fm1_*", "@indirect", "__atomic_*", "calloc", "free", "memcpy", "memset",
+            "shm_open", "shm_unlink", "ftruncate", "fstat", "close", "mmap", "munmap", "clock_gettime_nsec_np",
+            "CF*", "kCF*", "NS*", "AudioUnitGetProperty", "objc_*", "class_add*", "sel_registerName",
+            "getpid", "arc4random", "pthread_*", "usleep", "getenv", "_NSGetEnviron", "posix_spawn", "waitpid",
+            "access", "os_unfair_lock_*", "dladdr", "strlen"
+        ]
+        macos: Link {
+            libs: ["objc"]
+            frameworks: ["AudioToolbox", "AudioUnit", "CoreFoundation", "AppKit", "Foundation"]
+        }
+    }
+}

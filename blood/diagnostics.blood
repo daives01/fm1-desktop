@@ -77,11 +77,12 @@ pub fn Trace.emit(t: Trace, kind: str, fields: str) needs { std.sys.Fs, std.sys.
 }
 
 pub fn Trace.begin(t: Trace, path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if !t.enabled { return }
     t.emit("stream", "\"on\":true,\"pid\":${std.os.current_pid()},\"version\":\"$VERSION\"")?
     t.emit("session", "\"firmware\":${quote(path)}")?
 }
 
-pub fn Trace.info(mut t: Trace, fw: Firmware, data: [u8], began: u64) needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn Trace.info(mut t: Trace, fw: Firmware, data: [u8], began: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     if !t.enabled { return }
     if fw.fixture {
         t.emit("log", "\"text\":\"fixture ready\"")?
@@ -92,16 +93,32 @@ pub fn Trace.info(mut t: Trace, fw: Firmware, data: [u8], began: u64) needs { Na
     }
 }
 
-pub fn Trace.input(mut t: Trace, event: Input) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn Trace.input(mut t: Trace, event: Input) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     if !t.enabled || (event.kind == .Midi && (event.midi[0] == 248 || event.midi[0] == 254)) { return }
     t.inputs += 1
     t.emit("input", "\"input\":${event.json()}")?
 }
 
-pub fn Trace.render(mut t: Trace, mut fw: Firmware, mut out: [f32]) needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+pub fn Trace.apply(mut t: Trace, mut fw: Firmware, event: Input)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    t.input(event)?
+    fw.input(event) catch {
+        Error { message } => {
+            if t.enabled { t.emit("halt", "\"reason\":${quote(message)}")? }
+            fail Error { message }
+        }
+    }
+}
+
+pub fn Trace.render(mut t: Trace, mut fw: Firmware, mut out: [f32]) needs { JitMemory, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
     if !t.enabled { fw.audio(mut out)?; return }
     let start = now()
-    fw.audio(mut out)?
+    fw.audio(mut out) catch {
+        Error { message } => {
+            t.emit("halt", "\"reason\":${quote(message)}")?
+            fail Error { message }
+        }
+    }
     t.meter.add(now()-start, out)
     t.blocks += 1
     for line in fw.logs() {
@@ -143,6 +160,13 @@ pub fn Trace.report(mut t: Trace, cuts: u64, force: bool) needs { std.sys.Fs, st
     text.push(",\"peak\":${std.text.fmt_f32_fixed(m.peak, 3)},\"rms\":${std.text.fmt_f64_fixed(rms, 3)}")
     t.peak = std.num.max(t.peak, m.peak)
     t.emit("stats", text)?
+}
+
+pub fn Trace.fault(t: Trace, message: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if !t.enabled { return }
+    t.emit("error","\"message\":${quote(message)}") catch {
+        std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("$path: ${kind.message()}")
+    }
 }
 
 pub fn Trace.exit(t: Trace, reason: str, message: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {

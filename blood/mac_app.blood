@@ -1,0 +1,139 @@
+namespace fm1
+
+priv fn mac_bind(cls: u64, name: std.ffi.CStr, method: u64, encoding: std.ffi.CStr) -> bool needs { Cocoa } {
+    Cocoa.method(cls,Cocoa.sel(name),method,encoding) != 0
+}
+
+priv fn register_panel(cls: u64) -> bool needs { Cocoa, MacMethods } {
+    let yes = MacMethods.yes().raw()
+    let resize = MacMethods.size_changed().raw()
+    let action = MacMethods.command().raw()
+    let mouse = MacMethods.mouse().raw()
+    let keyboard = MacMethods.key().raw()
+    mac_bind(cls,c"isFlipped",yes,c"B@:") &&
+    mac_bind(cls,c"acceptsFirstResponder",yes,c"B@:") &&
+    mac_bind(cls,c"isOpaque",yes,c"B@:") &&
+    mac_bind(cls,c"drawRect:",MacMethods.draw().raw(),c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}") &&
+    mac_bind(cls,c"windowDidResize:",resize,c"v@:@") &&
+    mac_bind(cls,c"windowDidChangeBackingProperties:",resize,c"v@:@") &&
+    mac_bind(cls,c"windowDidResignKey:",action,c"v@:@") &&
+    mac_bind(cls,c"windowShouldClose:",MacMethods.close().raw(),c"B@:@") &&
+    mac_bind(cls,c"applicationShouldTerminate:",MacMethods.terminate().raw(),c"Q@:@") &&
+    mac_bind(cls,c"application:openFiles:",MacMethods.files().raw(),c"v@:@@") &&
+    mac_bind(cls,c"mouseDown:",mouse,c"v@:@") &&
+    mac_bind(cls,c"mouseUp:",mouse,c"v@:@") &&
+    mac_bind(cls,c"mouseMoved:",mouse,c"v@:@") &&
+    mac_bind(cls,c"mouseDragged:",mouse,c"v@:@") &&
+    mac_bind(cls,c"scrollWheel:",mouse,c"v@:@") &&
+    mac_bind(cls,c"keyDown:",keyboard,c"v@:@") &&
+    mac_bind(cls,c"keyUp:",keyboard,c"v@:@") &&
+    mac_bind(cls,c"draggingEntered:",MacMethods.drag().raw(),c"Q@:@") &&
+    mac_bind(cls,c"performDragOperation:",MacMethods.drop().raw(),c"B@:@") &&
+    mac_bind(cls,c"requestQuit:",action,c"v@:@") &&
+    mac_bind(cls,c"importFile:",action,c"v@:@")
+}
+
+priv fn mac_class(control: bool) -> u64 needs { Cocoa, MacMethods } {
+    let name = if control { c"FM1BloodControl" } else { c"FM1BloodView" }
+    let found = Cocoa.cls(name)
+    if found != 0 { return found }
+    let parent = if control { Cocoa.cls(c"NSAccessibilityElement") } else { Cocoa.cls(c"NSView") }
+    if parent == 0 { return 0 }
+    let cls = Cocoa.subclass(parent,name,0)
+    if cls == 0 { return 0 }
+    let bound = if control {
+        mac_bind(cls,c"accessibilityPerformPress",MacMethods.press().raw(),c"B@:")
+    } else {
+        let window = Cocoa.protocol(c"NSWindowDelegate")
+        let app = Cocoa.protocol(c"NSApplicationDelegate")
+        if window != 0 { let _ = Cocoa.conform(cls,window) }
+        if app != 0 { let _ = Cocoa.conform(cls,app) }
+        register_panel(cls)
+    }
+    if !bound { Cocoa.dispose(cls); return 0 }
+    Cocoa.register(cls)
+    cls
+}
+
+priv fn mac_menu_item(menu: u64, title: str, action: u64, key: str, target: u64) -> u64 needs { Cocoa } {
+    let item = Cocoa.get3(objc(),menu,Cocoa.sel(c"addItemWithTitle:action:keyEquivalent:"),ns_text(title),action,ns_text(key))
+    if target != 0 { Cocoa.set(objc(),item,Cocoa.sel(c"setTarget:"),target) }
+    item
+}
+
+priv fn mac_menu(app: u64, view: u64) needs { Cocoa } {
+    let bar = ns_new(c"NSMenu")
+    let menu = ns_new(c"NSMenu")
+    defer Cocoa.release(bar)
+    defer Cocoa.release(menu)
+    let root = mac_menu_item(bar,"",0,"",0)
+    Cocoa.set(objc(),root,Cocoa.sel(c"setSubmenu:"),menu)
+    let _ = mac_menu_item(menu,"Import firmware…",Cocoa.sel(c"importFile:"),"o",view)
+    Cocoa.set(objc(),menu,Cocoa.sel(c"addItem:"),ns(Cocoa.cls(c"NSMenuItem"),c"separatorItem"))
+    let _ = mac_menu_item(menu,"Hide FM-1 Desktop",Cocoa.sel(c"hide:"),"h",0)
+    let _ = mac_menu_item(menu,"Minimize",Cocoa.sel(c"performMiniaturize:"),"m",0)
+    let _ = mac_menu_item(menu,"Close",Cocoa.sel(c"performClose:"),"w",0)
+    let _ = mac_menu_item(menu,"Quit FM-1 Desktop",Cocoa.sel(c"requestQuit:"),"q",view)
+    Cocoa.set(objc(),app,Cocoa.sel(c"setMainMenu:"),bar)
+}
+
+pub fn MacState.launch(mut s: MacState, w: f64, h: f64) needs { Cocoa, MacMethods, std.Unsafe } {
+    let pool = Cocoa.pool()
+    defer Cocoa.drain(pool)
+    s.app = ns(Cocoa.cls(c"NSApplication"),c"sharedApplication")
+    let _ = Cocoa.test1(objc(),s.app,Cocoa.sel(c"setActivationPolicy:"),0)
+    let panel = mac_class(false)
+    s.control = mac_class(true)
+    if panel == 0 || s.control == 0 { return }
+    let bounds = box_at(0.0,0.0,w,h)
+    s.view = Cocoa.from_rect(objc(),ns(panel,c"alloc"),Cocoa.sel(c"initWithFrame:"),move bounds)
+    if s.view == 0 { return }
+    s.queue = ns_new(c"NSMutableArray")
+    Cocoa.associate(s.view,Cocoa.sel(c"fm1Queue"),s.queue,1)
+    let frame = ns1(Cocoa.cls(c"NSMutableData"),c"dataWithLength:",std.mem.size_of<MacFrame>())
+    Cocoa.associate(s.view,Cocoa.sel(c"fm1Frame"),frame,1)
+    Cocoa.set(objc(),s.app,Cocoa.sel(c"setDelegate:"),s.view)
+    let content = box_at(0.0,0.0,w,h)
+    let init = Cocoa.sel(c"initWithContentRect:styleMask:backing:defer:")
+    s.window = Cocoa.window(objc(),ns(Cocoa.cls(c"NSWindow"),c"alloc"),init,move content,0x800f,2,0)
+    if s.window == 0 { Cocoa.release(s.queue); s.queue = 0; return }
+    Cocoa.flag(objc(),s.window,Cocoa.sel(c"setReleasedWhenClosed:"),0)
+    let minimum = MacPoint { x: 900.0, y: 600.0 }
+    Cocoa.put_size(objc(),s.window,Cocoa.sel(c"setMinSize:"),move minimum)
+    Cocoa.set(objc(),s.window,Cocoa.sel(c"setTitle:"),ns_text("FM-1 Desktop"))
+    Cocoa.set(objc(),s.window,Cocoa.sel(c"setTitleVisibility:"),1)
+    Cocoa.flag(objc(),s.window,Cocoa.sel(c"setTitlebarAppearsTransparent:"),1)
+    let dark = ns1(Cocoa.cls(c"NSAppearance"),c"appearanceNamed:",Cocoa.dark().read())
+    Cocoa.set(objc(),s.window,Cocoa.sel(c"setAppearance:"),dark)
+    Cocoa.set(objc(),s.window,Cocoa.sel(c"setContentView:"),s.view)
+    Cocoa.set(objc(),s.window,Cocoa.sel(c"setDelegate:"),s.view)
+    Cocoa.flag(objc(),s.window,Cocoa.sel(c"setAcceptsMouseMovedEvents:"),1)
+    Cocoa.set(objc(),s.view,Cocoa.sel(c"registerForDraggedTypes:"),ns_array([Cocoa.file_url().read()]))
+    Cocoa.set(objc(),s.view,Cocoa.sel(c"setAccessibilityRole:"),Cocoa.group_role().read())
+    mac_menu(s.app,s.view)
+    Cocoa.call(objc(),s.app,Cocoa.sel(c"finishLaunching"))
+    Cocoa.call(objc(),s.window,Cocoa.sel(c"center"))
+    Cocoa.set(objc(),s.window,Cocoa.sel(c"makeKeyAndOrderFront:"),0)
+    let _ = Cocoa.test1(objc(),s.window,Cocoa.sel(c"makeFirstResponder:"),s.view)
+    Cocoa.call(objc(),s.app,Cocoa.sel(c"activate"))
+    resize_mac(s.view)
+}
+
+pub fn MacState.add_control(s: MacState, r: Rect, label: [u8], index: i32) needs { Cocoa, std.Unsafe } {
+    if s.view == 0 || s.accessible == 0 { return }
+    let pool = Cocoa.pool()
+    defer Cocoa.drain(pool)
+    let bounds = r
+    let local = Cocoa.convert_rect(objc(),s.view,Cocoa.sel(c"convertRect:toView:"),move bounds,0)
+    let frame = Cocoa.screen_rect(objc(),s.window,Cocoa.sel(c"convertRectToScreen:"),move local)
+    let item = ns(s.control,c"new")
+    if item == 0 { return }
+    defer Cocoa.release(item)
+    Cocoa.set(objc(),item,Cocoa.sel(c"setAccessibilityRole:"),Cocoa.button_role().read())
+    Cocoa.put_rect(objc(),item,Cocoa.sel(c"setAccessibilityFrame:"),move frame)
+    Cocoa.set(objc(),item,Cocoa.sel(c"setAccessibilityLabel:"),ns_text(label))
+    Cocoa.set(objc(),item,Cocoa.sel(c"setAccessibilityParent:"),s.view)
+    Cocoa.associate(item,Cocoa.sel(c"fm1Queue"),s.queue,1)
+    Cocoa.associate(item,Cocoa.sel(c"fm1Action"),mac_number(index.to_f64()),1)
+    Cocoa.set(objc(),s.accessible,Cocoa.sel(c"addObject:"),item)
+}

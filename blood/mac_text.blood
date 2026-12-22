@@ -1,0 +1,104 @@
+namespace fm1
+
+pub fn MacState.attributes(s: MacState, size: f64, weight: f64, mono: u8) -> u64 needs { Cocoa, Quartz, std.Unsafe } {
+    let units = (size*32.0).round()
+    let quantized = units/32.0
+    let number = units*1000.0+(weight*100.0).round()*2.0+mono.to_f64()
+    let key = Cocoa.from_real(objc(),Cocoa.cls(c"NSNumber"),Cocoa.sel(c"numberWithDouble:"),number)
+    let cached = ns1(s.fonts,c"objectForKey:",key)
+    if cached != 0 { return cached }
+    if ns(s.fonts,c"count") >= 256 { Cocoa.call(objc(),s.fonts,Cocoa.sel(c"removeAllObjects")) }
+    let base = Quartz.system_font(if mono != 0 { 1 } else { 2 },quantized,0)
+    if base == 0 { return 0 }
+    defer Cocoa.release_cf(base)
+    let bold = Cocoa.from_real(objc(),Cocoa.cls(c"NSNumber"),Cocoa.sel(c"numberWithDouble:"),weight)
+    let traits = ns_dict(Quartz.weight_key().read(),bold)
+    let descriptor = Quartz.descriptor(ns_dict(Quartz.traits_key().read(),traits))
+    if descriptor == 0 { return 0 }
+    defer Cocoa.release_cf(descriptor)
+    let font = Quartz.styled_font(base,quantized,0,descriptor)
+    if font == 0 { return 0 }
+    defer Cocoa.release_cf(font)
+    let attrs = Cocoa.autorelease(ns_new(c"NSMutableDictionary"))
+    let put = Cocoa.sel(c"setObject:forKey:")
+    Cocoa.set2(objc(),attrs,put,font,Quartz.font_key().read())
+    Cocoa.set2(objc(),attrs,put,ns_yes(),Quartz.foreground_key().read())
+    Cocoa.set2(objc(),s.fonts,put,attrs,key)
+    attrs
+}
+
+priv fn mac_start_text(ctx: u64, r: Rect, rgb: u32) needs { Quartz } {
+    let c = mac_color(rgb,1.0)
+    let clip = r
+    Quartz.save(ctx)
+    Quartz.clip_rect(ctx,move clip)
+    Quartz.fill_rgb(ctx,c[0],c[1],c[2],1.0)
+    Quartz.translate(ctx,r.x,r.y+r.h)
+    Quartz.scale(ctx,1.0,-1.0)
+    let identity = MacTransform {}
+    Quartz.matrix(ctx,move identity)
+    Quartz.text_at(ctx,0.0,0.0)
+}
+
+priv fn mac_line(text: [u8], style: u64) -> u64 needs { Quartz, Cocoa } {
+    let attributed = Quartz.attributed(0,ns_text(text),style)
+    if attributed == 0 { return 0 }
+    defer Cocoa.release_cf(attributed)
+    Quartz.text_line(attributed)
+}
+
+pub fn MacState.draw_label(s: MacState, r: Rect, text: [u8], size: f64, weight: f64, rgb: u32, align: u8, mono: u8)
+    needs { Cocoa, Quartz, std.Unsafe } {
+    if text.is_empty() || r.w <= 0.0 || r.h <= 0.0 || s.canvas == 0 { return }
+    let pool = Cocoa.pool()
+    defer Cocoa.drain(pool)
+    let style = s.attributes(size,weight,mono)
+    if style == 0 { return }
+    let line = mac_line(text,style)
+    if line == 0 { return }
+    let ascent = 0.0
+    let descent = 0.0
+    let width = Quartz.bounds(line,mut ascent,mut descent,0)
+    if width > r.w {
+        let token = mac_line("…",style)
+        let short = Quartz.truncate(line,r.w,1,token)
+        if token != 0 { Cocoa.release_cf(token) }
+        if short != 0 {
+            Cocoa.release_cf(line)
+            line = short
+            width = Quartz.bounds(line,mut ascent,mut descent,0)
+        }
+    }
+    let offset = (r.w-width)*(if align == 1 { 0.5 } else if align == 2 { 1.0 } else { 0.0 })
+    let baseline = ((r.y+(r.h+ascent-descent)*0.5)*s.scale).round()/s.scale
+    mac_start_text(s.canvas,r,rgb)
+    Quartz.text_at(s.canvas,offset,r.y+r.h-baseline)
+    Quartz.draw_line(line,s.canvas)
+    Quartz.restore(s.canvas)
+    Cocoa.release_cf(line)
+}
+
+pub fn MacState.draw_paragraph(s: MacState, r: Rect, text: [u8], size: f64, rgb: u32)
+    needs { Cocoa, Quartz, std.Unsafe } {
+    if text.is_empty() || r.w <= 0.0 || r.h <= 0.0 || s.canvas == 0 { return }
+    let pool = Cocoa.pool()
+    defer Cocoa.drain(pool)
+    let style = s.attributes(size,0.0,0)
+    if style == 0 { return }
+    let attributed = Quartz.attributed(0,ns_text(text),style)
+    if attributed == 0 { return }
+    defer Cocoa.release_cf(attributed)
+    let setter = Quartz.framesetter(attributed)
+    if setter == 0 { return }
+    defer Cocoa.release_cf(setter)
+    let bounds = box_at(0.0,0.0,r.w,r.h)
+    let path = Quartz.path_rect(move bounds,0)
+    if path == 0 { return }
+    defer Quartz.release_path(path)
+    let frame = Quartz.frame(setter,0,0,path,0)
+    if frame == 0 { return }
+    defer Cocoa.release_cf(frame)
+    mac_start_text(s.canvas,r,rgb)
+    Quartz.draw_frame(frame,s.canvas)
+    Quartz.restore(s.canvas)
+}

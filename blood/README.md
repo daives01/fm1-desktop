@@ -1,13 +1,13 @@
 # FM-1 Desktop in Blood
 
-Build from the repository root on Apple Silicon with the Xcode Command Line Tools and Rust 1.99.1 or newer.
+Build from the repository root on Apple Silicon with macOS 15 or newer and the Xcode Command Line Tools.
 
 ```sh
 scripts/package.sh
 open 'dist/blood/FM-1 Desktop.app'
 ```
 
-The build pins [Blood](https://blood-lang.org) 0.0.19. `scripts/blood.sh` uses a matching compiler on the path or installs the official macOS arm64 archive under `target/blood-toolchain/` after checking its SHA-256. Set `BLOOD` to the absolute path of an existing compiler or `BLOOD_ARCHIVE` to an offline copy of the archive. The app runs without either compiler installed.
+The build pins [Blood](https://blood-lang.org) 0.0.19. `scripts/blood.sh` uses a matching compiler on the path or installs the official macOS arm64 archive under `target/blood-toolchain/` after checking its SHA-256. Set `BLOOD` to the absolute path of an existing compiler or `BLOOD_ARCHIVE` to an offline copy of the archive. The app runs without the compiler installed.
 
 The app shares the original library and flash saves in `~/Library/Application Support/FM-1 Desktop`. Quit the other build first. A normal launch of the packaged app installs or updates the bundled Audio Unit in the user's Components directory. The first launch with an empty library gets SLOOP from [The Firmware Hub](https://thefirmwarehub.com).
 
@@ -42,9 +42,33 @@ blood/.native/fm1-desktop run MySynth.fwsc --for 3 --out /tmp/fm1-run
 scripts/test-blood.sh
 ```
 
-This runs the Rust workspace checks, builds and signs the app, runs Blood tests and compares the packaged executable with the reference Rust binary. The original Rust tests cache SLOOP 2.8.5 under `target/test-firmware/` and verify its SHA-256. For subsequent focused runs use `scripts/blood.sh test --release --timeout 300`. If you use a custom Cargo target directory, set `FM1_SLOOP_TEST` to the absolute path of that firmware.
+This downloads SLOOP 2.8.5 into `target/test-firmware/` once and checks its SHA-256 on each run. To use a local copy set `FM1_SLOOP_TEST` to its absolute path. After the first run you can run focused tests or the memory checks directly.
 
-The tests cover all 19 reference pages for buttons and encoders, keyboard pitch, both octave controls, LEDs, saved patterns, input timing, WAV finalization, flash and library isolation, network package validation, and mirror recovery. They compare PCM and PNG output, screen hashes, LED changes and MIDI packets. The Audio Unit loopback claims a private shared-memory mapping and exercises MIDI, audio, LCD data, the library and rate changes. It does not instantiate a DAW. Physical validation still requires a Mac audio output, a MIDI device and an Audio Unit host.
+```sh
+scripts/blood.sh test --release -k translated --timeout 120
+scripts/blood.sh test --release --guard --timeout 300
+scripts/blood.sh test --release --ubsan --timeout 300
+```
+
+The desktop tests cover all 19 reference control pages, melody pitch, octaves, LEDs, saved patterns, input timing, WAV finalization, flash and library isolation, firmware verification and mirror recovery. The processor tests compare interpreter and translated execution at 3,000 checkpoints and exercise instruction replacement in RAM and flash.
+
+The [cartridge suite](../scripts/check-cartridges.py) checks decoded RGB pixels at two timestamps, WAV bytes and the frame, LED, input and exit events against [reference digests](../tests/cartridges.json) from desktop revision `0b9c577`. The five-second script plays panel keys, turns an encoder, presses PLAY and sends a MIDI note. GR!MM and ChoralRoot also get an 18-second script with all 27 panel keys. The test checks the firmware hash before executing it.
+
+```sh
+python3 scripts/check-cartridges.py                  # fetch and cache the 26 pinned packages
+python3 scripts/check-cartridges.py sloop amb        # choose packages
+python3 scripts/check-cartridges.py --hub /path/to/Hub  # use existing ID.fwsc files, offline
+```
+
+The [test host](../au-blood/host) loads the packaged AUv2 library directly, opens a private shared-memory mapping and verifies stereo audio, MIDI, screen data, library selection and rate changes. To profile a firmware with 128 or 256 frames per callback, run the following command after packaging.
+
+```sh
+app='dist/blood/FM-1 Desktop.app/Contents'
+scripts/test-blood-au.sh "$app/MacOS/fm1-desktop" "$app/PlugIns/FM-1 Desktop.component" \
+  target/test-firmware/sloop-2.8.5.fwsc 128
+```
+
+The profiler runs at 48 kHz with four seconds of warm-up and eight seconds of measurements. It simulates a host in software. Live audio output, a physical MIDI controller, the hardware mirror and a DAW require separate testing.
 
 ## Source layout
 
@@ -56,7 +80,13 @@ The tests cover all 19 reference pages for buttons and encoders, keyboard pitch,
 | Library and downloads | [library.blood](library.blood), [hub.blood](hub.blood), [background.blood](background.blood) |
 | MIDI and the hardware mirror | [midi.blood](midi.blood), [link.blood](link.blood), [wire.blood](wire.blood), [codec.blood](codec.blood) |
 | Offline runs and diagnostics | [run.blood](run.blood), [diagnostics.blood](diagnostics.blood), [script.blood](script.blood), [scene.blood](scene.blood), [simulation.blood](simulation.blood) |
+| AppKit, accessibility and graphics | [macos.blood](macos.blood), [mac_app.blood](mac_app.blood), [mac_events.blood](mac_events.blood), [mac_files.blood](mac_files.blood), [mac_graphics.blood](mac_graphics.blood), [mac_text.blood](mac_text.blood) |
+| Packages, flash and panel | [cartridge.blood](cartridge.blood), [presets.blood](presets.blood), [sectors.blood](sectors.blood), [spiflash.blood](spiflash.blood), [matrix.blood](matrix.blood) |
+| Dual-core emulator | [machine.blood](machine.blood), [processor.blood](processor.blood), [decode.blood](decode.blood), [arithmetic.blood](arithmetic.blood), [memory.blood](memory.blood) |
+| Native translation | [arm64.blood](arm64.blood), [code_memory.blood](code_memory.blood) |
+| Devices and signal processing | [registers.blood](registers.blood), [peripherals.blood](peripherals.blood), [lcd.blood](lcd.blood), [hw.blood](hw.blood), [hw_fft.blood](hw_fft.blood), [hw_src.blood](hw_src.blood), [hw_vector.blood](hw_vector.blood), [hw_eq.blood](hw_eq.blood) |
+| CoreAudio, CoreMIDI and AUv2 | [audio.blood](audio.blood), [ports.blood](ports.blood), [au_bridge.blood](au_bridge.blood), [component](../au-blood/component.blood), [rendering](../au-blood/render.blood), [view](../au-blood/view.blood) |
 
-The standalone executable enters through `fm1.main`. [The macOS adapter](macos/window.m) provides AppKit events, accessibility elements, file panels, Core Graphics and Core Text drawing, and atomic installation of the embedded component. This is a redrawn 2D instrument with the same control geometry and six finishes. The existing Rune and Metal renderer stays with the original Rust build.
+`fm1.main` supplies the macOS services. Blood declares the system ABI in its source and lists permitted external symbols and frameworks in [package.blood](package.blood). The [component package](../au-blood/package.blood) shares the exact bridge implementation with the app. The build stages the component and test host in private directories so their entry points stay separate.
 
-[Native bindings](native.blood) link the [platform static library](../crates/platform) for fm1-emu, cpal, midir, the shared-memory bridge, SHA-256 and PNG encoding. The Blood player and MIDI tasks own separate native resources. The CoreAudio callback reads a preallocated ring and updates atomic counters. The [Audio Unit](../crates/au), [bridge protocol](../crates/bridge) and [web build](../web) remain in their original languages.
+The [emulator](https://github.com/joakimeriksson/fm1-emu/tree/badaa012777a7d395c7af4a254abedffe622556c) was ported under the [MIT license](LICENSE.fm1-emu). Core zero owns the clock. After release, core one receives the elapsed cycles of each slice. Hot Pi32v2 blocks compile into a write-protected Apple Silicon arena. Device accesses, uncommon operations and short remaining time budgets fall back to the interpreter. Rewriting executable RAM or flash invalidates cached code. If the OS denies executable memory, the interpreter still works but playback can fall behind.

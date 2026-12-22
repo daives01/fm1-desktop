@@ -1,0 +1,50 @@
+namespace fm1
+
+test "Audio Unit ownership, MIDI overflow, stereo ring bounds" {
+    provide { AUMemory } {
+        let b = AUMap { raw: AUMemory.calloc(1, AU_SIZE) }
+        defer AUMemory.free(b.raw)
+        assert b.claim(61619, false)
+        assert !b.claim(2024, false)
+        assert b.claim(2024, true)
+        b.release(61619)
+        assert b.get64(AU_OWNER) == 2024
+        b.beat_plugin(400)
+        b.beat_plugin(40)
+        assert b.ahead() == 656
+        let data: [u8; 3] = [0;3]
+        assert b.push_midi(144, 60, 100)
+        assert b.read_midi(mut data) == 3
+        assert data[0] == 144 && data[1] == 60 && data[2] == 100
+        for _ in 0..256 { assert b.push_midi(192, 3, 0) }
+        assert !b.push_midi(128, 60, 0)
+        assert b.read_midi(mut data) == -1 && b.read_midi(mut data) == 0
+        assert b.push_audio([0.5,-0.25,0.25,-0.5], 1) == 1
+        assert b.get32(AU_AUDIO) == std.f32.to_bits(0.5)
+        assert b.get32(AU_AUDIO+4) == std.f32.to_bits(-0.25)
+        assert b.queued() == 1
+    }
+}
+
+test "An active AU serializes MIDI writers and declines callbacks once closing" {
+    provide { AUMemory } {
+        let b = AUMap { raw: AUMemory.calloc(1,AU_SIZE) }
+        defer AUMemory.free(b.raw)
+        let p = AUMap { raw: AUMemory.calloc(1,UNIT_SIZE) }
+        defer AUMemory.free(p.raw)
+        p.put64(UNIT_BRIDGE,b.raw)
+        p.put64(UNIT_TOKEN,321)
+        assert b.claim(321,false)
+        let data: [u8;3] = [0;3]
+        assert midi_event(p.raw,144,65,77,0) == 0 && b.read_midi(mut data) == 0
+        p.put32(UNIT_LIVE,1)
+        assert midi_event(p.raw,144,65,77,0) == 0 && b.read_midi(mut data) == 3
+        assert data[0] == 144 && data[1] == 65 && data[2] == 77
+        p.put32(UNIT_MIDI_BUSY,1)
+        assert midi_event(p.raw,128,65,0,0) == 0 && b.read_midi(mut data) == -1
+        assert p.get32(UNIT_CALLS) == 0
+        p.put32(UNIT_CALLS,std.u32.MAX)
+        assert midi_event(p.raw,144,61,80,0) == UNINITIALIZED
+        assert p.get32(UNIT_CALLS) == std.u32.MAX
+    }
+}

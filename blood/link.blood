@@ -1,6 +1,6 @@
 namespace fm1
 
-priv const NEVER: u64 = std.u64.MAX
+priv const NO_TOKEN: u64 = std.u64.MAX
 priv const SECOND: u64 = 1000000000
 priv const SEQUENCES: u64 = 16384
 
@@ -24,7 +24,7 @@ pub struct Link {
     pub resyncs: u64 = 0
     pub stats: [u32; 10] = [0; 10]
     pub reports: u64 = 0
-    token: u64 = NEVER
+    token: u64 = NO_TOKEN
     tries: u64 = 0
     hello_at: u64 = 0
     capacity: u64 = 0
@@ -36,11 +36,11 @@ pub struct Link {
     cursor: u64 = 0
     target: Vec<u16> = []
     next: Vec<u16> = []
-    since: u64 = NEVER
-    changed: u64 = NEVER
-    began: u64 = NEVER
-    last_send: u64 = NEVER
-    last_show: u64 = NEVER
+    since: u64 = NO_TOKEN
+    changed: u64 = NO_TOKEN
+    began: u64 = NO_TOKEN
+    last_send: u64 = NO_TOKEN
+    last_show: u64 = NO_TOKEN
     lights: [u8; 41] = [255; 41]
     sent: [u8; 41] = [255; 41]
 }
@@ -68,7 +68,7 @@ priv fn Link.adopt(mut l: Link) {
         l.changed = l.since
     }
     l.cursor = 0
-    l.began = NEVER
+    l.began = NO_TOKEN
 }
 
 priv fn distance(base: u64, seq: u64) -> u64 { (seq + SEQUENCES - base) % SEQUENCES }
@@ -112,12 +112,12 @@ pub fn Link.ack(mut l: Link, seq: u64, refused: bool) {
 }
 
 pub fn Link.present(mut l: Link, seq: u64, at: u64) {
-    let latest = NEVER
+    let latest = NO_TOKEN
     while !l.waiting.is_empty() && distance(l.waiting[0].seq, seq) < SEQUENCES/2 {
         latest = l.waiting[0].at
         let _ = l.waiting.try_remove(0)
     }
-    if latest != NEVER {
+    if latest != NO_TOKEN {
         l.shown += 1
         l.latency = at - std.num.min(at, latest)
     }
@@ -167,29 +167,29 @@ pub fn Link.poll(mut l: Link, at: u64) -> Option<Vec<u8>> {
     }
     if !l.next.is_empty() && (l.target.is_empty() || difference(l.model, l.target, 0) == PIXELS) { l.adopt() }
     if l.target.is_empty() { return .None }
-    if l.changed == NEVER && l.next.is_empty() && (!l.flights.is_empty() || (l.last_send != NEVER && at < l.last_send + SECOND)) { return .None }
+    if l.changed == NO_TOKEN && l.next.is_empty() && (!l.flights.is_empty() || (l.last_send != NO_TOKEN && at < l.last_send + SECOND)) { return .None }
     let budget = l.budget()
     let start = difference(l.model, l.target, l.cursor)
     let patch = if start == PIXELS {
-        if !l.flights.is_empty() || (l.last_send != NEVER && at < l.last_send + SECOND) { return .None }
+        if !l.flights.is_empty() || (l.last_send != NO_TOKEN && at < l.last_send + SECOND) { return .None }
         Patch { start, end: start, data: std.bytes.Bytes.new() }
     } else {
         if budget < 96 { return .None }
-        if l.began == NEVER { l.began = at }
+        if l.began == NO_TOKEN { l.began = at }
         compress(mut l.model, l.target, start, budget)
     }
     let complete = start != PIXELS && difference(l.model, l.target, 0) == PIXELS
-    let overdue = l.began != NEVER && at >= l.began + 100000000
-    let show = complete || (overdue && (l.last_show == NEVER || at >= l.last_show + 100000000))
+    let overdue = l.began != NO_TOKEN && at >= l.began + 100000000
+    let show = complete || (overdue && (l.last_show == NO_TOKEN || at >= l.last_show + 100000000))
     let seq = (l.acked + l.flights.len() + 1) % SEQUENCES
     let bytes = packet(seq, show, patch)
     if show { l.last_show = at }
     if complete {
-        l.began = NEVER
-        if l.changed != NEVER {
+        l.began = NO_TOKEN
+        if l.changed != NO_TOKEN {
             if l.waiting.len() == 256 { let _ = l.waiting.try_remove(0) }
             l.waiting.push(Pending { seq, at: l.changed })
-            l.changed = NEVER
+            l.changed = NO_TOKEN
         }
     }
     l.cursor = patch.end % PIXELS

@@ -1,0 +1,170 @@
+namespace fm1
+
+pub extern service Host {
+    fn open(@ptr path: [u8], flags: i32) -> u64 = "dlopen"
+    fn symbol(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn release(ptr: u64) = "CFRelease"
+    @c_symbol("fm1_test_notify") fn notify() -> std.ffi.CFn<fn(u64,u64,u64,u32,u32,u64) -> i32>
+    @c_symbol("fm1_test_changed") fn changed() -> std.ffi.CFn<fn(u64,u64,u32,u32,u32) -> ()>
+    @indirect fn factory(fp: u64, description: u64) -> u64
+    @indirect fn attach(fp: u64, unit: u64, instance: u64) -> i32
+    @indirect fn lookup(fp: u64, selector: i16) -> u64
+    @indirect fn simple(fp: u64, unit: u64) -> i32
+    @indirect fn read(fp: u64, unit: u64, id: u32, scope: u32, element: u32, out: u64, size: u64) -> i32
+    @indirect fn write(fp: u64, unit: u64, id: u32, scope: u32, element: u32, data: u64, size: u32) -> i32
+    @indirect fn listener(fp: u64, unit: u64, id: u32, proc: u64, data: u64) -> i32
+    @indirect fn observe(fp: u64, unit: u64, proc: u64, data: u64) -> i32
+    @indirect fn render(fp: u64, unit: u64, flags: u64, stamp: u64, bus: u32, frames: u32, buffers: u64) -> i32
+    @indirect fn midi(fp: u64, unit: u64, status: u32, a: u32, b: u32, offset: u32) -> i32
+}
+
+@c_fn("fm1_test_notify", signal_safe: true)
+pub fn notify(data: u64, flags: u64, _time: u64, _bus: u32, _frames: u32, _buffers: u64) -> i32 needs { AUMemory } {
+    let phase = AUMemory.load32(flags,0)
+    if phase == 4 || phase == 8 { let _ = AUMemory.add32(data,phase,0) }
+    0
+}
+
+@c_fn("fm1_test_changed", signal_safe: true)
+pub fn changed(data: u64, instance: u64, id: u32, scope: u32, element: u32) needs { AUMemory } {
+    if instance == 123 && id == 8 && scope == 2 && element == 0 { let _ = AUMemory.add32(data,1,0) }
+}
+
+pub struct Failure { message: str }
+
+priv fn demand(ok: bool, message: str) fails { Failure } {
+    if !ok { fail Failure { message: message.clone() } }
+}
+
+priv fn receive(unit: u64, api: [u64], mem: AUMap, b: AUMap, rate: u32, stereo: bool)
+    needs { Host, AUMemory, std.sys.Clock } fails { Failure } {
+    let work = mem.raw
+    let list = work + 64
+    let flags = work + 128
+    mem.put64(0,std.f64.to_bits(rate.to_f64()))
+    if stereo {
+        mem.put32(8,0x6c70636d)
+        mem.put32(12,9)
+        mem.put32(16,8)
+        mem.put32(20,1)
+        mem.put32(24,8)
+        mem.put32(28,2)
+        mem.put32(32,32)
+    }
+    let id: u32 = if stereo { 8 } else { 2 }
+    let size: u32 = if stereo { 40 } else { 8 }
+    demand(Host.listener(api[10],unit,8,Host.changed().raw(),work+144) == 0,"Cannot register format listener")?
+    mem.put32(144,0)
+    demand(Host.write(api[5],unit,id,2,0,work,size) == 0 && mem.get32(144) == 1,"Format change was not observed")?
+    demand(Host.listener(api[18],unit,8,Host.changed().raw(),work+144) == 0,"Cannot remove format listener")?
+    demand(Host.simple(api[1],unit) == 0,"Initialize failed")?
+    defer { let _ = Host.simple(api[2],unit) }
+    demand(Host.write(api[5],unit,id,2,0,work,size) == -10849,"Initialized unit accepted format change")?
+    mem.put32(64,if stereo { 1 } else { 2 })
+    mem.put32(72,if stereo { 2 } else { 1 })
+    mem.put32(88,1)
+    mem.put64(80,0)
+    mem.put64(96,0)
+    demand(Host.render(api[14],unit,flags,0,0,20000,list) == -10874,"Oversized render accepted")?
+    demand(Host.render(api[14],unit,flags,0,1,512,list) == -10877,"Invalid output bus accepted")?
+    mem.put32(136,0)
+    demand(Host.observe(api[15],unit,Host.notify().raw(),work+136) == 0,"Cannot register render callback")?
+    demand(Host.render(api[14],unit,flags,0,0,512,list) == 0,"Cannot prime render buffers")?
+    demand(mem.get32(136) == 12 && mem.get32(128) == 0,"Missing render notifications")?
+    demand(Host.observe(api[16],unit,Host.notify().raw(),work+136) == 0,"Cannot remove render callback")?
+    let left = mem.get64(80)
+    let right = if stereo { left + 4 } else { mem.get64(96) }
+    demand(left != 0 && right != 0 && left != right,"Unit did not allocate output buffers")?
+    let frames: u64 = 0
+    let key: u32 = 0
+    let began = AUMemory.time(8)
+    while AUMemory.time(8) - began < 1400000000 {
+        demand(Host.render(api[14],unit,flags,0,0,512,list) == 0,"Render failed")?
+        let stride: u64 = if stereo { 8 } else { 4 }
+        for i in 0..512 {
+            let l = std.f32.from_bits(AUMemory.load32(left+i*stride,0))
+            let r = std.f32.from_bits(AUMemory.load32(right+i*stride,0))
+            if l == 0.5 && r == -0.25 { frames += 1 }
+            else if l != 0.0 || r != 0.0 { fail Failure { message: "Unexpected stereo fixture samples" } }
+        }
+        let screen = b.get32(AU_SCREEN)
+        if key == 0 && frames > 1024 {
+            demand(Host.midi(api[257],unit,144,61,100,0) == 0,"MIDI press failed")?
+            key = 1
+        } else if key == 1 && screen == 0xffff0001 {
+            demand(Host.midi(api[257],unit,128,61,0,0) == 0,"MIDI release failed")?
+            key = 2
+        } else if key == 2 && screen == 0xffff0000 { key = 3 }
+        if frames >= 25000 && key == 3 { break }
+        std.sys.Clock.sleep(std.time.nanos(11000000))
+    }
+    demand(b.get32(AU_RATE) == rate && frames >= 25000,"No sustained audio at $rate Hz")?
+    demand(key == 3,"MIDI did not reach the fixture and return on the LCD")?
+    demand(mem.get32(136) == 12,"Removed callback still active")?
+}
+
+priv fn exercise(file: str, mapping: str, slice: u32) needs { Host, AUMemory, std.sys.Clock, std.sys.Stdio } fails { Failure } {
+    let path: [u8;4096] = [0;4096]
+    demand(file.len() < path.len(),"Component path is too long")?
+    for i in 0..file.len() { path[i] = file.byte(i) }
+    let library = Host.open(path,6)
+    demand(library != 0,"Cannot load the Audio Unit")?
+    let factory = Host.symbol(library,c"Fm1DesktopFactory")
+    demand(factory != 0,"Missing Fm1DesktopFactory")?
+    let unit = Host.factory(factory,0)
+    demand(unit != 0,"Factory returned a null unit")?
+    let api: [u64;263] = [0;263]
+    let lookup = AUMemory.load64(unit+16,0)
+    let close = AUMemory.load64(unit+8,0)
+    defer { let _ = Host.simple(close,unit) }
+    demand(Host.attach(AUMemory.load64(unit,0),unit,123) == 0,"Cannot attach unit")?
+    let selectors: [i16;19] = [1,2,3,4,5,6,7,9,10,11,14,15,16,18,257,258,261,262,0]
+    for sel in selectors {
+        let fp = Host.lookup(lookup,sel)
+        demand((sel == 0) == (fp == 0),"Unexpected AU selector $sel")?
+        api[sel.to_u64()] = fp
+    }
+    let mem = AUMap { raw: AUMemory.calloc(1,256) }
+    demand(mem.raw != 0,"Cannot allocate host state")?
+    defer AUMemory.free(mem.raw)
+    let work = mem.raw
+    demand(Host.read(api[3],unit,8,2,0,work,work+8) == 0 && mem.get32(0) == 40 && mem.get32(8) == 1,"Format metadata failed")?
+    mem.put32(48,40)
+    demand(Host.read(api[4],unit,8,2,0,work,work+48) == 0 && mem.get32(8) == 0x6c70636d && mem.get32(12) == 41,"Unexpected default format")?
+    mem.put32(48,16)
+    demand(Host.read(api[4],unit,31,0,0,work,work+48) == 0 && mem.get64(0) != 0 && mem.get64(8) != 0,"Missing Cocoa view metadata")?
+    Host.release(mem.get64(0))
+    Host.release(mem.get64(8))
+    let b = AUMap { raw: 0 }
+    for _ in 0..100 {
+        b = AUMap.open(mapping,false)
+        if b.raw != 0 { break }
+        std.sys.Clock.sleep(std.time.nanos(10000000))
+    }
+    demand(b.raw != 0,"Missing private app bridge")?
+    defer b.close()
+    if slice != 0 { profile(unit,api,mem,b,slice)?; return }
+    receive(unit,api,mem,b,48000,false)?
+    demand(Host.render(api[14],unit,work+128,0,0,512,work+64) == -10867,"Uninitialized unit accepted a callback")?
+    receive(unit,api,mem,b,44100,true)?
+    demand(b.get64(AU_OWNER) == 0 && b.get64(AU_APP_BEAT) > 5,"Bridge owner or heartbeat incorrect")?
+    demand(b.get32(AU_COUNT) == 1 && b.get32(AU_CURRENT) == 0 && b.get32(AU_NAMES) == 0x746e7953,"Incorrect library")?
+    demand(b.get32(AU_STATUS_LEN) == 5 && b.get32(AU_STATUS) == 0x746e7953,"Incorrect firmware status")?
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { Host, AUMemory, std.sys.Host } {
+            let args = std.os.args()
+            let mapping = std.sys.Env.var("FM1_TEST_BRIDGE") ?? ""
+            if args.len() < 1 || args.len() > 2 || !mapping.starts_with("/fm1-test-") || mapping.len() > 31 { return 2 }
+            let name: [u8;32] = [0;32]
+            for i in 0..mapping.len() { name[i] = mapping.byte(i) }
+            defer { let _ = AUMemory.unlink(name) }
+            let slice: u32 = if args.len() == 1 { 0 } else if args[1] == "128" { 128 } else if args[1] == "256" { 256 } else { return 2 }
+            try { exercise(args[0],mapping,slice)?; 0 } catch {
+                Failure { message } => { std.sys.Stdio.eprintln(message); 1 }
+            }
+        }
+    }
+}

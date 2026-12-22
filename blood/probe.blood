@@ -103,7 +103,7 @@ priv fn Probe.stream(mut p: Probe, frames: [Frame]) needs { Ports, std.sys.Clock
     p.previous.clear()
 }
 
-pub fn link_check(args: [str]) needs { Native, Ports, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+pub fn link_check(args: [str]) needs { JitMemory, Ports, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
     let port = ""
     let divider: u64 = 0
     let i: u64 = 0
@@ -120,7 +120,7 @@ pub fn link_check(args: [str]) needs { Native, Ports, std.sys.Fs, std.sys.Clock,
         i += 2
     }
     let frames = workload(args[i..args.len()])?
-    check(Ports.open())?
+    if Ports.open() != 0 { fail Error { message: "CoreMIDI input unavailable" } }
     defer Ports.close()
     let name: [u8;256] = [0;256]
     if Ports.scan(1,port,mut name) == 0 { fail Error { message: "No matching SLOOP Desktop MIDI pair" } }

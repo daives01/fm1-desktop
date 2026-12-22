@@ -121,7 +121,7 @@ priv fn save_tree(s: Desktop, v: View, path: str) needs { std.sys.Fs } fails { s
     std.sys.Fs.write_atomic(path,data)?
 }
 
-pub fn scene(args: [str]) needs { Window, Native, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Error, std.sys.IoError } {
+pub fn scene(args: [str]) needs { Window, JitMemory, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Error, std.sys.IoError } {
     if args.is_empty() { fail Error { message: SCENE_USAGE } }
     let s = staged(args[0])?
     s.dev = (std.sys.Env.var("FM1_DEV") ?? "") == "1"

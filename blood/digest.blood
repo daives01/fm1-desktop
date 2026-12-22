@@ -1,0 +1,19 @@
+namespace fm1
+
+pub fn hex(data: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(data.len() * 2)
+    for b in data {
+        out.push_byte(digits.byte(b.to_u64() >> 4))
+        out.push_byte(digits.byte(b.to_u64() & 15))
+    }
+    out.to_str() ?? ""
+}
+
+pub fn sha256(data: [u8]) -> str {
+    hex(std.crypto.sha256(data))
+}
+
+test "SHA-256 agrees with the package verifier" {
+    assert sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}

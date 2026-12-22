@@ -1,0 +1,159 @@
+namespace fm1
+
+priv const JOB_DESC: u32 = 0x01c00100
+priv const JOB_INPUT: u32 = 0x01c01000
+priv const JOB_OUTPUT: u32 = 0x01c08000
+priv const JOB_STATE: u32 = 0x01c10000
+
+priv fn write_job(mut b: Board, words: [u32], start: u32) {
+    for i in 0..words.len() { b.store(JOB_DESC+4*i.to_u32(),4,words[i]) }
+    b.hw_write(HW_DSP_BASE+4,JOB_DESC,0)
+    b.hw_write(HW_DSP_BASE,start,0)
+}
+
+test "FFT follows the descriptor, inverse scaling and completion cycles" {
+    let b = Board { xip: [], flash: [], pristine: [] }
+    b.store(JOB_INPUT,4,1000)
+    write_job(mut b,[0x400002,JOB_INPUT,JOB_OUTPUT],0x141)
+    assert b.hw_read(HW_DSP_BASE,469) == 0x101
+    assert b.hw_read(HW_DSP_BASE,470) == 0x10180
+    b.hw_write(HW_DSP_BASE,0x101c0,470)
+    assert b.hw_read(HW_DSP_BASE,470) == 0x10100 && b.hwdsp.jobs == 1
+    for k in 0u32..33 {
+        assert b.load(JOB_OUTPUT+8*k,4) == 1000 && b.load(JOB_OUTPUT+8*k+4,4) == 0
+    }
+    write_job(mut b,[0x400007,JOB_OUTPUT,JOB_INPUT],0x141)
+    assert b.load(JOB_OUTPUT,4) == 1000
+    for k in 1u32..64 { assert b.load(JOB_OUTPUT+4*k,4) == 0 }
+    b.store(JOB_OUTPUT,4,0)
+    b.store(JOB_OUTPUT+4,4,1<<20)
+    b.store(JOB_OUTPUT+256,4,0)
+    write_job(mut b,[0x400006,JOB_OUTPUT,JOB_INPUT],0x141)
+    assert b.load(JOB_INPUT,4).to_i32() == -16384 && b.load(JOB_INPUT+4,4) == 16384
+    for k in 0u32..240 { b.store(JOB_INPUT+4*k,4,((k*7919%2001).to_i32()-1000).to_u32()) }
+    write_job(mut b,[0x780000,JOB_INPUT,JOB_OUTPUT,0,0x780004,JOB_OUTPUT,JOB_STATE],0x241)
+    for k in 0u32..240 {
+        let want = b.load(JOB_INPUT+4*k,4).to_i32().to_f64()*120.0/64.0
+        assert (b.load(JOB_STATE+4*k,4).to_i32().to_f64()-want).abs() <= 1.0
+    }
+    b.store(JOB_OUTPUT,4,0x7777)
+    write_job(mut b,[1031<<16,JOB_INPUT,JOB_OUTPUT],0x141)
+    assert b.load(JOB_OUTPUT,4) == 0x7777
+    b.hw_reset()
+    assert b.hw_read(HW_DSP_BASE,100000) == 0 && b.hwdsp.jobs == 6
+}
+
+test "EQ retains biquad state across reset and handles external coefficient slots" {
+    let b = Board { xip: [], flash: [], pristine: [] }
+    b.hw_write(HW_EQ_RAM,0x3f800000,0)
+    b.hw_write(HW_EQ_RAM+4,0x3e800000,0)
+    b.store(JOB_INPUT,4,0x3f800000)
+    for pass in 0u32..2 {
+        b.hw_write(HW_EQ_BASE+12,0x40004,0)
+        b.hw_write(HW_EQ_BASE+16,JOB_INPUT,0)
+        b.hw_write(HW_EQ_BASE+20,JOB_OUTPUT+8*pass,0)
+        b.hw_write(HW_EQ_BASE+24,1,0)
+        b.hw_write(HW_EQ_BASE,0xa3,10)
+        assert b.hw_read(HW_EQ_BASE,177) == 0xa3
+        assert b.hw_read(HW_EQ_BASE,178) == 0x800000a2
+        b.hw_reset()
+        assert b.hw_read(HW_EQ_BASE,178) == 0
+        assert b.hw_read(HW_EQ_RAM,0) == 0x3f800000
+        b.store(JOB_INPUT,4,0)
+    }
+    assert b.load(JOB_OUTPUT,4) == 0x3f800000 && b.load(JOB_OUTPUT+4,4) == 0
+    assert b.load(JOB_OUTPUT+8,4) == 0x3e800000 && b.load(JOB_OUTPUT+12,4) == 0
+    for slot in 0u32..20 { b.hw_write(HW_EQ_RAM+32*slot,0x3f800000,0) }
+    b.hw_write(HW_EQ_RAM+4,0,0)
+    b.hw_write(HW_EQ_RAM+20,0,0)
+    b.hw_write(HW_EQ_RAM+24,0,0)
+    b.hw_write(HW_EQ_RAM+28,0,0)
+    b.store(JOB_INPUT,4,0x7ffffff3)
+    b.store(JOB_STATE,4,0x3fc00000)
+    b.hw_write(HW_EQ_BASE+12,0x20002,0)
+    b.hw_write(HW_EQ_BASE+16,JOB_INPUT,0)
+    b.hw_write(HW_EQ_BASE+20,JOB_OUTPUT,0)
+    b.hw_write(HW_EQ_BASE+24,1,0)
+    b.hw_write(HW_EQ_BASE+28,JOB_STATE,0)
+    b.hw_write(HW_EQ_BASE,(20<<16)|3,0)
+    assert b.load(JOB_OUTPUT,4) == 0x7fffffec && b.load(JOB_STATE+28,4) == 0x51454d31
+    assert b.hweq.runs == 3
+}
+
+priv fn convert_samples(mut b: Board, rate: u32, start: u32, count: u32, out: u32) -> u32 {
+    let con = b.hw_read(HW_SRC_BASE,1<<40)&0x7dffff00
+    b.hw_write(HW_SRC_BASE+4,(48000<<16)|rate,0)
+    b.hw_write(HW_SRC_BASE+8,0x10001,0)
+    b.hw_write(HW_SRC_BASE+12,0x10001,0)
+    b.hw_write(HW_SRC_BASE+16,JOB_INPUT+2*start,0)
+    b.hw_write(HW_SRC_BASE+20,count,0)
+    b.hw_write(HW_SRC_BASE+24,out,0)
+    b.hw_write(HW_SRC_BASE+28,700,0)
+    b.hw_write(HW_SRC_BASE+32,JOB_STATE,0)
+    b.hw_write(HW_SRC_BASE,con|0x40,0)
+    b.hw_write(HW_SRC_BASE,con|8,0)
+    assert b.hw_read(HW_SRC_BASE,0)&0x88 == 0
+    assert b.hw_read(HW_SRC_BASE,1<<40)&0x88 == 0x80
+    assert b.hw_read(HW_SRC_BASE+20,0) == 0
+    700-b.hw_read(HW_SRC_BASE+28,0)
+}
+
+test "SRC reproduces the measured impulse and carries phase and history between blocks" {
+    let b = Board { xip: [], flash: [], pristine: [] }
+    b.store(JOB_INPUT+40,2,10000)
+    assert convert_samples(mut b,48000,0,64,JOB_OUTPUT) == 64
+    let want: [i32;5] = [-84,86,9912,86,-84]
+    for i in 0u32..5 {
+        let sample = b.load(JOB_OUTPUT+2*(31+i),2).to_i16().to_i32()
+        assert (sample-want[i]).abs() <= 1
+    }
+    b.hw_reset()
+    for k in 0u32..600 { b.store(JOB_INPUT+2*k,2,((k*7919%16001).to_i32()-8000).to_u32()) }
+    for i in 0u32..12 { b.store(JOB_STATE+4*i,4,0) }
+    assert convert_samples(mut b,44100,0,600,JOB_OUTPUT) == 654
+    assert (b.hw_read(HW_SRC_BASE,1<<40)>>8)&0x1ffff == 0xa1b8
+    b.hw_reset()
+    for i in 0u32..12 { b.store(JOB_STATE+4*i,4,0) }
+    let a = convert_samples(mut b,44100,0,250,JOB_OUTPUT+4096)
+    let c = convert_samples(mut b,44100,250,350,JOB_OUTPUT+4096+2*a)
+    assert a+c == 654 && b.hwsrc.runs == 4
+    for k in 0u32..327 { assert b.load(JOB_OUTPUT+4*k,4) == b.load(JOB_OUTPUT+4096+4*k,4) }
+}
+
+test "Vector descriptors handle packed results, signed ties, conjugates and wrapping accumulators" {
+    let b = Board { xip: [], flash: [], pristine: [] }
+    let w32: u32 = (2<<6)|(2<<8)|(2<<10)
+    let w64: u32 = (3<<6)|(3<<8)|(3<<10)
+    b.store(JOB_INPUT,4,(-56i32).to_u32())
+    b.store(JOB_STATE,4,5)
+    write_job(mut b,[w32|1,JOB_INPUT,JOB_STATE,JOB_OUTPUT,(4<<24)|1,0],0x149)
+    assert b.load(JOB_OUTPUT,4).to_i32() == -18
+    b.store(JOB_INPUT,4,(-2146266987i32).to_u32())
+    b.store(JOB_STATE,4,(-2144644789i32).to_u32())
+    write_job(mut b,[w32,JOB_INPUT,JOB_STATE,JOB_OUTPUT,1,0],0x149)
+    assert b.load(JOB_OUTPUT,4) == 4055520
+    b.store(JOB_INPUT,4,0xfe011080)
+    b.store(JOB_STATE,4,0x040575ff)
+    write_job(mut b,[0,JOB_INPUT,JOB_STATE,JOB_OUTPUT,4,0],0x149)
+    assert b.load(JOB_OUTPUT,4) == 0x02067f80
+    b.store(JOB_INPUT,4,0x00020001)
+    b.store(JOB_STATE,4,0x00040003)
+    write_job(mut b,[0x1542,JOB_INPUT,JOB_STATE,JOB_OUTPUT,1,0],0x149)
+    assert b.load(JOB_OUTPUT,4) == 0xfffe000b
+    for i in 0u32..2 {
+        b.store(JOB_INPUT+8*i,4,0)
+        b.store(JOB_STATE+8*i,4,0)
+        b.store(JOB_INPUT+8*i+4,4,0x80000000)
+        b.store(JOB_STATE+8*i+4,4,0x80000000)
+    }
+    write_job(mut b,[w64|2,JOB_INPUT,JOB_STATE,JOB_OUTPUT,1,0],0x149)
+    assert b.load(JOB_OUTPUT,4) == 0 && b.load(JOB_OUTPUT+4,4) == 0
+    assert b.load(JOB_OUTPUT+8,4) == 0 && b.load(JOB_OUTPUT+12,4) == 0x80000000
+    write_job(mut b,[w64|3|(1<<18),JOB_INPUT,JOB_STATE,JOB_OUTPUT,2,0],0x149)
+    assert b.load(JOB_OUTPUT,4) == 0 && b.load(JOB_OUTPUT+4,4) == 0x80000000
+    write_job(mut b,[w64|0x21,JOB_INPUT,JOB_STATE,JOB_OUTPUT,2,0],0x149)
+    assert b.load(JOB_OUTPUT,4) == 0 && b.load(JOB_OUTPUT+4,4) == 0
+    b.store(JOB_OUTPUT,4,0xdeadbeef)
+    write_job(mut b,[w32|0x20,JOB_INPUT,JOB_STATE,JOB_OUTPUT,(127<<24)|2,0],0x149)
+    assert b.load(JOB_OUTPUT,4) == 0
+}

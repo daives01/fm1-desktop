@@ -1,0 +1,163 @@
+namespace fm1
+
+priv const VEC_SUB: u32 = 1<<4
+priv const VEC_ACC: u32 = 1<<5
+priv const VEC_X_CONJ: u32 = 1<<12
+priv const VEC_Y_CONJ: u32 = 1<<13
+priv const VEC_SQUARE: u32 = 1<<14
+priv const VEC_MAC: u32 = 1<<15
+priv const VEC_RELU: u32 = 1<<16
+priv const VEC_CONST: u32 = 1<<17
+priv const VEC_NORM: u32 = 1<<18
+priv const VEC_MAX: u32 = 1<<19
+priv const VEC_MIN: u32 = 1<<20
+
+@overflow(wrap)
+priv fn Board.vec_load(mut b: Board, base: u32, width: u32, i: u32) -> i64 {
+    let addr = base+(i<<width)
+    if width == 0 { return b.load(addr,1).to_i8().to_i64() }
+    if width == 1 { return b.load(addr,2).to_i16().to_i64() }
+    if width == 2 { return b.load(addr,4).to_i32().to_i64() }
+    let high = b.load(addr+4,4).to_u64()<<32
+    (high|b.load(addr,4).to_u64()).to_i64()
+}
+
+@overflow(wrap)
+priv fn Board.vec_store(mut b: Board, base: u32, width: u32, i: u32, value: i64) {
+    let addr = base+(i<<width)
+    if width < 2 {
+        let shift = (addr&3)*8
+        let mask = (if width == 0 { 255u32 } else { 65535u32 })<<shift
+        let current = b.load(addr&0xfffffffc,4)
+        b.store(addr&0xfffffffc,4,(current& ~mask)|((value.to_u32()<<shift)&mask))
+    } else {
+        b.store(addr,4,value.to_u32())
+        if width == 3 { b.store(addr+4,4,(value>>32).to_u32()) }
+    }
+}
+
+@derive(Copy)
+priv struct DspVector {
+    con: u32
+    q: i32
+    k: i64
+    length: u32
+    wx: u32
+    wy: u32
+    wz: u32
+}
+
+@overflow(wrap)
+priv fn DspVector.complex(v: DspVector, mut b: Board, x: u32, y: u32, z: u32) {
+    let cx = v.con&VEC_X_CONJ != 0
+    let cy = v.con&VEC_Y_CONJ != 0
+    let accumulate = v.con&VEC_ACC != 0
+    let subtract = v.con&VEC_SUB != 0
+    let re: u64 = 0
+    let im: u64 = 0
+    for i in 0..v.length {
+        let xr = b.vec_load(x,v.wx,2*i)
+        let xi = b.vec_load(x,v.wx,2*i+1)
+        let yr = b.vec_load(y,v.wy,2*i)
+        let yi = b.vec_load(y,v.wy,2*i+1)
+        let r = DspWide.product(yr,xr).combine(DspWide.product(yi,xi),cx == cy)
+        let s = DspWide.product(yr,xi)
+        if cx { s = s.negate() }
+        s = s.combine(DspWide.product(yi,xr),cy)
+        if accumulate {
+            re += r.lo
+            im += s.lo
+            continue
+        }
+        r = r.rounded(v.q)
+        s = s.rounded(v.q)
+        if v.con&VEC_MAC != 0 {
+            r = DspWide.extend(b.vec_load(z,v.wz,2*i)).combine(r,subtract)
+            s = DspWide.extend(b.vec_load(z,v.wz,2*i+1)).combine(s,subtract)
+        }
+        b.vec_store(z,v.wz,2*i,r.saturated(v.wz))
+        b.vec_store(z,v.wz,2*i+1,s.saturated(v.wz))
+    }
+    if accumulate {
+        b.vec_store(z,v.wz,0,DspWide.extend(re.to_i64()).rounded(v.q).saturated(v.wz))
+        b.vec_store(z,v.wz,1,DspWide.extend(im.to_i64()).rounded(v.q).saturated(v.wz))
+    }
+}
+
+priv fn DspVector.unary(v: DspVector, mut b: Board, x: u32, i: u32, sample: i64) -> DspWide {
+    if v.con&VEC_MAX != 0 { return DspWide.extend(std.num.max(sample,v.k)) }
+    if v.con&VEC_MIN != 0 { return DspWide.extend(std.num.min(sample,v.k)) }
+    if v.con&VEC_NORM != 0 {
+        let im = b.vec_load(x,v.wx,2*i+1)
+        return DspWide.product(sample,sample).add(DspWide.product(im,im))
+    }
+    if v.con&VEC_SQUARE == 0 { return DspWide.extend(sample) }
+    DspWide.product(sample,if v.con&VEC_CONST != 0 { v.k } else { sample })
+}
+
+@overflow(wrap)
+priv fn DspVector.real(v: DspVector, mut b: Board, x: u32, y: u32, z: u32) {
+    let mode = v.con&3
+    let accumulate = v.con&VEC_ACC != 0
+    let subtract = v.con&VEC_SUB != 0
+    let norm = mode == 3 && v.con&VEC_NORM != 0
+    let count = if norm { v.length/2 } else { v.length }
+    let sum: u64 = 0
+    for i in 0..count {
+        let a = b.vec_load(x,v.wx,if norm { 2*i } else { i })
+        let result: i64 = 0
+        if mode == 3 {
+            let p = v.unary(mut b,x,i,a)
+            if accumulate { sum += p.lo; continue }
+            result = p.rounded(v.q).saturated(v.wz)
+        } else {
+            let other = b.vec_load(y,v.wy,i)
+            if mode == 0 {
+                if accumulate { continue }
+                result = DspWide.sum(other,a,subtract,v.wz)
+            } else if v.con&VEC_CONST != 0 {
+                let term = DspWide.product(other,v.k).rounded(v.q).saturated(2)
+                result = DspWide.sum(a,term,subtract,v.wz)
+            } else {
+                let p = DspWide.product(a,other)
+                if accumulate { sum += p.lo; continue }
+                p = p.rounded(v.q)
+                if v.con&VEC_MAC != 0 { p = DspWide.extend(b.vec_load(z,v.wz,i)).combine(p,subtract) }
+                result = p.saturated(v.wz)
+            }
+        }
+        if v.con&VEC_RELU != 0 && result < 0 { result = 0 }
+        b.vec_store(z,v.wz,i,result)
+    }
+    if accumulate {
+        let result = if mode == 0 { 0 } else { DspWide.extend(sum.to_i64()).rounded(v.q).saturated(v.wz) }
+        b.vec_store(z,v.wz,0,result)
+    }
+}
+
+@overflow(wrap)
+pub fn Board.hw_vector(mut b: Board, desc: u32, constant: u32, mut room: u64) -> u64 {
+    let con = b.load(desc,4)
+    let xa = b.load(desc+4,4)
+    let ya = b.load(desc+8,4)
+    let za = b.load(desc+12,4)
+    let c0 = b.load(desc+16,4)
+    let c1 = b.load(desc+20,4)
+    let loops = std.num.max((c0>>12)&4095,1)
+    let v = DspVector {
+        con, q: (c0>>24).to_i8().to_i32(), k: constant.to_i32().to_i64(), length: c0&4095,
+        wx: (con>>6)&3, wy: (con>>8)&3, wz: (con>>10)&3
+    }
+    let work = v.length.to_u64()*loops.to_u64()
+    let per: u64 = if con&VEC_MAC != 0 { 45 } else { 33 }
+    let cycles = 30+work*per/10
+    if work > room { return cycles }
+    room -= work
+    for i in 0..loops {
+        let x = xa+i*(c1&1023)
+        let y = ya+i*((c1>>10)&1023)
+        let z = za+i*((c1>>20)&1023)
+        if con&3 == 2 { v.complex(mut b,x,y,z) } else { v.real(mut b,x,y,z) }
+    }
+    cycles
+}

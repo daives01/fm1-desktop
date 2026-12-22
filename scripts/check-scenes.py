@@ -1,4 +1,4 @@
-"""Check Rune's keyed tree at each library interaction."""
+"""Check the keyed scene tree at each library interaction."""
 import json
 from pathlib import Path
 import sys
@@ -22,4 +22,4 @@ for index, expected in enumerate(("Firmware loaded", "Stopped", "Firmware loaded
     all_nodes = list(nodes(tree))
     assert any(node.get("key") == "display" for node in all_nodes), path
     assert any(node.get("text") == expected for node in all_nodes), (path, expected)
-print("Rune scene → switch → stop → restart verified")
+print("Blood scene → switch → stop → restart verified")

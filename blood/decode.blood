@@ -1,0 +1,383 @@
+namespace fm1
+
+@derive(Copy, Eq)
+pub enum Op {
+    Invalid, Nop, Idle, Lock, Unlock, TestSet, Carry, Enable, InterruptReturn,
+    Move, PairMove, MoveLow, MoveHigh, ByteWrite, Extend, Invert, Negate, Absolute, Reverse,
+    CountZeros, Saturate, Rotate, Extract, Insert, Multiply, Divide, Add, Sub, ReverseSub,
+    And, Or, Xor, AndNot, Left, Right, Arithmetic, SaturatingLeft, AddCarry, SubBorrow,
+    Float, DualWord, Dsp, ReadSpecial, WriteSpecial, StackSwap, Read, Write, Modify, Transfer,
+    Push, Pop, SaveSpecial, LoadSpecial, Call, Jump, Lookup, Compare, Decrement, FlagBranch,
+    Predicate, Repeat, Trap
+}
+
+pub const SP: u32 = 16
+pub const ZERO: u32 = 17
+pub const RETS: u32 = 18
+pub const POST: u32 = 16
+pub const PRE: u32 = 32
+pub const SIGN: u32 = 64
+pub const BIT_INDEX: u32 = 128
+
+@derive(Copy)
+pub struct Insn {
+    op: Op = .Invalid
+    d: u32 = ZERO
+    a: u32 = ZERO
+    b: u32 = ZERO
+    v: u32 = 0
+    k: u32 = 0
+    x: u32 = 0
+    size: u32 = 2
+    pair: bool = false
+    modify: Op = .Move
+}
+
+@overflow(wrap)
+pub fn extend_bits(x: u32, bits: u32) -> u32 {
+    let shift = 32-bits
+    ((x << shift).to_i32() >> shift.to_i32()).to_u32()
+}
+
+@overflow(wrap)
+pub fn composed(x: u32) -> u32 {
+    let code = (x >> 8) & 15
+    let m = x & 255
+    match code {
+        0 => m
+        1 => m * 0x10001
+        2 => m * 0x1000100
+        3 => m * 0x1010101
+        _ => (128 | (m & 127)) << (32 - (2*code + (m>>7)))
+    }
+}
+
+priv fn logic_op(n: u32) -> Op {
+    match n { 0 => .Or, 1 => .Xor, 2 => .And, _ => .AndNot }
+}
+
+priv fn shift_op(n: u32) -> Op {
+    match n { 0 => .Left, 1 => .SaturatingLeft, 2 => .Right, _ => .Arithmetic }
+}
+
+priv fn data_op(store: bool) -> Op { if store { .Write } else { .Read } }
+
+priv fn reg_mask(r: u32) -> u32 {
+    let low = std.num.min(r,4)
+    let high = std.num.max(r,3)
+    (1 << (high+1)) - (1 << low)
+}
+
+@overflow(wrap)
+priv fn tiny(w: u32) -> Insn {
+    let r = w & 15
+    let d = w & 7
+    let s = (w >> 4) & 7
+    let id = w >> 8
+    let mode = ((w>>6) & 2) | ((w>>3) & 1)
+    let n = id & 31
+    if id >= 0xa0 {
+        return Insn { op: shift_op(mode), d, a: s, v: if n == 0 { 32 } else { n } }
+    }
+    if id >= 0x80 {
+        if w & 0x88 == 8 { return Insn { op: .Add, d, a: s, v: n } }
+        if w & 0x98 == 0x88 { return Insn { op: .Add, d, a: SP, v: n | ((w & 96)) } }
+        if r == 0 { return Insn { op: .Repeat, v: n+1, x: 2*((w>>4 & 15)+1) } }
+        if w & 0x8f == 1 { return Insn { op: .Call, x: 2*extend_bits(n | (s<<5),8) } }
+        if w & 31 == 2 { return Insn { op: .Add, d: SP, a: SP, v: 4*extend_bits(n | (w&224),8) } }
+        if w & 12 == 4 { return Insn { op: .Jump, x: 2*extend_bits(n | ((w&240)<<1) | ((w&3)<<9),11) } }
+        return Insn {}
+    }
+    if id >= 0x40 {
+        if id < 0x60 && w & 8 == 0 {
+            return Insn { op: .Compare, a: d, k: (w>>7)&1, x: 2*extend_bits(n | (s<<5),8) }
+        }
+        let width: u32 = if id < 0x60 { 1 } else if w & 8 != 0 { 2 } else { 4 }
+        return Insn { op: data_op(w&128 != 0), d, a: s, v: extend_bits(n,5)*width, k: width }
+    }
+    if id >= 0x20 {
+        if w & 0xd0 == 0 || w & 0xd0 == 128 {
+            return Insn { op: data_op(w&128 != 0), d: r, a: SP, v: (n | (w&32))*4, k: 4 }
+        }
+        if w & 192 == 64 { return Insn { op: .Move, d, v: n | ((w&56)<<2) } }
+        if w & 192 == 192 { return Insn { op: .Add, d, a: d, v: extend_bits(n | ((w&56)<<2),8) } }
+        return match w & 248 {
+            16 => Insn { op: .Move, d, v: n-32 }
+            48 => Insn { op: .Or, d, a: d, v: 1<<n }
+            56 => Insn { op: .Xor, d, a: d, v: 1<<n }
+            184 => Insn { op: .And, d, a: d, v: ~(1<<n) }
+            _ => Insn {}
+        }
+    }
+    if id >= 0x1c {
+        return Insn { op: if id < 0x1e { .Add } else { .Sub }, d, a: s, b: ((w>>3)&1) | ((w>>6)&6) }
+    }
+    if id >= 0x18 {
+        if id == 0x19 && mode == 3 { return Insn { op: .Invert, d, a: s } }
+        if id == 0x19 || id == 0x1a {
+            return Insn { op: if id == 0x19 { logic_op(mode) } else { shift_op(mode) }, d, a: d, b: s }
+        }
+        return Insn { op: if id == 0x18 { .Add } else { .Multiply }, d: r, a: r, b: w>>4 & 15 }
+    }
+    if id == 0x17 { return Insn { op: .Extend, d, a: s, k: mode } }
+    if id == 0x16 { return Insn { op: .Move, d: r, b: (w>>4)&15 } }
+    if id == 0x15 && w&17 == 0 { return Insn { op: .PairMove, d: r, a: (w>>4)&14 } }
+    if id == 0x14 {
+        if w & 248 == 192 { return Insn { op: .Move, d: d+8 } }
+        if w & 241 == 128 { return Insn { op: .PairMove, d: r } }
+        if w & 248 == 64 { return Insn { op: .StackSwap, k: d } }
+        if w & 254 == 0 { return Insn { op: .Carry, v: r } }
+    }
+    if id >= 8 && id < 20 { return Insn { op: data_op(w&8 != 0), d, a: s, b: 8+((w>>7)&7), k: POST | (4 >> ((id-8)>>2)) } }
+    if id >= 5 && id < 8 {
+        let width: u32 = 4 >> (id-5)
+        return Insn { op: data_op(w&128 != 0), d, a: s, v: if w&8 == 0 { width } else { 0-width }, k: POST|width }
+    }
+    if id == 4 {
+        if w & 128 != 0 { return Insn { op: if w&64 == 0 { .LoadSpecial } else { .SaveSpecial }, v: w&63 } }
+        return match w & 240 {
+            0 if r == 0 => Insn { op: .Pop, k: 2 }
+            16 if r == 0 => Insn { op: .Push, k: 1 }
+            48 => Insn { op: .Pop, k: 1, v: reg_mask(r) }
+            64 => Insn { op: .Pop, v: reg_mask(r) }
+            80 => Insn { op: .Pop, k: 2, v: reg_mask(r) }
+            96 => Insn { op: .Push, v: reg_mask(r) }
+            112 => Insn { op: .Push, k: 1, v: reg_mask(r) }
+            _ => Insn {}
+        }
+    }
+    if id == 3 { return Insn { op: .Repeat, a: r, x: 2*((w>>4 & 15)+1) } }
+    if w & 0xffe0 == 0x100 { return Insn { op: .Lookup, a: r, k: 1+((w>>4)&1) } }
+    if w & 0xfff0 == 0xb0 { return Insn { op: .TestSet, a: r } }
+    if w & 0xfff0 == 0xc0 { return Insn { op: .Call, a: r } }
+    if w & 0xfff0 == 0xd0 { return Insn { op: .Jump, a: r } }
+    match w {
+        1 => Insn { op: .Idle }
+        64 => Insn { op: .Unlock }
+        65 => Insn { op: .Lock }
+        96 | 97 => Insn { op: .Enable, v: r }
+        128 => Insn { op: .Jump, a: RETS }
+        129 => Insn { op: .InterruptReturn }
+        _ if w == 0 || w == 32 || w&0xffe2 == 34 || w&0xc040 == 64 || w&0xffe0 == 224 || w&0xffc0 == 512 => Insn { op: .Nop }
+        _ => Insn {}
+    }
+}
+
+@overflow(wrap)
+priv fn wide(w: u32, extra: u32) -> Insn {
+    let id = w & 255
+    let d = w >> 28
+    let rhs = (w >> 24) & 15
+    let v = (w >> 16) | (extra << 16)
+    let x = 2*extend_bits(extra,16)
+    if id < 64 {
+        let fam = (id>>1) & 7
+        let imm = if id & 32 != 0 { composed(v) } else if fam == 1 || fam == 4 { v&4095 } else { extend_bits(v,12) }
+        return Insn { op: .Compare, a: d, k: id&15, v: imm, x }
+    }
+    if id < 80 { return Insn { op: .Compare, a: d, b: rhs, k: (id&15) | ((w>>19)&16), x } }
+    if id == 96 || id == 97 { return Insn { op: .Compare, a: d, v: composed(v), k: 4+(id&1), x } }
+    if id == 128 { return Insn { op: .Call, x: v } }
+    if id&240 == 160 { return Insn { op: .Lookup, d: id&15, x: v, k: 4 } }
+    if id&240 == 192 { return Insn { op: .Move, d: id&15, v } }
+    if id&240 == 224 { return Insn { op: .WriteSpecial, k: id&15, v } }
+    Insn {}
+}
+
+@overflow(wrap)
+priv fn memory_op(w: u32) -> Insn {
+    let family = (w>>8)&255
+    let lo = w & 255
+    let d = w>>28
+    let a = (w>>20)&15
+    let b = (w>>24)&15
+    let sub = (w>>16)&15
+    let field = sub | (b<<4)
+    let width: u32 = 4 >> (family-0xec)
+    let store = sub & 1 != 0
+    let flag = sub & 2 != 0
+    let delta = extend_bits((field&252)|((lo&7)<<8),11)
+
+    if width == 4 && lo&240 == 80 {
+        if lo&8 != 0 && flag {
+            let update: u32 = if lo&6 == 4 { PRE } else if lo&6 == 6 { POST } else { 0 }
+            return Insn { op: data_op(store), d: d&14, a, b, k: 8|update, x: if sub&8 == 0 { 0 } else { 3 } }
+        }
+        let update: u32 = if lo&8 != 0 { POST } else if flag { PRE } else { 0 }
+        return Insn { op: data_op(store), d: d&14, a, v: delta, k: 8|update }
+    }
+    if lo == 216 && (width != 4 || flag) {
+        let sh: u32 = if sub&8 == 0 { 0 } else if width == 4 { 2 } else { 1 }
+        return Insn { op: data_op(store), d, a, b, k: width | (if flag && width != 4 { SIGN } else { 0 }), x: sh }
+    }
+    if (lo == 220 || lo == 222) && sub&8 == 0 && (width != 4 || flag) && !(width == 1 && store && flag) {
+        let cut: u32 = if flag && width != 4 { SIGN } else { 0 }
+        return Insn { op: data_op(store), d, a, b, k: width | cut | (if lo == 220 { PRE } else { POST }) }
+    }
+    if lo&240 == 80 || lo&240 == 208 {
+        if width == 4 {
+            let post = lo&8 != 0
+            let off = if post { extend_bits((field&254) | ((lo&7)<<8),11) } else { delta }
+            return Insn { op: data_op(store), d, a, k: 4 | (if post { POST } else if flag { PRE } else { 0 }), v: off }
+        }
+        let update: u32 = if lo&128 != 0 { POST } else if lo&8 != 0 { PRE } else { 0 }
+        let kind = width | update | (if lo&4 != 0 { SIGN } else { 0 })
+        if width == 1 {
+            return Insn { op: data_op(lo & 2 != 0), d, a, k: kind, v: extend_bits(field | ((lo&1)<<8),9) }
+        }
+        return Insn { op: data_op(store), d, a, k: kind, v: extend_bits((field&254) | ((lo&3)<<8),10) }
+    }
+    Insn {}
+}
+
+@overflow(wrap)
+priv fn branch_group(w: u32) -> Insn {
+    let id = (w>>8)&255
+    let lo = w & 255
+    let r = w & 15
+    let d = w >> 28
+    let b = (w>>24)&15
+    let sub = (w>>16)&15
+    let literal = (w>>16)&4095
+    let c = composed(literal)
+    let off = 2*extend_bits(w>>16,9)
+    let long_off = 2*extend_bits(w>>16,16)
+    let fam = id & 7
+    let alt = (lo>>7)&1
+    if id == 0xfa || id == 0xfb { return Insn { op: .Compare, k: 4+(id&1), a: r, b: lo>>4, x: long_off } }
+    if id >= 0xf8 {
+        let imm = (w>>25) | ((lo&112)<<3)
+        let n = if fam == 1 || fam == 4 { imm } else { extend_bits(imm,10) }
+        return Insn { op: .Compare, a: r, k: 2*fam+alt, v: n, x: off }
+    }
+    if id == 0xeb || id == 0xef {
+        if id == 0xeb && lo < 128 { return Insn { op: .Transfer, a: r, k: lo>>4, v: w>>16 } }
+        return Insn { op: .Modify, modify: if id == 0xeb { .Add } else { logic_op(lo>>6) },
+            a: d, v: if id == 0xeb && lo >= 192 { extend_bits(literal,12) } else { c }, x: extend_bits(lo,6)*4 }
+    }
+    if id == 0xea {
+        if lo >= 128 { return Insn { op: if lo < 192 { .Call } else { .Jump }, x: 2*extend_bits((w >> 16)|((lo&63)<<16),22) } }
+        if lo >= 64 { return Insn { op: .Modify, a: d, v: c, x: extend_bits(lo,6)*4 } }
+        if lo < 16 { return Insn { op: .Decrement, a: r, k: 1, x: long_off } }
+    }
+    if lo & 112 == 0 {
+        if w & 0x0c000000 == 0x0c000000 { return Insn { op: .Trap } }
+        return Insn { op: .Compare, a: d, b: r, k: (fam*2+alt) | ((w>>23)&16), x: off }
+    }
+    if lo & 112 <= 48 {
+        let sel = (lo>>4)&7
+        let cmp = if fam == 2 { 4 + (if sel == 1 { (w>>23)&1 } else { sel&1 }) }
+            else { 2*fam+alt+(if sel == 1 { (w>>19)&16 } else { 0 }) }
+        let units = ((w>>30)+1) | (((w>>28)&3)<<4)
+        if sel == 1 { return Insn { op: .Predicate, a: r, b, k: cmp, x: units } }
+        let value = if sel == 2 || fam == 2 { c } else if fam == 1 || fam == 4 { literal } else { extend_bits(literal,12) }
+        return Insn { op: .Predicate, a: r, v: value, k: cmp, x: units }
+    }
+    if id >= 0xec { return memory_op(w) }
+    if id == 0xe9 {
+        let offset = literal&4094
+        return match lo {
+            0xd0 => Insn { op: data_op(sub&1 != 0), a: SP, d: d&14, v: offset, k: 8 }
+            0xd4 => Insn { op: data_op(sub&1 != 0), a: SP, d, v: offset, k: 4 }
+            0xd8 | 0xd9 => Insn { op: data_op(sub&1 != 0), a: SP, d, v: offset, k: 2 | ((lo&1)*SIGN) }
+            0xdc | 0xdd | 0xde => Insn { op: data_op(lo==0xde), a: SP, d, v: literal, k: 1 | ((lo&1)*SIGN) }
+            0x58 | 0x54 => Insn { op: if lo == 0x58 { .SaveSpecial } else { .LoadSpecial }, v: w>>16 }
+            _ => Insn {}
+        }
+    }
+    if lo&240 == 80 { return Insn { op: .Compare, k: 4+((w>>25)&1), a: r, v: 1<<(w>>27), x: off } }
+    if lo&240 == 96 {
+        let kind = if lo == 104 { if sub&2 == 0 { Op.Add } else { Op.Sub } }
+            else if lo >= 108 { shift_op(sub&3) } else { logic_op(sub&3) }
+        let update = Insn { op: .Modify, modify: kind, a: d, x: extend_bits(w>>18,6)*4 }
+        if lo == 108 || lo == 109 {
+            let shift = b + (lo&1)*16
+            update.v = if shift == 0 { 32 } else { shift }
+        } else {
+            update.b = b
+            if lo == 102 { update.k = BIT_INDEX }
+        }
+        return update
+    }
+    match lo {
+        0x40 | 0x41 => Insn { op: .FlagBranch, k: lo&1, x: long_off }
+        0xd8 | 0xd9 => Insn { op: .Push, v: w>>16, k: lo&1 }
+        0xd4 | 0xd5 | 0xd1 => Insn { op: .Pop, v: w>>16, k: if lo==0xd5 { 2 } else { lo&1 } }
+        _ if lo&248 == 240 => Insn { op: .Add, a: SP, d: SP, v: extend_bits(w>>16,13) }
+        _ if lo&248 == 248 => Insn { op: .Add, a: SP, d, v: literal }
+        _ => Insn {}
+    }
+}
+
+@overflow(wrap)
+priv fn alu_group(w: u32) -> Insn {
+    let id = (w>>8)&239
+    let lo = w & 255
+    let field = lo>>4
+    let r = lo&15
+    let a = (w>>20)&15
+    let b = (w>>24)&15
+    let d = w>>28
+    let sub = (w>>16)&15
+    let imm = (w>>16)&4095
+    let c = composed(imm)
+    if id == 0xe0 {
+        return match lo {
+            0x60 => Insn { op: .Move, d, v: c }
+            0x64 => if w&0x800000 == 0 { Insn { op: .ReadSpecial, d, k: b } } else { Insn { op: .WriteSpecial, b: d, k: b } }
+            0x70 => Insn { op: .Reverse, d, a: b, k: (w>>22)&3 }
+            0xb4 => Insn { op: if sub == 2 { .Sub } else { .Add }, d, a, b }
+            0xb8 => Insn { op: if sub == 2 { .SubBorrow } else { .AddCarry }, d, a, b }
+            _ if field == 0 || field == 1 => Insn { op: if field == 0 { .MoveLow } else { .MoveHigh }, d: r, v: w>>16 }
+            _ if field == 2 => Insn { op: .ByteWrite, d, v: (w>>16)&255, k: (b>>2)*8 }
+            _ if field == 4 => Insn { op: .Move, d: r, v: extend_bits(w>>16,16) }
+            _ if field == 10 || field >= 14 => Insn { op: if field == 10 { .ReverseSub } else if field == 14 { .Add } else { .Sub }, d: r, a: d, v: c }
+            _ if lo&252 == 120 => Insn { op: .Saturate, d, a: b, k: sub&1 }
+            _ => Insn { op: .Dsp, d, a, b, v: w }
+        }
+    }
+    if id == 0xe1 {
+        if field <= 3 { return Insn { op: .Add, d: r, a: d, v: extend_bits(imm | (field<<12),14) } }
+        if field <= 7 { return Insn { op: logic_op(field-4), d: r, a: d, v: c } }
+        if field == 14 { return Insn { op: .Multiply, d: r, a: d, v: c } }
+        if field == 10 || field == 11 {
+            return Insn { op: if field == 10 { .Insert } else { .Extract }, d: r, a: d, k: (w>>23)&31, v: (w>>18)&31, x: sub&1 }
+        }
+        return match lo {
+            0x80 => Insn { op: .CountZeros, d, a: b, k: sub }
+            0x90 | 0x94 => Insn { op: logic_op(sub&3), d, a, b, k: if lo == 0x94 { BIT_INDEX } else { 0 } }
+            0xc0 | 0xc4 => Insn { op: if lo == 0xc4 { .Rotate } else { shift_op(b>>2) }, d, a, v: sub+((b&1)<<4) }
+            0xc8 => Insn { op: shift_op(sub&3), d, a, b }
+            0xf0 => Insn { op: .Multiply, d, a, b }
+            0xf4 => Insn { op: .Divide, d, a, b, k: sub }
+            0xd0 | 0xd8 | 0xde | 0xdf | 0xd4 | 0xdc | 0xf8 | 0xfc | 0xfe | 0xf6 => Insn { op: .DualWord, d: d&14, a, b, v: w }
+            _ => Insn { op: .Dsp, d, a, b, v: w }
+        }
+    }
+    if id == 0xe5 && lo == 63 {
+        if sub == 15 { return Insn { op: .Float, d, a: b, k: (w>>16)&255 } }
+        return Insn { op: .Float, d, a, b, k: sub }
+    }
+    if id == 0xe4 && lo == 48 { return Insn { op: .Absolute, d, a: b } }
+    Insn { op: .Dsp, d, a, b, v: w }
+}
+
+pub fn decode_pi(raw: u64) -> Insn {
+    let w = raw.to_u32()
+    let id = (w>>8)&255
+    if id < 0xd4 { return tiny(w & 65535) }
+    if id < 0xe0 {
+        let op = tiny(w&0x3fff)
+        op.pair = true
+        return op
+    }
+    if id == 255 {
+        let op = wide(w,(raw>>32).to_u16().to_u32())
+        op.size = 6
+        return op
+    }
+    let op = if (id&8) != 0 { branch_group(w) } else { alu_group(w) }
+    op.pair = id >= 0xf0 && id < 0xf8
+    op.size = 4
+    op
+}

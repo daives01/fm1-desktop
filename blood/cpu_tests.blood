@@ -1,0 +1,60 @@
+namespace fm1
+
+priv fn compare_core(a: Cpu, b: Cpu) needs { std.r#test.Asserts } {
+    assert a.pc == b.pc && a.flags == b.flags && a.s == b.s
+    assert a.r[0..19] == b.r[0..19]
+    assert a.levels == b.levels && a.enabled == b.enabled && a.idle == b.idle
+    assert a.pending == b.pending && a.rep_end == b.rep_end && a.remain == b.remain
+}
+
+test "SLOOP translated blocks and single stepping agree through startup and interrupts" {
+    provide { std.Unsafe } { provide { JitMemory, std.sys.Host } {
+        let bytes = pinned()?
+        let slow = Machine.boot(cartridge(bytes)?)
+        slow.finish()
+        let fast = Machine.boot(cartridge(bytes)?)
+        defer fast.finish()
+        assert fast.jit.base != 0
+        for _ in 0..3000 {
+            slow.run(20000)?
+            fast.run(20000)?
+            compare_core(slow.cpu,fast.cpu)
+            compare_core(slow.second,fast.second)
+            assert slow.board.io.cycles == fast.board.io.cycles
+            assert slow.board.io.audio == fast.board.io.audio
+            slow.board.io.audio.clear()
+            fast.board.io.audio.clear()
+        }
+        assert fast.jit.used > 4096
+        assert fast.board.ram == slow.board.ram && fast.board.flash == slow.board.flash
+        assert fast.board.lcd.fb == slow.board.lcd.fb
+    } }
+}
+
+priv fn run_block(mut m: Machine, at: u32) -> u32 needs { JitMemory } {
+    m.cpu.pc = at
+    m.cpu.r[0] = 0
+    for _ in 0..4 {
+        let n = m.jit.execute(mut m.cpu,mut m.board,32,0)
+        if n != 0 { return n }
+    }
+    0
+}
+
+test "a guest RAM write and a flash update invalidate translated instructions" {
+    provide { std.Unsafe } { provide { JitMemory } {
+        let rom = Vec.zeroed_u8(16)
+        rom.put_u32_le(0,0x00012140)
+        let cart = Cartridge { entry: XIP_BASE, xip: move rom, flash: Vec.zeroed_u8(FLASH_SIZE), chip: 0, identity: "test" }
+        let m = Machine.boot(move cart)
+        defer m.finish()
+        assert run_block(mut m,XIP_BASE) == 1 && m.cpu.r[0] == 1
+        m.board.store(RAM_BASE,4,0x00012240)
+        assert run_block(mut m,RAM_BASE) == 1 && m.cpu.r[0] == 2
+        m.board.store(RAM_BASE,2,0x2340)
+        assert run_block(mut m,RAM_BASE) == 1 && m.cpu.r[0] == 3
+        m.board.flash.put_u32_le(16384,0x00012440)
+        m.board.mirror(16384,16388)
+        assert run_block(mut m,XIP_BASE) == 1 && m.cpu.r[0] == 4
+    } }
+}

@@ -2,25 +2,31 @@
 
 ## Implementation
 
-The Rune UI consumes the newest rendered frame from one slot. A firmware worker owns the emulated FM-1 (fm1-emu's `fm1-core` and `fm1-soc`, with its pi32v2 JIT), its saved flash and a bounded input queue. The app runs only native FM-1 firmware: `.fwsc` packages, the code the hardware itself runs.
+The Blood application runs FM-1 hardware cartridges in-process. The AppKit thread consumes the latest display and input state. A worker owns both Pi32v2 cores, the emulated devices, the audio stream and the saved flash. It stops the previous session and saves its changes before booting a new cartridge. It processes commands from a bounded queue. Disconnects and queue overflow release held controls.
 
-CoreAudio's callback reads a stereo SPSC ring. It performs no guest calls, allocations, I/O or locking. The firmware worker runs 128-frame blocks (resampled from the chip's 44.1 kHz), aims for about 20 ms audio ahead and draws the display at up to 60 Hz. Between those deadlines it sleeps on its input queue, so controls apply at once without polling. MIDI discovery, controls and the display link run on one hub thread. Unplug or control queue overflow clears held control state. A switch stops the previous stream, retires its worker off the UI thread and waits for the save before starting the next session.
+The CoreAudio callback drains a preallocated stereo ring without locking, allocating, accessing files or running the emulator. The worker renders 128-frame blocks, resamples from 44.1 kHz and aims for about 20 ms of queued audio. The queue grows for larger device callbacks. Display updates run at up to 60 Hz. MIDI discovery and the mirror run separately.
 
 ### Support
 
-| Area | Desktop support | Remaining |
+| Area | Desktop support | Remaining checks or limitations |
 | --- | --- | --- |
-| Browse / add firmware | Searchable offline library of `.fwsc` packages, drag/drop and file picker. In-app Firmware Hub (`https://thefirmwarehub.com/catalog.json`): search, get and update, each package verified against the catalog's size and SHA-256. Saved in `Hub/`; saves live in `State/hub-<id>` across updates. Favorites (`Favorites.json`) and delete on library rows. | |
-| Native FM-1 | `.fwsc` packages run in-process on the embedded fm1-emu emulator (`fm1-core`, `fm1-soc`; pi32v2 JIT) in the session, `run`, event stream and controls. The 240×240 LCD mirrors 1:1 to an FM-1 running SLOOP Desktop; flash saves live in `State/<sha>/flash.sectors`; one that does not restore is renamed `flash.unreadable` and reported as an `error` event. Boot stops on a restore failure. Retry after checking the saved file. Checked headless on 2026-12-06: the 25 most-installed Hub packages (SLOOP, JIANT FM, Skiff, Felucca, AMB, FMini, Obervave, Mutable, X0X, Coralflower, Clipper, Melodee, Frasil, Grimm, Choralroot, Ghoulbox, Loom, Niagara, Dub, Tonitor, Zen, Spampy, H1, Nachtfahrt, Fart, two of them for the old chip) boot and draw for 5 s with scripted keys, PLAY and an encoder; all but Grimm and Choralroot sound from that script. | SMK-37 packages, strict timing mode, USB audio, audio input, a catalog-wide sweep. |
-| Panel | The on-screen panel is the hardware's. Buttons follow the FM-1 ports' own legend (their HOME page): FX SEL ENV LFO ARP EDIT are K1–K6, SEQ GLO SAVE are F1–F3, HOME is RETURN (FM-1 HOME), PLAY and REC are themselves, OCT− / OCT+ (and z / x) are the octave buttons; knobs are KNOB1–4, SELECT, ALGORITHM and PRESETS. Each piano key presses its matrix key (key 0 is the F3 key, 27 keys), so SLOOP's pills, octaves, EDIT + OCT− undo and Felucca's SAVE then OCT+ work as on the device. `src/firmware/matrix.rs` turns the panel's ids into FM-1 matrix lines and encoders and back; `src/ui/e2e.rs` checks every control, the keys' pitches, the lights and a saved beat on real SLOOP. | |
-| Controls / MIDI | Encoders, keys, buttons and MASTER. CoreMIDI channel messages, endpoint discovery and hotplug. The FM-1 is the emulated FM-1's panel: while mirroring, SLOOP Desktop sends each press, release, encoder detent and MASTER move as the matrix line it is, as SysEx ([Panel](#panel)), the app presses the same line in the emulator, and the firmware's lights go back to the FM-1, so a firmware works the same from the FM-1, the window and the keyboard. Any MIDI controller's channel messages, and the FM-1's own when it is not mirroring, reach the firmware's MIDI input (SLOOP plays channel n on track n). USB-MIDI only: the FM-1's TRS MIDI is not forwarded while mirroring. The window lights each key and button as the firmware lights the FM-1's: lit, glow (SLOOP's drum-kit marks) or off. | User mapping editor and profiles, SysEx dumps, MIDI output and tempo/phase recovery. |
-| Audio Unit | Experimental AUv2 instrument (`aumu Fm1d FmDk`, stereo out, no parameters) that plays the running firmware in MainStage and Logic through shared memory (`/fm1-desktop`): the app renders into a lock-free 16384-frame ring and, while the plugin is attached, takes MIDI only from the host, so a controller the host also hears does not play twice; a firmware switch releases every held note and line. `auval -v aumu Fm1d FmDk` passes. The queue starts at 512 frames and grows for host slices over 256 frames. One instance owns the bridge. A different host sample rate switches live. | Parameters, SysEx, multiple instances, tempo/transport, audio input, a sandboxed host that blocks shared memory. |
-| Display | The 240 × 240 LCD as RGB565 to Rune live pixels, the Audio Unit's window, `run`'s PNGs and 1:1 to the FM-1. | |
+| Library | Import through the picker or drag and drop, search, favorites, removal and verified Firmware Hub downloads and updates. | FM-1 packages only. |
+| Firmware | Dual-core interpreter and Apple Silicon JIT, 240 × 240 RGB565 LCD, stereo audio, flash, DSP, FFT, EQ, sample-rate conversion, panel and UART MIDI. | No strict timing mode, USB audio or external audio input. |
+| Panel | Keys 0–26 span F3 to G5. FX, SEL, ENV, LFO, ARP and EDIT are K1–K6. SEQ, GLO and SAVE are F1–F3. HOME is RETURN. The other controls include PLAY, REC, OCT−, OCT+, MASTER and seven encoders. | Physical device testing is separate. |
+| MIDI | CoreMIDI channel messages, endpoint discovery and the FM-1 mirror. Controller messages reach the emulated MIDI input. An attached AU host supplies MIDI while the mirrored panel stays active. | No TRS MIDI forwarding during mirroring, user profiles, SysEx dumps or transport synchronization. |
+| Audio Unit | Experimental AUv2 stereo instrument (`aumu Fm1d FmDk`). One owner uses a 16,384-frame ring in `/fm1-desktop`. The queue starts at 512 frames and grows with host requests over 256 frames. Sample-rate changes preserve the running firmware. | No parameters, audio input or multiple simultaneous owners. Host sandbox rules must permit the bridge. Logic and MainStage require live validation. |
+
+Imported packages save changed 4 KiB sectors in `State/<sha256>/flash.sectors`. Hub packages use `State/hub-<id>` to keep saves across updates. Invalid sectors stop the boot and are set aside as `flash.unreadable`. Inspect the file before retrying.
+
+### Checks on this branch
+
+- [The cartridge suite](../scripts/check-cartridges.py) compares 26 packages across old and new chip variants with the [pinned output digests](../tests/cartridges.json). The five-second runs matched the original WAV bytes, LCD pixels, input, frames, lights and exit events. GR!MM and ChoralRoot are silent in this short script. Both matched with audible output in the additional 18-second runs.
+- [The SLOOP tests](../blood/sloop_tests.blood) drive the panel through 19 control pages, compare pitches and LEDs, and check a saved pattern after reopening. [CPU tests](../blood/cpu_tests.blood) compare the interpreter and native translator and exercise code invalidation.
+- The private [AU host](../au-blood/host) exercised the signed component at 48 kHz with 128- and 256-frame callbacks. Six eight-second runs after warm-up delivered all 2,304,000 requested frames with no reported underruns. SLOOP and OberVave sounded in both runs. Niagara Drift was silent in the MIDI-only exercise, also confirmed against the original app. These measurements cover software loopback. They do not establish physical-device or DAW performance.
 
 ### References and provenance
 
-- Rune MIT revision `29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2`, with companion Cargo patches used by [OpenCode Rune](https://github.com/anomalyco/opencode-rune). Rune's Hello and Shapes examples supplied its live pixel and headless patterns. [Hex](https://github.com/anomalyco/hex) demonstrates fixture scenes isolated from normal user data. [Rune source](https://github.com/anomalyco/rune/tree/29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2)
-- The embedded emulator crates and `fm1-live` (used only by `scripts/emulate-link.sh`) are from MIT revision `badaa012777a7d395c7af4a254abedffe622556c`. [fm1-emu](https://github.com/joakimeriksson/fm1-emu/tree/badaa012777a7d395c7af4a254abedffe622556c)
+The Blood emulator adapts [fm1-emu revision badaa01](https://github.com/joakimeriksson/fm1-emu/tree/badaa012777a7d395c7af4a254abedffe622556c) under its [MIT license](../blood/LICENSE.fm1-emu). The app and component use the Blood runtime and macOS system frameworks. The package license notices ship in the app resources. The separate hardware patch builds SLOOP Desktop for the device.
 
 ## Mirror design
 
@@ -69,7 +75,7 @@ While the app's frames arrive, SLOOP Desktop sends its panel as the FM-1's matri
 | 14–40 | the keys F3–G5 |
 | encoders 0–6 | SELECT, ALGORITHM, KNOB 1–4, PRESETS |
 
-A press and release shorter than one pass of the receiver's loop still goes out as both. SLOOP Desktop numbers its buttons and encoders as SLOOP's default panel table, whatever HARDWARE CALIBRATION learned, so a recalibrated FM-1 still presses the emulator's lines. The app turns each line into the panel control `src/firmware/matrix.rs` names, the same table the emulator uses, and the firmware's lights (`fm1-emu`'s lit fraction per line: from 0.05 lit, from 0.001 glow) come back as `0F`. When it is not mirroring, the FM-1 is SLOOP and an ordinary USB-MIDI device, and its MIDI reaches the app's firmware like any controller's.
+A press and release shorter than one pass of the receiver's loop still goes out as both. SLOOP Desktop numbers its buttons and encoders as SLOOP's default panel table, whatever HARDWARE CALIBRATION learned, so a recalibrated FM-1 still presses the emulator's lines. The app turns each line into the panel control [`panel.blood`](../blood/panel.blood) names, the same table the emulator uses, and the firmware's lights (lit fraction per line of at least 0.05 for lit and 0.001 for glow) come back as `0F`. When it is not mirroring, the FM-1 is SLOOP and an ordinary USB-MIDI device, and its MIDI reaches the app's firmware like any controller's.
 
 ### SLOOP Desktop
 
@@ -77,11 +83,11 @@ A press and release shorter than one pass of the receiver's loop still goes out 
 
 ## Verification
 
-`cargo test` covers the codec against random and structured scenes, the wire format and CRC, the panel messages, and the stream against a simulated receiver with lost messages, refusals, reconnects, late answers, frames arriving mid-send, late SHOWN replies and the lights. The simulated receiver presents dirty columns as the receiver does and keeps the same counters; `link-trace` prints them.
+`scripts/test-blood.sh` checks structured and random display changes, MIDI packet bounds, dropped replies, sequence wrap and panel reboot. The test compares the USB schedule, frame timestamps and final RGB565 image from `link-trace` with recorded reference hashes.
 
 `fm1-desktop link-bench [FILE.fwsc ...]` reports wire bytes and messages on a synthetic waveform and on rendered firmware frames.
 
-`scripts/emulate-link.sh` runs the real encoder against SLOOP Desktop in the timed `fm1-live` emulator (with [the USB slot patch](../firmware/emulator-usb-slots.patch)) and checks every ACK and the final LCD contents pixel for pixel, with the receiver's counters.
+`scripts/emulate-link.sh` runs the real encoder against SLOOP Desktop in the timed `fm1-live` emulator (with [the independent USB slot patch](https://github.com/daives01/fm1-desktop/blob/0b9c5770c6d0ef60fcfa2240f716735d1a01fbb0/firmware/emulator-usb-slots.patch)) and checks every ACK and the final LCD contents pixel for pixel, with the receiver's counters.
 
 `fm1-desktop link-check [--lcd-clock N] [--port NAME] [FILE.fwsc]` drives a connected FM-1 over CoreMIDI (quit the app first). It reports handshake time, full-screen test card time, small-change latency, animation one frame at a time, and a live replay of the firmware's frames at the session's 60 Hz draw times (firmware and panel frame rates, USB rate, frame-to-panel latency), with the receiver's counters for both animation phases. The emulator can stand in for an FM-1 live:
 
@@ -90,7 +96,7 @@ FM1_LCD_TIMED=1 FM1_USB_OUT_SLOTS=12 FM1_NO_PLAY=1 fm1-live --fwsc sloop-desktop
 fm1-desktop link-check --port '(emu)' FIRMWARE.fwsc
 ```
 
-Measured on an FM-1 with the same receiver (2026-12-06), 15 MHz LCD, `link-check` live:
+The following results were measured on 2026-12-06 with the earlier desktop and the same hardware receiver at a 15 MHz LCD clock. They predate the Blood port.
 
 | Firmware | Live: firmware → panel fps | Live frame to panel (median, p95) | USB | Receiver per present, busy |
 | --- | --- | --- | --- | --- |
@@ -101,4 +107,4 @@ Handshake 6.0 ms, test card 86.6 ms, 16 × 16 change 1.8 ms median, no resyncs. 
 
 ### Firmware switch diagnostics
 
-The app writes startup phases and the mirror's first acknowledgment to `session.log` in its application data folder (or `FM1_HOME`). It rotates one older log at 256 KiB. The window shows each startup phase and retains the previous display during a switch.
+With Developer mode enabled, read `Dev/events.ndjson` under the app data folder or `FM1_HOME`. Look for `session`, `boot`, `status`, `output`, `link` and `error` events. See [Debugging](DEBUGGING.md) for their fields.

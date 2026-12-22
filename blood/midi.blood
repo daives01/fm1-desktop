@@ -12,9 +12,8 @@ priv fn midi_input(data: [u8], from_link: bool, hosted: bool) -> Option<Input> {
     .Some(Input { kind: .Midi, midi: bytes })
 }
 
-pub fn midi_worker(commands: std.sync.Channel<Command>, bus: Mutex<Updates>) needs { Native, Ports, std.sys.Clock } {
-    let opened = try check(Ports.open())
-    if opened is .Err(e) { fault(bus, e.message); return }
+pub fn midi_worker(commands: std.sync.Channel<Command>, bus: Mutex<Updates>) needs { Ports, std.sys.Clock } {
+    if Ports.open() != 0 { fault(bus, "CoreMIDI input unavailable"); return }
     defer Ports.close()
     let link = Link {}
     let connected: u64 = 0

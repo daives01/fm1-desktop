@@ -1,0 +1,73 @@
+namespace fm1
+
+priv const SRC_RUN_MAX: u32 = 1<<19
+
+priv fn kernel_at(t: f64) -> f64 {
+    let q = t*256.0
+    let j = q.floor()
+    let w = q-j
+    let i = j.to_u64()
+    hw_tap(i)*(1.0-w) + hw_tap(i+1)*w
+}
+
+@overflow(wrap)
+pub fn Board.hw_src_run(mut b: Board) -> u64 {
+    let r = b.hwsrc.regs
+    let channels = (r[0]&7)+1
+    let phase = (r[0]>>8)&0x1ffff
+    let offset = ((r[0]>>26)&31)%24
+    let in_rate = r[1]&65535
+    let out_rate = std.num.max(r[1]>>16,1)
+    let in_step = r[2]&65535
+    let in_channel = r[2]>>16
+    let out_step = r[3]&65535
+    let out_channel = r[3]>>16
+    let remaining = r[5]
+    let space = r[7]
+    let history: [i16;192] = [0;192]
+    for t in 0..channels*24 {
+        history[t] = b.load(r[8]+2*t,2).to_i16()
+    }
+    let taken: u32 = 0
+    let made: u32 = 0
+    let taps: [f64;24] = [0.0;24]
+    while space > 0 && made < SRC_RUN_MAX {
+        while phase >= out_rate && remaining > 0 && taken < SRC_RUN_MAX {
+            offset = (offset+23)%24
+            for k in 0..channels {
+                let addr = r[4]+2*(k*in_channel+taken*in_step)
+                history[k*24+offset] = b.load(addr,2).to_i16()
+            }
+            taken += 1
+            remaining -= 1
+            phase -= out_rate
+        }
+        if phase >= out_rate || (remaining == 0 && taken > 0) { break }
+        let fraction = phase.to_f64()/out_rate.to_f64()
+        for t in 0..24 { taps[t] = kernel_at(t.to_f64()+fraction) }
+        for k in 0..channels {
+            let y: f64 = 0.0
+            let i = offset
+            for t in 0..24 {
+                y += history[k*24+i].to_f64()*taps[t]
+                i += 1
+                if i == 24 { i = 0 }
+            }
+            let sample = std.num.clamp((y+0.5).floor(),-32768.0,32767.0)
+            let addr = r[6]+2*(k*out_channel+made*out_step)
+            b.store(addr,2,sample.to_i32().to_u32())
+        }
+        made += 1
+        space -= 1
+        phase += in_rate
+    }
+    for i in 0..channels*12 {
+        let lo = history[2*i].to_u16().to_u32()
+        let hi = history[2*i+1].to_u16().to_u32()
+        b.store(r[8]+4*i,4,lo|(hi<<16))
+    }
+    b.hwsrc.regs[0] = (r[0]&0x820000ff) | ((phase&0x1ffff)<<8) | (offset<<26)
+    b.hwsrc.regs[5] = remaining
+    b.hwsrc.regs[7] = space
+    (240+440*channels.to_u64())*made.to_u64()+40*taken.to_u64()
+}

@@ -1,7 +1,7 @@
 namespace fm1
 
 test "pointer and typing share panel edges and release while typing in search" {
-    provide { std.sys.Host, Window } {
+    provide { std.Unsafe } { provide { std.sys.Host, MacWindow } {
         let s = staged("fixture")?
         s.queued.clear()
         let v = View {}
@@ -25,11 +25,11 @@ test "pointer and typing share panel edges and release while typing in search" {
         s.keyboard("Down",KeyStroke { down: true, command: false })?
         let .Input { event } = s.queued[4] else { fail Error { message: "Missing encoder event" } }
         assert event.kind == .Encoder && event.id == 6 && event.value == -1.0
-    }
+    } }
 }
 
 test "desktop resumes an import and switches on an AU request without opening devices" {
-    provide { std.sys.Host, Native, Audio, Window, std.tasks.PoolTasks } {
+    provide { std.Unsafe } { provide { std.sys.Host, JitMemory, MacAudio, MacWindow, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("fm1-desktop-blood")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path().clone()
@@ -94,11 +94,11 @@ test "desktop resumes an import and switches on an AU request without opening de
         assert read_prefs(home).lastFirmware == s.entries[1].key
         let result = std.sys.Fs.read_text(prefs)?
         assert std.json.Cursor.new(result).u64_or("futureOption",0)? == 42
-    }
+    } }
 }
 
 test "Hub hash mismatch and corrupt metadata leave installed firmware untouched" {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("fm1-blood-hub")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path().clone()
@@ -120,4 +120,28 @@ test "Hub hash mismatch and corrupt metadata leave installed firmware untouched"
         assert corrupt.is_none() && removed.is_none() && std.sys.Fs.read_text(path)? == SYNTH
         assert !safe_id("../Hub") && !safe_id(".") && !safe_id("a/b")
     }
+}
+
+test "MIDI floods leave space for a panic after the queued notes and a firmware switch" {
+    provide { std.Unsafe } { provide { MacWindow, std.sys.MemFs } {
+        let commands = std.sync.Channel.new<Command>(2048)
+        let bus = Mutex.new(Updates {})
+        defer std.sync.Channel.release(move commands)
+        defer { let _ = Mutex.into_inner(move bus) }
+        for _ in 0..4096 { post(commands,bus,.Input(press(21,true))) }
+        assert commands.len() == 1985 && bus.with({ mut u => u.overflow && !u.panic })
+        let s = Desktop { home: "", headless: true }
+        for _ in 0..63 { s.queued.push(.Trace(false)) }
+        s.queued.push(.Load("play.fwsc"))
+        s.queued.push(.Finish)
+        s.flush(commands,bus)
+        assert s.queued.len() == 2
+        for _ in 0..1984 { assert commands.try_recv() is .Ok(.Input { .. }) }
+        assert commands.try_recv() is .Ok(.Panic)
+        s.flush(commands,bus)
+        assert s.queued.is_empty()
+        for _ in 0..63 { assert commands.try_recv() is .Ok(.Trace { .. }) }
+        let .Ok(.Load { path }) = commands.try_recv() else { fail Error { message: "Dropped firmware switch" } }
+        assert path == "play.fwsc" && commands.try_recv() is .Ok(.Finish)
+    } }
 }

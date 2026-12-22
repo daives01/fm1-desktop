@@ -1,0 +1,192 @@
+namespace fm1
+
+pub extern service MacMethods {
+    @c_symbol("fm1_panel_yes") fn yes() -> std.ffi.CFn<fn(u64,u64) -> u8>
+    @c_symbol("fm1_panel_activate") fn press() -> std.ffi.CFn<fn(u64,u64) -> u8>
+    @c_symbol("fm1_panel_draw") fn draw() -> std.ffi.CFn<fn(u64,u64,Rect) -> ()>
+    @c_symbol("fm1_panel_resize") fn size_changed() -> std.ffi.CFn<fn(u64,u64,u64) -> ()>
+    @c_symbol("fm1_panel_command") fn command() -> std.ffi.CFn<fn(u64,u64,u64) -> ()>
+    @c_symbol("fm1_panel_close") fn close() -> std.ffi.CFn<fn(u64,u64,u64) -> u8>
+    @c_symbol("fm1_panel_terminate") fn terminate() -> std.ffi.CFn<fn(u64,u64,u64) -> u64>
+    @c_symbol("fm1_panel_open_files") fn files() -> std.ffi.CFn<fn(u64,u64,u64,u64) -> ()>
+    @c_symbol("fm1_panel_mouse") fn mouse() -> std.ffi.CFn<fn(u64,u64,u64) -> ()>
+    @c_symbol("fm1_panel_key") fn key() -> std.ffi.CFn<fn(u64,u64,u64) -> ()>
+    @c_symbol("fm1_panel_drag") fn drag() -> std.ffi.CFn<fn(u64,u64,u64) -> u64>
+    @c_symbol("fm1_panel_drop") fn drop() -> std.ffi.CFn<fn(u64,u64,u64) -> u8>
+}
+
+priv fn mac_number(value: f64) -> u64 needs { Cocoa } {
+    Cocoa.from_real(objc(),Cocoa.cls(c"NSNumber"),Cocoa.sel(c"numberWithDouble:"),value)
+}
+
+priv fn mac_at(list: u64, index: u64) -> u64 needs { Cocoa } { ns1(list,c"objectAtIndex:",index) }
+
+priv fn mac_queue(view: u64) -> u64 needs { Cocoa } {
+    Cocoa.associated(view,Cocoa.sel(c"fm1Queue"))
+}
+
+priv fn post_mac(queue: u64, kind: u64, x: f64, y: f64, delta: f64, text: u64) needs { Cocoa } {
+    if queue == 0 { return }
+    if kind == 4 && ns(mac_at(ns(queue,c"lastObject"),0),c"unsignedIntegerValue") == 4 {
+        Cocoa.call(objc(),queue,Cocoa.sel(c"removeLastObject"))
+    }
+    let token = ns1(Cocoa.cls(c"NSNumber"),c"numberWithUnsignedInteger:",kind)
+    let message = if text == 0 { ns_text("") } else { text }
+    let values: [u64;5] = [token,mac_number(x),mac_number(y),mac_number(delta),message]
+    Cocoa.set(objc(),queue,Cocoa.sel(c"addObject:"),ns_array(values))
+}
+
+priv fn next_event(app: u64, queue: u64, mut values: [f64], mut data: [u8], wait: f64) -> i32 needs { Cocoa, std.Unsafe } {
+    if values.len() < 4 || queue == 0 { return -1 }
+    let pool = Cocoa.pool()
+    defer Cocoa.drain(pool)
+    if ns(queue,c"count") == 0 {
+        let until = Cocoa.from_real(objc(),Cocoa.cls(c"NSDate"),Cocoa.sel(c"dateWithTimeIntervalSinceNow:"),wait)
+        let selector = Cocoa.sel(c"nextEventMatchingMask:untilDate:inMode:dequeue:")
+        while ns(queue,c"count") == 0 {
+            let event = Cocoa.next(objc(),app,selector,std.u64.MAX,until,Cocoa.mode().read(),1)
+            if event == 0 { return 0 }
+            Cocoa.set(objc(),app,Cocoa.sel(c"sendEvent:"),event)
+            Cocoa.call(objc(),app,Cocoa.sel(c"updateWindows"))
+            if Cocoa.real(objc(),until,Cocoa.sel(c"timeIntervalSinceNow")) <= 0.0 && ns(queue,c"count") == 0 { return 0 }
+        }
+    }
+    let entry = ns(queue,c"firstObject")
+    defer Cocoa.set(objc(),queue,Cocoa.sel(c"removeObjectAtIndex:"),0)
+    let number = Cocoa.sel(c"doubleValue")
+    for i in 0..3 { values[i] = Cocoa.real(objc(),mac_at(entry,i+1),number) }
+    let bytes = ns1(mac_at(entry,4),c"dataUsingEncoding:",4)
+    let length = ns(bytes,c"length")
+    if length > data.len() { return 0 }
+    if length != 0 { Cocoa.bytes(objc(),bytes,Cocoa.sel(c"getBytes:length:"),mut data[0..length]) }
+    values[3] = length.to_f64()
+    ns(mac_at(entry,0),c"unsignedIntegerValue").to_i32()
+}
+
+@c_fn("fm1_panel_yes")
+pub fn mac_yes(_view: u64, _sel: u64) -> u8 { 1 }
+
+@c_fn("fm1_panel_activate")
+pub fn mac_press(item: u64, _sel: u64) -> u8 {
+    provide { std.Unsafe } { provide { Cocoa } {
+        let action = Cocoa.associated(item,Cocoa.sel(c"fm1Action"))
+        post_mac(mac_queue(item),13,Cocoa.real(objc(),action,Cocoa.sel(c"doubleValue")),0.0,0.0,0)
+        1
+    } }
+}
+
+@c_fn("fm1_panel_draw")
+pub fn mac_draw(view: u64, _sel: u64, move dirty: Rect) {
+    provide { std.Unsafe } { provide { Cocoa, Quartz } {
+        let ctx = ns(ns(Cocoa.cls(c"NSGraphicsContext"),c"currentContext"),c"CGContext")
+        if ctx == 0 { return }
+        Quartz.fill_rgb(ctx,0.13,0.13,0.13,1.0)
+        Quartz.fill_rect(ctx,move dirty)
+        let storage = mac_frames(view)
+        if storage.is_null() { return }
+        let frame = storage.read()
+        draw_image(ctx,frame.face,Cocoa.rect(objc(),view,Cocoa.sel(c"bounds")))
+        draw_image(ctx,frame.lcd,frame.display)
+    } }
+}
+
+priv fn resize_mac(view: u64) needs { Cocoa } {
+    let bounds = Cocoa.rect(objc(),view,Cocoa.sel(c"bounds"))
+    post_mac(mac_queue(view),1,bounds.w,bounds.h,0.0,0)
+}
+
+@c_fn("fm1_panel_resize")
+pub fn mac_resize(view: u64, _sel: u64, _info: u64) {
+    provide { std.Unsafe } { provide { Cocoa } { resize_mac(view) } }
+}
+
+@c_fn("fm1_panel_command")
+pub fn mac_command(view: u64, sel: u64, _sender: u64) {
+    provide { std.Unsafe } { provide { Cocoa } {
+        let kind: u64 = if sel == Cocoa.sel(c"windowDidResignKey:") { 10 } else if sel == Cocoa.sel(c"importFile:") { 11 } else { 9 }
+        post_mac(mac_queue(view),kind,0.0,0.0,0.0,0)
+    } }
+}
+
+@c_fn("fm1_panel_close")
+pub fn mac_close(view: u64, _sel: u64, _sender: u64) -> u8 {
+    provide { std.Unsafe } { provide { Cocoa } { post_mac(mac_queue(view),9,0.0,0.0,0.0,0) } }
+    0
+}
+
+@c_fn("fm1_panel_terminate")
+pub fn mac_terminate(view: u64, _sel: u64, _sender: u64) -> u64 {
+    provide { std.Unsafe } { provide { Cocoa } { post_mac(mac_queue(view),9,0.0,0.0,0.0,0) } }
+    0
+}
+
+@c_fn("fm1_panel_open_files")
+pub fn mac_open_files(view: u64, _sel: u64, sender: u64, files: u64) {
+    provide { std.Unsafe } { provide { Cocoa } {
+        let queue = mac_queue(view)
+        for i in 0..ns(files,c"count") { post_mac(queue,8,0.0,0.0,0.0,mac_at(files,i)) }
+        Cocoa.set(objc(),sender,Cocoa.sel(c"replyToOpenOrPrint:"),0)
+    } }
+}
+
+@c_fn("fm1_panel_mouse")
+pub fn mac_mouse(view: u64, sel: u64, event: u64) {
+    provide { std.Unsafe } { provide { Cocoa } {
+        let kind: u64 = if sel == Cocoa.sel(c"mouseDown:") { 2 }
+            else if sel == Cocoa.sel(c"mouseUp:") { 3 }
+            else if sel == Cocoa.sel(c"scrollWheel:") { 5 }
+            else { 4 }
+        let position = Cocoa.point(objc(),event,Cocoa.sel(c"locationInWindow"))
+        let p = Cocoa.convert(objc(),view,Cocoa.sel(c"convertPoint:fromView:"),move position,0)
+        let delta = if kind == 5 {
+            let factor = if Cocoa.boolean(objc(),event,Cocoa.sel(c"hasPreciseScrollingDeltas")) != 0 { 1.0 } else { 12.0 }
+            Cocoa.real(objc(),event,Cocoa.sel(c"scrollingDeltaY"))*factor
+        } else { 0.0 }
+        post_mac(mac_queue(view),kind,p.x,p.y,delta,0)
+    } }
+}
+
+@c_fn("fm1_panel_key")
+pub fn mac_key(view: u64, sel: u64, event: u64) {
+    provide { std.Unsafe } { provide { Cocoa } {
+        let down = sel == Cocoa.sel(c"keyDown:")
+        let flags = ns(event,c"modifierFlags")
+        if down && (flags & 0x0c0000) != 0 { return }
+        let command = (flags & 0x100000) != 0
+        let code = Cocoa.small(objc(),event,Cocoa.sel(c"keyCode"))
+        let key = match code {
+            53 => ns_text("Escape")
+            51 => ns_text("Backspace")
+            36 => ns_text("Return")
+            48 => ns_text("Tab")
+            126 => ns_text("Up")
+            125 => ns_text("Down")
+            _ => ns(event,c"charactersIgnoringModifiers")
+        }
+        let queue = mac_queue(view)
+        if command && down && Cocoa.test1(objc(),ns(key,c"lowercaseString"),Cocoa.sel(c"isEqualToString:"),ns_text("v")) != 0 {
+            let board = ns(Cocoa.cls(c"NSPasteboard"),c"generalPasteboard")
+            post_mac(queue,12,0.0,0.0,0.0,ns1(board,c"stringForType:",Cocoa.paste_string().read()))
+        } else {
+            let repeated = Cocoa.boolean(objc(),event,Cocoa.sel(c"isARepeat"))
+            post_mac(queue,if down { 6 } else { 7 },if command { 1.0 } else { 0.0 },repeated.to_f64(),code.to_f64(),key)
+        }
+    } }
+}
+
+@c_fn("fm1_panel_drag")
+pub fn mac_drag(_view: u64, _sel: u64, _info: u64) -> u64 { 1 }
+
+@c_fn("fm1_panel_drop")
+pub fn mac_drop(view: u64, _sel: u64, info: u64) -> u8 {
+    provide { std.Unsafe } { provide { Cocoa } {
+        let board = ns(info,c"draggingPasteboard")
+        let types = ns_array([Cocoa.cls(c"NSURL")])
+        let options = ns_dict(Cocoa.file_only().read(),ns_yes())
+        let urls = Cocoa.get2(objc(),board,Cocoa.sel(c"readObjectsForClasses:options:"),types,options)
+        let queue = mac_queue(view)
+        let n = ns(urls,c"count")
+        for i in 0..n { post_mac(queue,8,0.0,0.0,0.0,ns(mac_at(urls,i),c"path")) }
+        if n > 0 { 1 } else { 0 }
+    } }
+}

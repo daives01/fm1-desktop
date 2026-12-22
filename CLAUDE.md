@@ -1,39 +1,33 @@
 # FM-1 Desktop
 
-A native Rust macOS app (Rune UI on wgpu/Metal, cpal, midir) that runs native FM-1 firmware (`.fwsc` on the embedded fm1-emu) and mirrors it to an FM-1 running SLOOP Desktop (`firmware/sloop-desktop.patch`) over USB-MIDI: the FM-1 shows the screen and lights and is the emulated FM-1's panel. An Audio Unit plays the app inside hosts like MainStage. Start with README.md, docs/COMPATIBILITY.md and docs/DEBUGGING.md.
+The Apple Silicon desktop and AUv2 instrument are written in Blood. The emulated FM-1 runs hardware `.fwsc` packages. A physical FM-1 running SLOOP Desktop can act as its panel over USB-MIDI. Start with README.md, blood/README.md, docs/COMPATIBILITY.md and docs/DEBUGGING.md.
 
 ## Layout
 
-- `src/firmware`: the firmware seam and inputs (`mod.rs`), the save folder and diagnostics a firmware gets (`host.rs`), `.fwsc` on fm1-emu (`native/`, with `panel.rs` turning the panel into FM-1 matrix lines) and the built-in fixture firmware (`fixture.rs`, a test card recognized by its header) that scenes and tests run.
-- `src/session`: `Engine` steps a firmware on an injected clock into an audio `Sink`; `Session` runs it on a worker for the app, `Offline` on a virtual clock for `run`. `audio.rs` holds the CoreAudio callback.
-- `src/diag`: the NDJSON event stream, its stats window and the script/input JSON form.
-- `src/run.rs`: `fm1-desktop run`. `src/cli.rs`: the other subcommands.
-- `src/link`: the mirror's wire protocol and display stream. `src/midi.rs`: the MIDI hub thread.
-- `src/ui`: the Rune window.
-- `src/hub.rs`, `src/catalog.rs`: Firmware Hub downloads and the local library.
-- `crates/bridge`: the shared-memory protocol between the app (`src/bridge.rs`) and `crates/au`, the Audio Unit.
-- The web build (`wasm32-unknown-unknown`, `scripts/web-build.sh`, page in `web/`) swaps platform seams by `cfg`: `src/web` (entry, `fetch`, an in-memory `fs` persisted to IndexedDB, the JIT host for fm1-emu, AU and update stubs), `session/web.rs` and `web_audio.rs` (async run loop, AudioWorklet sink), `midi/web.rs` (Web MIDI). Shared code uses `crate::fs` and `web_time::Instant`, never `std::fs` or `std::time::Instant`.
+- `blood/main.blood` dispatches CLI and desktop sessions. The app uses `application.blood`, `desktop.blood`, `controls.blood` and `mac*.blood` for the main thread, input, AppKit and rendering.
+- `blood/firmware.blood` handles real cartridges and the built-in test card. `machine.blood` schedules both guest cores. `processor.blood` and `arm64.blood` implement the interpreter and native translation. `memory.blood`, `registers.blood`, `peripherals.blood` and `hw*.blood` model devices and DSP.
+- `blood/live.blood` owns the running firmware, audio and saves. `audio.blood` and `ports.blood` bind CoreAudio and CoreMIDI. `link.blood`, `wire.blood` and `codec.blood` speak the mirror protocol. `run.blood`, `scene.blood` and `simulation.blood` provide headless verification.
+- `blood/au_bridge.blood` defines the shared memory used by both the app and `au-blood/`. `au-blood/host/` is the isolated test host. `firmware/sloop-desktop.patch` is for the separate physical device.
 
 ## Verify a change
 
 ```sh
-cargo fmt
-cargo clippy --workspace --all-targets   # must be warning-free
-cargo test --workspace                   # includes tests/rules.rs: comments, documented events
-cargo build && target/debug/fm1-desktop run FIRMWARE.fwsc --script play.json --for 3 --out /tmp/run
-target/debug/fm1-desktop --scene fixture --snap /tmp/scene.png   # UI, headless
-target/debug/fm1-desktop link-bench                               # Link encoder, offline
-cargo clippy --target wasm32-unknown-unknown                      # the web build, must be warning-free
-scripts/web-build.sh /tmp/web                                     # the web page; serve it from localhost
+scripts/blood.sh check
+scripts/blood.sh lint
+scripts/test-blood.sh
+scripts/build-blood.sh
+blood/.native/fm1-desktop run FIRMWARE.fwsc --script play.json --for 3 --out /tmp/run
+blood/.native/fm1-desktop --scene fixture --snap /tmp/scene.png
+blood/.native/fm1-desktop link-bench
 ```
 
-Build right before running `target/debug/fm1-desktop`. Look at the PNGs you produce and read the stream (docs/DEBUGGING.md has the schema and recipes). Real firmware lives in `$FM1_HOME/Hub/` (`~/Library/Application Support/FM-1 Desktop/Hub/`; get it with `fm1-desktop hub get ID`); read it, never modify it, and run with `FM1_HOME` set to a scratch folder when the app's data must stay untouched (`run` already isolates firmware saves).
+Build right before running the executable. Inspect the PNGs and event stream. The test script includes the source and event rules, the signed app and AU, and pinned SLOOP end-to-end tests. Use `python3 scripts/check-cartridges.py` for the full firmware comparison. Keep lint warning-free.
 
 ## Rules
 
-- Don't open windows, play audio or talk to MIDI devices (`audio-check`, `link-check`, `--window-script`, the app itself) unless asked; the owner may be using the app and an FM-1.
-- The CoreAudio callback stays lock- and allocation-free. Diagnostics stay cheap when off: check `Diag::on()` before doing work for an event.
-- Firmware behavior is reported through `Diag`, not ad-hoc prints. New observable behavior gets an event kind and a line in docs/DEBUGGING.md.
-- Few tests, each at a real seam and each catching a real regression; no trivial tests. `src/ui/e2e.rs` drives the app's own panel state into real SLOOP (its `.fwsc`, pinned by SHA-256, downloaded once into `target/test-firmware/`) on a virtual clock and checks each control's screen against recorded ones, pitches and saves; behavior a person sees on the panel belongs there. No comments except `// SAFETY:` (tests/rules.rs checks). Lints live in `[workspace.lints]`; silence one only with `#[expect(..., reason = "...")]`.
-- Sensible abstractions and clear interfaces, without speculative generality.
-- Never `cargo clean` or delete `target`; it may be shared between checkouts.
+- Do not open windows, play audio or talk to MIDI devices (`audio-check`, `link-check`, `--window-script`, the app itself) unless asked. The owner may be using an FM-1 and the app.
+- Real firmware lives in `$FM1_HOME/Hub/`, normally `~/Library/Application Support/FM-1 Desktop/Hub/`. Read it, never modify it. Set `FM1_HOME` to a scratch folder for isolated checks. The `run` command isolates saves by default.
+- Keep the CoreAudio and AU render callbacks free of locks and allocations. Avoid work for disabled diagnostics. Report firmware behavior through `Trace` and document new event kinds in docs/DEBUGGING.md.
+- Test real behavior at the appropriate seam. For panel behavior use `blood/sloop_tests.blood` with the virtual clock and pinned firmware. Keep interfaces direct and avoid speculative abstractions.
+- Only `// SAFETY:` comment blocks are allowed. `tests/rules.py` checks these and the documented events.
+- Never clean or delete `target`. It may be shared between checkouts.

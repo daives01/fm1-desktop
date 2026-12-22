@@ -1,0 +1,110 @@
+namespace fm1
+
+test "LCD accepts partial RGB565 updates, wraps the active window, and counts real changes" {
+    let lcd = Lcd {}
+    lcd.feed(0x29,false)
+    lcd.feed(0x21,false)
+    lcd.feed(0x2a,false)
+    lcd.feed_bytes([0,238,1,0],true)
+    lcd.feed(0x2b,false)
+    lcd.feed_bytes([0,1,0,1],true)
+    lcd.feed(0x2c,false)
+    lcd.feed(0x12,true)
+    assert lcd.revision == 0 && lcd.frames == 0
+    lcd.feed(0x34,true)
+    assert lcd.fb[478] == 0x1234 && lcd.revision == 1
+    assert lcd.frames == 0 && lcd.inverted && lcd.display_on
+    lcd.feed_bytes([0xab,0xcd,0x12,0x34],true)
+    assert lcd.revision == 2 && lcd.frames == 1 && lcd.fb[479] == 0xabcd
+    assert lcd.pixels_in_window == 3
+    lcd.feed(0xff,true)
+    lcd.feed(0x2c,false)
+    lcd.feed_bytes([0x12,0x34],true)
+    assert lcd.revision == 2 && lcd.pixels_in_window == 1
+    lcd.feed(0x01,false)
+    assert lcd.revision == 3 && lcd.frames == 2 && !lcd.inverted && !lcd.display_on
+    assert lcd.fb[478] == 0 && lcd.fb[479] == 0
+}
+
+priv fn p33_access(mut port: P33, cmd: u8, addr: u8, data: u8, rtc: bool) -> u8 {
+    let cs: u32 = if rtc { 0x101 } else { 1 }
+    port.write(P33_CON,cs)
+    let bytes: [u8;3] = [cmd,addr,data]
+    for b in bytes {
+        port.write(P33_DAT,b.to_u32())
+        port.write(P33_CON,cs | 16)
+    }
+    port.write(P33_CON,0)
+    port.read(P33_DAT).to_u8()
+}
+
+test "P33 isolates the RTC bank and reports watchdog feeds and resets only once" {
+    let p = P33 {}
+    let _ = p33_access(mut p,0,5,0x40,false)
+    let _ = p33_access(mut p,0x20,5,4,false)
+    assert p33_access(mut p,0x80,5,0,false) == 0x44
+    let _ = p33_access(mut p,0x40,5,0xfb,false)
+    let _ = p33_access(mut p,0x60,5,0x30,false)
+    let _ = p33_access(mut p,1,5,17,false)
+    let _ = p33_access(mut p,0,5,34,true)
+    assert p.reg(5,false) == 0x70 && p.reg(0x105,false) == 17 && p.reg(5,true) == 34
+    let _ = p33_access(mut p,0,0x80,0x5a,true)
+    assert p.take_event().is_none() && p.reg(0x80,true) == 0x5a
+    let _ = p33_access(mut p,0,0x80,0x5a,false)
+    assert p.take_event() == .Some(.Wdt { fed: true }) && p.take_event().is_none()
+    assert p.reg(0x80,false) == 0x1a && P33.wdt_ms(0x1a) == 1000
+    assert P33.wdt_ms(9) == 512 && P33.wdt_ms(15) == 32000
+    let _ = p33_access(mut p,0,0xa0,0x12,false)
+    assert p.take_event() == .Some(.Reset) && p.reg(0xa0,false) == 2
+    p.chip_reset(P33_RST_SOFT)
+    assert p.reg(0x12,false) == P33_RST_SOFT && p.reg(0x80,false) == 0
+    assert p.reg(5,false) == 0x70 && p.reg(0x80,true) == 0x5a
+}
+
+priv fn spi_command(mut port: SpiFlash, mut data: [u8], bytes: [u8]) -> u8 {
+    port.set_cs(true,mut data)
+    for b in bytes { port.write(SPI0_BASE+8,b.to_u32(),mut data) }
+    port.set_cs(false,mut data)
+    port.read(SPI0_BASE+8).to_u8()
+}
+
+test "SPI NOR reports JEDEC, defers program to deselect and preserves flash across chip reset" {
+    let spi = SpiFlash {}
+    let data = Vec.filled<u8>(FLASH_SIZE,255)
+    spi.write(SPI0_BASE,0x1000,mut data)
+    assert spi_command(mut spi,mut data,[0x9f,0]) == 0x85
+    assert spi.read(SPI0_BASE) == 0x9000
+    spi.write(SPI0_BASE,0x5000,mut data)
+    assert spi.read(SPI0_BASE) == 0x1000
+    spi.jedec = [0xb3,0x60,0x14]
+    assert spi_command(mut spi,mut data,[0x9f,0]) == 0xb3
+    let _ = spi_command(mut spi,mut data,[0x06])
+    assert spi_command(mut spi,mut data,[0x05,0]) == 2
+    spi.set_cs(true,mut data)
+    let pending: [u8;5] = [0x02,0,0,0,0x33]
+    for b in pending { spi.write(SPI0_BASE+8,b.to_u32(),mut data) }
+    assert spi.busy() && data[0] == 255
+    spi.chip_reset()
+    assert !spi.busy() && data[0] == 255 && spi.revision == 0
+    spi.write(SPI0_BASE,0x1000,mut data)
+    assert spi_command(mut spi,mut data,[0x05,0]) == 2
+    let _ = spi_command(mut spi,mut data,[0x02,0x0f,0xff,0xff,0x12,0x34])
+    assert data[FLASH_SIZE-1] == 0x12 && data[0] == 0x34
+    assert spi.changed == .Some((FLASH_SIZE-1,FLASH_SIZE)) && spi.revision == 1
+    assert spi_command(mut spi,mut data,[0x0b,0,0,0,0,0]) == 0x34
+    assert spi_command(mut spi,mut data,[0x05,0]) == 0
+}
+
+test "SPI erase honors write enable, sector alignment and subsequent programming" {
+    let flash = Vec.zeroed_u8(FLASH_SIZE)
+    let port = SpiFlash {}
+    let _ = spi_command(mut port,mut flash,[0x20,0,0x1f,0xff])
+    assert port.revision == 0 && flash[4096] == 0
+    let _ = spi_command(mut port,mut flash,[0x06])
+    let _ = spi_command(mut port,mut flash,[0x20,0,0x1f,0xff])
+    assert flash[4095] == 0 && flash[4096] == 255 && flash[8191] == 255 && flash[8192] == 0
+    assert port.changed == .Some((4096,8192)) && port.revision == 1
+    let _ = spi_command(mut port,mut flash,[0x06])
+    let _ = spi_command(mut port,mut flash,[0x02,0,0x10,0,1,2])
+    assert port.revision == 2 && flash[4096] == 1 && flash[4097] == 2
+}

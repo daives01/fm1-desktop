@@ -1,0 +1,115 @@
+namespace fm1
+
+priv struct Measure {
+    time: Vec<u64> = []
+    late: Vec<u64> = []
+    behind: u64 = 0
+    short: u64 = 0
+    missed: u64 = 0
+    run: u64 = 0
+    longest: u64 = 0
+    audible: u64 = 0
+    queued: u64 = 0
+    minimum: u64 = AU_CAPACITY
+    peak: f64 = 0.0
+    power: f64 = 0.0
+}
+
+priv fn Measure.samples(mut m: Measure, mem: AUMap, n: u64) needs { AUMemory } fails { Failure } {
+    let left = mem.get64(80)
+    let right = mem.get64(96)
+    if left == 0 || right == 0 { fail Failure { message: "No planar output buffers" } }
+    for i in 0..n {
+        let l = std.f32.from_bits(AUMemory.load32(left+4*i,0)).to_f64()
+        let r = std.f32.from_bits(AUMemory.load32(right+4*i,0)).to_f64()
+        let peak = std.num.max(l.abs(),r.abs())
+        if !l.is_finite() || !r.is_finite() { fail Failure { message: "Invalid sample" } }
+        if peak >= 0.0005 { m.audible += 1 }
+        m.peak = std.num.max(m.peak,peak)
+        m.power += l*l+r*r
+    }
+}
+
+priv fn note(unit: u64, send: u64, index: u64, down: bool) needs { Host } fails { Failure } {
+    let roots: [u32;8] = [48,55,52,57,53,60,50,55]
+    for n in [0u32,4,7] {
+        let key = roots[index%8]+n
+        if Host.midi(send,unit,if down { 144 } else { 128 },key,if down { 95 } else { 0 },0) != 0 {
+            fail Failure { message: "MIDI event rejected" }
+        }
+    }
+}
+
+priv fn micro(ns: u64) -> str { std.text.fmt_f64_fixed(ns.to_f64()/1000.0,2) }
+
+pub fn profile(unit: u64, api: [u64], mem: AUMap, b: AUMap, slice: u32)
+    needs { Host, AUMemory, std.sys.Clock, std.sys.Stdio } fails { Failure } {
+    let frames = slice.to_u64()
+    let warm: u64 = 4*48000
+    let length: u64 = 8*48000
+    let clock = frames*1000000000/48000
+    mem.put64(0,std.f64.to_bits(48000.0))
+    if Host.write(api[5],unit,2,2,0,mem.raw,8) != 0 || Host.simple(api[1],unit) != 0 { fail Failure { message: "Cannot initialize at 48 kHz" } }
+    defer { let _ = Host.simple(api[2],unit) }
+    mem.put32(64,2)
+    mem.put32(72,1)
+    mem.put32(88,1)
+    mem.put64(80,0)
+    mem.put64(96,0)
+    let m = Measure { time: Vec.with_capacity(length/frames), late: Vec.with_capacity(length/frames) }
+    let started = AUMemory.time(8)
+    let cuts: u64 = 0
+    let screen: u32 = 0
+    let first: u64 = 0
+    let chord: u64 = 0
+    let down = false
+    let pos: u64 = 0
+    while pos < warm+length {
+        let due = started+pos*1000000000/48000
+        let now = AUMemory.time(8)
+        if due > now+150000 { std.sys.Clock.sleep(std.time.nanos(due-now-150000)) }
+        while AUMemory.time(8) < due {}
+        if pos == warm { cuts = b.get64(AU_UNDERRUNS); screen = b.get32(AU_SCREEN_SEQ) }
+        if pos >= warm {
+            let offset = pos-warm
+            if !down && offset >= chord*24000 { note(unit,api[257],chord,true)?; down = true }
+            else if down && offset >= chord*24000+20000 { note(unit,api[257],chord,false)?; down = false; chord += 1 }
+        }
+        let queued = b.queued()
+        let before = b.get64(AU_AUDIO_READ)
+        let start = AUMemory.time(8)
+        let result = Host.render(api[14],unit,mem.raw+128,0,0,slice,mem.raw+64)
+        let end = AUMemory.time(8)
+        if result != 0 { fail Failure { message: "Render returned $result" } }
+        let used = b.get64(AU_AUDIO_READ)-before
+        if first == 0 && used > 0 { first = start-started }
+        if pos >= warm {
+            m.time.push(end-start)
+            m.late.push(start-due)
+            if start-due >= clock { m.behind += 1 }
+            if used < frames {
+                m.short += 1
+                m.missed += frames-used
+                m.run += 1
+                m.longest = std.num.max(m.longest,m.run)
+            } else { m.run = 0 }
+            m.queued += queued
+            m.minimum = std.num.min(m.minimum,queued)
+            m.samples(mem,frames)?
+        }
+        pos += frames
+    }
+    let total = AUMemory.time(8)-started
+    let underruns = b.get64(AU_UNDERRUNS)-cuts
+    let refreshes = (b.get32(AU_SCREEN_SEQ)-screen)/2
+    let count = m.time.len()
+    m.time.sort()
+    m.late.sort()
+    let p95 = (count-1)*95/100
+    let rms = (m.power/(2.0*length.to_f64())).sqrt()
+    std.sys.Stdio.eprintln("48000 Hz, $frames frames, 4 s warm-up, 8 s measured, $count callbacks, first bridge frames ${first/1000000} ms, total ${total/1000000} ms")
+    std.sys.Stdio.eprintln("Render p95 ${micro(m.time[p95])} us, max ${micro(m.time[count-1])} us. Host lateness p95 ${micro(m.late[p95])} us, max ${micro(m.late[count-1])} us, ${m.behind} at least one slice late.")
+    std.sys.Stdio.eprintln("Queue min ${m.minimum}, mean ${m.queued/count} frames. ${m.short} short callbacks, ${m.missed} missing frames, longest run ${m.longest} callbacks, $underruns AU underruns.")
+    std.sys.Stdio.eprintln("Peak ${m.peak}, RMS $rms, ${m.audible} audible frames of $length, $refreshes screen changes.")
+    if first == 0 || b.get32(AU_RATE) != 48000 { fail Failure { message: "Bridge never delivered at 48 kHz" } }
+}

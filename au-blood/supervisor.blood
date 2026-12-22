@@ -1,0 +1,151 @@
+namespace fm1
+
+pub extern service SystemAU {
+    fn pid() -> i32 = "getpid"
+    fn random() -> u32 = "arc4random"
+    fn create(@ptr mut thread: [u64], attr: u64, work: u64, data: u64) -> i32 = "pthread_create"
+    fn join(thread: u64, result: u64) -> i32 = "pthread_join"
+    fn sleep(usec: u32) -> i32 = "usleep"
+    fn getenv(name: std.ffi.CStr) -> u64 = "getenv"
+    fn environment() -> u64 = "_NSGetEnviron"
+    fn spawn(@ptr mut pid: [i32], path: std.ffi.CStr, files: u64, attr: u64, @ptr argv: [u64], env: u64) -> i32 = "posix_spawn"
+    fn wait(pid: i32, @ptr mut status: [i32], options: i32) -> i32 = "waitpid"
+    fn access(path: std.ffi.CStr, mode: i32) -> i32 = "access"
+    fn lock(ptr: u64) = "os_unfair_lock_lock"
+    fn unlock(ptr: u64) = "os_unfair_lock_unlock"
+    fn string(allocator: u64, text: std.ffi.CStr, encoding: u32) -> u64 = "CFStringCreateWithCString"
+    fn release(value: u64) = "CFRelease"
+    fn dictionary(allocator: u64, count: i64, keys: u64, values: u64) -> u64 = "CFDictionaryCreateMutable"
+    fn insert(dict: u64, key: u64, value: u64) = "CFDictionarySetValue"
+    fn number(allocator: u64, kind: i64, @ptr value: [i32]) -> u64 = "CFNumberCreate"
+    fn array(allocator: u64, @ptr values: [u64], count: i64, callbacks: u64) -> u64 = "CFArrayCreate"
+    @c_symbol("kCFTypeDictionaryKeyCallBacks")
+    fn keys() -> std.ffi.Ptr<u8>
+    @c_symbol("kCFTypeDictionaryValueCallBacks")
+    fn values() -> std.ffi.Ptr<u8>
+}
+
+pub fn au_string(text: std.ffi.CStr) -> u64 needs { SystemAU } {
+    SystemAU.string(0, text, 0x08000100)
+}
+
+pub fn open_bridge() -> AUMap needs { AUMemory, SystemAU } {
+    let env = SystemAU.getenv(c"FM1_TEST_BRIDGE")
+    if env == 0 { return AUMap.open("", false) }
+    let name: [u8;32] = [0;32]
+    for i in 0..32 {
+        let byte = AUMemory.load8(env+i,0)
+        if byte == 0 {
+            if !std.bytes.starts_with(name[0..i],"/fm1-test-") { break }
+            return AUMap.open(name[0..i], false)
+        }
+        name[i] = byte
+    }
+    AUMap { raw: 0 }
+}
+
+priv fn launch_command(args: [u64]) -> bool needs { AUMemory, SystemAU } {
+    let pid: [i32;1] = [0]
+    let status: [i32;1] = [0]
+    let env = AUMemory.load64(SystemAU.environment(),0)
+    if SystemAU.spawn(mut pid,c"/usr/bin/open",0,0,args,env) != 0 { return false }
+    SystemAU.wait(pid[0],mut status,0) == pid[0] && status[0] == 0
+}
+
+pub fn launch_app(foreground: bool) needs { AUMemory, SystemAU } {
+    if SystemAU.getenv(c"FM1_AU_NO_LAUNCH") != 0 || SystemAU.getenv(c"FM1_TEST_BRIDGE") != 0 { return }
+    let command = c"open".as_ptr()
+    let background = c"-g".as_ptr()
+    let by_id = c"-b".as_ptr()
+    let id = c"io.github.daives01.fm1desktop".as_ptr()
+    let success = if foreground { launch_command([command,by_id,id,0]) } else { launch_command([command,background,by_id,id,0]) }
+    if success || SystemAU.access(c"/Applications/FM-1 Desktop.app",0) != 0 { return }
+    let path = c"/Applications/FM-1 Desktop.app".as_ptr()
+    if foreground { let _ = launch_command([command,path,0]) }
+    else { let _ = launch_command([command,background,path,0]) }
+}
+
+@derive(Copy)
+priv struct Pulse { value: u64 = 0, seen: u64 = 0 }
+
+priv fn Pulse.alive(mut pulse: Pulse, beat: u64, now: u64) -> bool {
+    if beat != pulse.value { pulse.value = beat; pulse.seen = now }
+    pulse.seen != 0 && now - pulse.seen < AU_STALE
+}
+
+@c_fn("fm1_supervise")
+pub fn supervise(unit: u64) -> u64 needs { AUMemory, SystemAU } {
+    let p = AUMap { raw: unit }
+    let token = p.get64(UNIT_TOKEN)
+    let began = AUMemory.time(8)
+    let launched = false
+    let app = Pulse {}
+    let owner = Pulse {}
+    let b = AUMap { raw: p.get64(UNIT_BRIDGE) }
+    while p.get32(UNIT_STOP) == 0 {
+        let now = AUMemory.time(8)
+        let live = false
+        if b.raw == 0 {
+            b = open_bridge()
+            if b.raw != 0 { p.put64(UNIT_BRIDGE, b.raw) }
+        }
+        if b.raw != 0 {
+            if owner.seen == 0 {
+                owner.value = b.get64(AU_PLUGIN_BEAT)
+                owner.seen = now
+                app.value = b.get64(AU_APP_BEAT)
+            }
+            live = app.alive(b.get64(AU_APP_BEAT), now)
+            let gone = !owner.alive(b.get64(AU_PLUGIN_BEAT), now)
+            if b.claim(token, gone) {
+                b.put32(AU_RATE, std.f64.from_bits(p.get64(UNIT_RATE)).to_u32())
+                b.put32(AU_MAX, p.get32(UNIT_LIMIT))
+            }
+        }
+        if !live && !launched && now - began > 600000000 {
+            launched = true
+            launch_app(false)
+        }
+        for _ in 0..10 {
+            if p.get32(UNIT_STOP) != 0 { break }
+            let _ = SystemAU.sleep(10000)
+        }
+    }
+    if b.raw != 0 { b.release(token) }
+    0
+}
+
+@c_fn("fm1_au_initialize")
+pub fn initialize(unit: u64) -> i32 needs { AUMemory, SystemAU, Entry } {
+    let p = AUMap { raw: unit }
+    if p.raw == 0 { return PARAM_ERR }
+    SystemAU.lock(unit + UNIT_LOCK)
+    defer SystemAU.unlock(unit + UNIT_LOCK)
+    if p.get32(UNIT_LIVE) != 0 { return 0 }
+    if p.get32(UNIT_CALLS) != 0 { return BUSY }
+    p.put32(UNIT_FLOW, 0)
+    p.put32(UNIT_STOP, 0)
+    p.put64(UNIT_BEAT, std.u64.MAX)
+    p.put64(UNIT_SEEN, 0)
+    let thread: [u64;1] = [0]
+    if SystemAU.create(mut thread,0,Entry.supervise().raw(),unit) != 0 { return UNINITIALIZED }
+    p.put64(UNIT_THREAD, thread[0])
+    p.put32(UNIT_LIVE, 1)
+    0
+}
+
+@c_fn("fm1_au_uninitialize")
+pub fn uninitialize(unit: u64) -> i32 needs { AUMemory, SystemAU } {
+    let p = AUMap { raw: unit }
+    if p.raw == 0 { return PARAM_ERR }
+    SystemAU.lock(unit + UNIT_LOCK)
+    defer SystemAU.unlock(unit + UNIT_LOCK)
+    p.put32(UNIT_LIVE, 0)
+    p.put32(UNIT_STOP, 1)
+    let thread = p.get64(UNIT_THREAD)
+    if thread != 0 {
+        let _ = SystemAU.join(thread, 0)
+        p.put64(UNIT_THREAD, 0)
+    }
+    0
+}

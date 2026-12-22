@@ -1,0 +1,200 @@
+namespace fm1
+
+priv const SWITCHES: [u32;44] = [
+    5,11,4,10,3,9,2,8,41,41,41,
+    34,35,36,37,38,40,39,13,7,6,12,
+    23,24,25,26,27,28,29,30,31,32,33,
+    0,1,15,14,17,16,19,18,20,21,22
+]
+priv const KNOB_COLUMN: [u32;7] = [0,2,8,8,6,4,0]
+priv const KNOB_ROW: [u32;7] = [0,0,1,0,0,0,5]
+
+@derive(Copy)
+pub struct Contact {
+    id: u32
+    down: bool
+    time: u64
+}
+
+@derive(Copy)
+pub struct Force {
+    start: u64 = 0
+    duration: u64 = 0
+    lo: f32 = 0.0
+    hi: f32 = 0.0
+}
+
+priv fn Force.at(f: Force, now: u64) -> f32 {
+    if now >= f.start+f.duration { return f.hi }
+    f.lo + (f.hi-f.lo)*((now-f.start).to_f32()/f.duration.to_f32())
+}
+
+pub struct Matrix {
+    shift: u32 = 65535
+    latch: u32 = 65535
+    pa: u32 = 0
+    ph: u32 = 0
+    direction: u32 = 0
+    pullup: u32 = 0
+    drive0: u32 = 0
+    drive1: u32 = 0
+    adc: [u32;16] = [512,512,512,640,900,512,512,512,512,512,512,512,512,512,512,512]
+    sample: u32 = 0
+    noise: u32 = 1
+    velocity: u32 = 100
+    pressed: u64 = 0
+    forces: [Force;41] = [Force {};41]
+    script: Vec<Contact> = []
+    phase: [i32;7] = [0;7]
+    clicks: [i64;7] = [0;7]
+    turn_at: [u64;7] = [0;7]
+    dwell: [u64;41] = [0;41]
+    since: u64 = 0
+    last: u64 = 0
+    avg: [f32;41] = [0.0;41]
+}
+
+pub fn Matrix.change(mut m: Matrix, e: Contact, now: u64) {
+    if e.id >= 41 { return }
+    if e.time > now {
+        let i = m.script.len()
+        m.script.push(e)
+        while i > 0 && m.script[i-1].time <= e.time {
+            m.script[i] = m.script[i-1]
+            i -= 1
+        }
+        m.script[i] = e
+        return
+    }
+    let bit: u64 = 1 << e.id.to_u64()
+    if (m.pressed&bit != 0) == e.down { return }
+    m.pressed ^= bit
+    let force: f32 = if e.id < 14 { 1.0 } else { 0.33 + 0.67*m.velocity.to_f32()/127.0 }
+    m.forces[e.id] = Force {
+        start: now, duration: if e.down { 360000 } else { 1920000 },
+        lo: m.forces[e.id].at(now), hi: if e.down { force } else { 0.0 }
+    }
+}
+
+pub fn Matrix.next(m: Matrix, due: u64) -> u64 {
+    let t = due
+    if !m.script.is_empty() { t = std.num.min(t,m.script[m.script.len()-1].time) }
+    for i in 0..7 {
+        if m.clicks[i] != 0 { t = std.num.min(t,m.turn_at[i]) }
+    }
+    t
+}
+
+pub fn Matrix.advance(mut m: Matrix, now: u64) {
+    for i in 0..7 {
+        if m.clicks[i] != 0 && now >= m.turn_at[i] {
+            let sign: i32 = if m.clicks[i] > 0 { 1 } else { -1 }
+            m.phase[i] = (m.phase[i]+sign)&3
+            m.clicks[i] -= sign.to_i64()
+            m.turn_at[i] = now + 480000
+        }
+    }
+    while !m.script.is_empty() && m.script[m.script.len()-1].time <= now {
+        let e = m.script.pop() ?? Contact { id: 41, down: false, time: 0 }
+        m.change(e,now)
+    }
+}
+
+pub fn Matrix.rows(m: Matrix) -> u32 {
+    let rows: u32 = 0
+    let active = ~m.latch&2047
+    for i in 0..7 {
+        let phase = m.phase[i]
+        let col = active>>KNOB_COLUMN[i]
+        if (col&1 != 0 && (phase == 1 || phase == 2)) || (col&2 != 0 && phase >= 2) {
+            rows |= 1<<KNOB_ROW[i]
+        }
+    }
+    while active != 0 && m.pressed != 0 {
+        let col = active.trailing_zeros()
+        active &= active-1
+        for r in 0..4 {
+            if m.pressed & (1 << SWITCHES[11*r+col.to_u64()].to_u64()) != 0 { rows |= 2<<r.to_u32() }
+        }
+    }
+    rows
+}
+
+@overflow(wrap)
+pub fn Matrix.convert(mut m: Matrix, ch: u32, now: u64) -> u32 {
+    if ch > 1 { return m.adc[ch] }
+    let pin: u32 = 128<<ch
+    let rs: f32 = 10000.0
+    if m.direction&pin == 0 {
+        if m.pa&pin == 0 { return 0 }
+        rs = if m.drive1&pin != 0 {
+            if m.drive0&pin != 0 { 35.0 } else { 51.0 }
+        } else if m.drive0&pin != 0 { 132.0 } else { 312.0 }
+    } else if m.pullup&pin == 0 { return m.adc[ch] }
+    let v: f32 = 1023.0
+    let active = ~m.latch&2047
+    while active != 0 {
+        let id = SWITCHES[(2+ch)*11+active.trailing_zeros()]
+        active &= active-1
+        let f = m.forces[id].at(now)
+        if f > 0.001 {
+            let r: f32 = 100.0*std.num.min(f,1.0).pow(-3.06)
+            v = std.num.min(v,186.0+837.0*r/(r+rs))
+        }
+    }
+    m.noise = m.noise*1103515245+12345
+    if v < 1023.0 { v += ((m.noise>>16)%3).to_f32()-1.0 }
+    std.num.clamp(v.round(),0.0,1023.0).to_u32()
+}
+
+priv fn Matrix.credit(mut m: Matrix, now: u64) {
+    let dt = now-m.last
+    m.last = now
+    let lines = ((m.pa>>8)&6)|((m.ph>>3)&8)|((m.ph>>5)&16)
+    let active = ~m.latch&2047
+    while lines != 0 && active != 0 {
+        let col = active.trailing_zeros()
+        active &= active-1
+        let mask = lines
+        while mask != 0 {
+            let id = SWITCHES[(mask.trailing_zeros()-1)*11+col]
+            if id < 41 { m.dwell[id] += dt }
+            mask &= mask-1
+        }
+    }
+}
+
+pub fn Matrix.gpio(mut m: Matrix, addr: u32, value: u32, now: u64) {
+    match addr {
+        0x50000 => {
+            m.credit(now)
+            if m.pa&8 == 0 && value&8 != 0 { m.shift = ((m.shift<<1)|((value>>4)&1))&65535 }
+            if m.pa&2 == 0 && value&2 != 0 { m.latch = m.shift }
+            m.pa = value
+        }
+        0x50008 => m.direction = value
+        0x50010 => m.pullup = value
+        0x50018 => m.drive0 = value
+        0x5001c => m.drive1 = value
+        0x501c0 => { m.credit(now); m.ph = value }
+        _ => ()
+    }
+}
+
+pub fn Matrix.leds(mut m: Matrix, now: u64, shown: bool) -> [f32;41] {
+    m.credit(now)
+    let elapsed = (now-m.since).to_f32()
+    let span = std.num.max(elapsed,1.0)
+    let k: f32 = 1.0-(-elapsed/240000000.0/0.04).exp()
+    let values: [f32;41] = [0.0;41]
+    for i in 0..41 {
+        let level = m.dwell[i].to_f32()/span
+        let delta = level-m.avg[i]
+        if shown && delta.abs() <= 0.03 { level = m.avg[i]+k*delta }
+        if shown { m.avg[i] = level }
+        values[i] = level
+        m.dwell[i] = 0
+    }
+    m.since = now
+    values
+}

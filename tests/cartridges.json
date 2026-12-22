@@ -1,0 +1,274 @@
+{
+  "amb": {
+    "file": "amb-1.3.3.fwsc",
+    "sha256": "e914a867ca9a817830cfb364d375ec5870a0edb68b542570840e8a327fe022c9",
+    "play": {
+      "wav": "51f6f5289804c617f4ffc3c3e4ec69d46c4f5fd3f9296da3e4daef4b44e7f884",
+      "events": "54aaa98592ae602030ad4b242613ee2ba41874cdf4078754f765ec121a9c91fd",
+      "first": "07ea9a6f0b255f3bc0e9b38b0452652d241df7a139d29bbc46cff45f8e195054",
+      "last": "19bf8edab767b914642b77e95910c8f6d5ab87c184f021b8b43ae04c39cd768d"
+    }
+  },
+  "choralroot": {
+    "file": "choralroot-0.47.fwsc",
+    "sha256": "8d23af9e0c6634058ded1cf74c8d22cd2b593894f3962ff1c503b0262069a2b1",
+    "play": {
+      "wav": "c5f5b94f6900524f13910b578b94b488e506b21cfc58b718fc648d468ac1e51a",
+      "events": "6406228fc6e6dc9533753d71383d3b14a108b13d91cc1f1483c34e62c8d39a61",
+      "first": "2c12d0b52c5f9ea53a86910e6f2b930fe8d0b37e8c0e2ff56456f739db6645b2",
+      "last": "d94321916dc2912c6e57cff79035e58c80d55b7f42fd9c060639fda5d8d29b21"
+    },
+    "keys": {
+      "wav": "23a8c6590402f121170a60cf8ec2e87a6293f66232c6e07e481c211d0cf6ac09",
+      "events": "ddd313822724230960d244970c005e171567dab6ff3c656deb3241e4ed81508a",
+      "first": "f1c880a23b3f43f6e2978b43f88c938e36f0c0c5a4123d76edf8e3d2b72f0a66",
+      "last": "7958cd26b6bd993bf3a528a960c9dc37e55350a5250b2db88defcc3ecd1cf068"
+    }
+  },
+  "clipper": {
+    "file": "clipper-1.3.1.fwsc",
+    "sha256": "b29d53498a7bc40eb6d8409270b15b53576a6d116c2839217ac6210bf96e752a",
+    "play": {
+      "wav": "3fc36430255329a277639797211952c1611f218a56b40c7a39b44ad22daea023",
+      "events": "351b38cc71d323b76bab7ae45767ec659b3f0d2c0bd710871e0ff6e1ec039688",
+      "first": "aee803a2a457fc52b898dc6ae111e3924d15f587af3f96778081818704598c99",
+      "last": "c11ae3cd8eddb580f077d11886246b2d0f7cec42bd5b152802596af92d9364a8"
+    }
+  },
+  "coralflower": {
+    "file": "coralflower-8.1.fwsc",
+    "sha256": "d0cf0fbe9e24f441f55ba29fdeb1cc9e33f1ca399816b94e9a00e1d919b10cec",
+    "play": {
+      "wav": "f1287f2bcc8a6b0b1d040c3d5cb52c47a1032f5428d6943a3c53ceae8b3bc58a",
+      "events": "66f422c6fe0b734085e4f078a1a5bd190629935eb05d4eb5f6583bfaf23700c3",
+      "first": "f75bc238ab9fab8da0c133ad558a806e60728d9101fc56cce4fe56f357795314",
+      "last": "dbfb9165036217d352123c267a7e064e51cc567a26b833a65b279d340e595db2"
+    }
+  },
+  "dub": {
+    "file": "dub-1.6.2.fwsc",
+    "sha256": "1745bbdb604654cf201bb772d71bf0903902e1c1491a442f9ea6d1849d70623f",
+    "play": {
+      "wav": "d95fc5cfe8e96cb386a2385880dfcff26905359dc2797c55aa65b7440edf470f",
+      "events": "6c404c57d904901e27e1a6afabeaaaea46201baf3cb50d92e08af7642802e697",
+      "first": "0e10b2151591ebe3f2de69c77730238333decda00e24c811a8c921d6822a2c23",
+      "last": "d06f4f113be84766aa54503a808585c78a606ea1378beb72fde7ca2b9f95a45d"
+    }
+  },
+  "fart": {
+    "file": "fart-1.1.0.fwsc",
+    "sha256": "b9e380061ddc086d5c45cfa4d4e583249a9bfb45869e1fcd6fdaf5249c7ee7e2",
+    "play": {
+      "wav": "b28945f6e0973ac576fd4156362fa9ba43a78c4a780b1345d8291cea24c81967",
+      "events": "fd43b58b9fec48c156a46a26a8f5b8df73424da9a01f25e30af9c35826ea1b3e",
+      "first": "eade7a3a33eb62e821fb0e36abd414dcceb68a0529ba36657cae08c314d324b2",
+      "last": "6e88a9fa235f81c1878cd1977e834d98804bf50fabc27db5085d777e3ed5bb29"
+    }
+  },
+  "felucca": {
+    "file": "felucca-1.8.6.fwsc",
+    "sha256": "65e71cbb4c46e25f49673ab093e4f774cecce0b7f864b77b6a7f3f3f9765afd7",
+    "play": {
+      "wav": "3c6e550972f762d706fa4fc74cf1050a2a724a0cd8341ac9996296492f4dd3ce",
+      "events": "01f4f067a5f5eb0b6a4eb2aaf3e8f573edc3df87b97bf73e161f7bc3d13e364a",
+      "first": "a161aa35a25a618dfa82a8657ca5f315996f8107284eac7abc00d46bc41fce04",
+      "last": "b6ac2254f7d703ca8bbe546a57fc5ace1e21eddeaa3e13cd5535de7c62312ef2"
+    }
+  },
+  "fmini": {
+    "file": "fmini-2.6.0.fwsc",
+    "sha256": "625f315af1dcc78ee4251c1626a31b967667c4f396f1bcca454c570930979cf4",
+    "play": {
+      "wav": "17ffa5126e419f1687d5ae92f5c3bd3be92790736effe257deeff133ba50d03c",
+      "events": "e92d6db5c17ab739ade7113b2a5a8be7585e3eb90ecf2bf1956bcd46a44c904d",
+      "first": "96a5062495eeb46509ab234f9dbb6d7c560c785a2cfd5a741a651dc2db9f67fb",
+      "last": "f7fa8b37c8b9f0dfe5c8eb0b10d95d306c9a2d9a022d57a43db04f17c4110b3d"
+    }
+  },
+  "frasil": {
+    "file": "frasil-3.5.fwsc",
+    "sha256": "957e9ee83e6293a7b2f85809350ab625db9e69e7602c0eb921c5436a18f05703",
+    "play": {
+      "wav": "bae29d8f6b6d66840bd281f841fdc08f1ef51c0425647c1ff162481279f5080a",
+      "events": "f6abf667e38522182fd7606acb6a8ef049a721f633351330dd03056c1a21a00a",
+      "first": "0c807eb07645d0de3e7aace6d524707e521427a697f0eb7cc6c180495e2e7927",
+      "last": "f7f268e48a40fbee55be9442bf97ee104787c8c525c100ba4e6e0200ab99aeac"
+    }
+  },
+  "gator": {
+    "file": "gator-0.6.fwsc",
+    "sha256": "52bcd2428c098b373f237622a392424069219b83d87f7a5606ca91cf28430bfb",
+    "play": {
+      "wav": "ac0e91ca4c7319e7e82201d704a246d20b5102aef35f2a04e9e86be139959b98",
+      "events": "fe424c6887bfcca026df0b2e6db18b8fc3cb6876f8f34a6e4b56f75a30ff6f35",
+      "first": "650c2a77fc37f35cf09d66386c950aaef3da5e2fe7acae349f853f80c5320079",
+      "last": "348f9110f22915da0349ec1943a7d69f235b68880f238ccc5118e13800eef281"
+    }
+  },
+  "ghoulbox": {
+    "file": "ghoulbox-2.4.1.fwsc",
+    "sha256": "306b95a341a49f90d17fb4b555d91c10fef8de04ef5d18a4ff8a7ab41c205886",
+    "play": {
+      "wav": "be2714949df6839cffbe31144b2b281be5ae6fa46338e68ebdb6f1e5747c8577",
+      "events": "fa077145359602f0636fc84daa91fdb6e8c78acd008f592851018d7c6762a2d9",
+      "first": "8013c60bc8b052472f5735b2bd73e023ff0067832e90aa9fa69c5bef505cb74d",
+      "last": "589288d9662385db998baafaf4fa0ed1f62d3291206ea0ba14e8eacb9f531354"
+    }
+  },
+  "grimm": {
+    "file": "grimm-3.0.fwsc",
+    "sha256": "0730994764986566214bc2053512f06a88b955c1fc46412d5f4a300a9f9a8112",
+    "play": {
+      "wav": "c5f5b94f6900524f13910b578b94b488e506b21cfc58b718fc648d468ac1e51a",
+      "events": "b331bb2dec2c5a5e3b7ad2b2f903a6681e6dafa043ea2976bc500130fee4a872",
+      "first": "dcb6c5234d2dab7ae948449e4259ea2ce54f7d0080b6415cffdc352c923bc6c1",
+      "last": "dcb6c5234d2dab7ae948449e4259ea2ce54f7d0080b6415cffdc352c923bc6c1"
+    },
+    "keys": {
+      "wav": "0dab6b40ea28df8ecb11eb79e8494dafb8758999a4859ec69d083d83be12197f",
+      "events": "a2e2f88972feb4a203df0ee4645b6ae1e42217ef5714cca0d4a8108a10de4932",
+      "first": "5588186aa76787ba261109753791ada420e2f05f509f92d15ca27d224620e8f9",
+      "last": "de01c909f610eca2444c8eb7ed62b035fe1485def99983f1a54f78a49301bf9f"
+    }
+  },
+  "h1": {
+    "file": "h1-0.4.0.fwsc",
+    "sha256": "e4c76478e8093d89a108d0f11e8ad3cae299a239ae950eb1cd2a1abafa8045a1",
+    "play": {
+      "wav": "9e80af5597758c6f6eafdb365278367b84eaec5202735f9b6933262d49a99caf",
+      "events": "4ede7db8a737f7cf6d49ea9907d4f0b6236b7800b12b90f616e6bcd62b8a3e80",
+      "first": "14521ce1f311c5f33b735ed03a85c70384b70a3397ffd5f2d5a214e82449439e",
+      "last": "da23195adf0d333790c200f2104fe3f88a191c1b4e62e6f8aa579a9008275651"
+    }
+  },
+  "jiant": {
+    "file": "jiant-V10.9.60.fwsc",
+    "sha256": "4e8a96259f7ab74b7236265ffe6278fd6370c6128d8e59a67729c01b80c6e2bf",
+    "play": {
+      "wav": "9b94d12660acad6166f51b89899742d28e023e51e91c58c533c755e4aeafec8b",
+      "events": "cf83dc36ee41bfa1946ff5f402d1f57525dc1ed0650da7d1bb3ed7189642801d",
+      "first": "fc0720035dec4e8727ecbe1e5f54b264a68ac5b4041fce5cfa6c08a448967eec",
+      "last": "533ef674ead2536119de5419de275ee0ba719a8fc08dc453db5c9a59614e304d"
+    }
+  },
+  "loom": {
+    "file": "loom-0.42.1.fwsc",
+    "sha256": "8c92e653ff6a92dc5a51e7920e11fe3df80db3f1fd11f3b2d00e2ea8a586c19b",
+    "play": {
+      "wav": "ef2246a9c1ea207ccc5734409f105f16c03d782430e4234c530a323990ad8a6e",
+      "events": "eb74dc0d317a9cb5c05ae1f650b0e8bcc379de9c07f5f6437f55fdebbc6f6737",
+      "first": "3401a3b5a585430971430bfef10b3f8fe5d009a56ad08a88802adbe34fa2b7a4",
+      "last": "885d4398880759dc48af2ac652f8498e86fc03cb8b343649e18d44d6df99eace"
+    }
+  },
+  "melodee": {
+    "file": "melodee-1.6.1.fwsc",
+    "sha256": "8555dc54670a9e39b352e228cf5fb5ecc877fc2b702f19631f155dd85e58ba66",
+    "play": {
+      "wav": "93e06aadd4c9619a004d7dbff185f519fcc1f1d4729fca35275bce9f182180db",
+      "events": "552991ee2cd93ecc0701f5c2ad345ee63d488457fd025c01af516db1f26f4342",
+      "first": "80c93ae902a4732cf47917c2ebfbc1e142eac8d138e7edaa57455dc5cdfdb5c0",
+      "last": "b982a353ccbb437872ad82c2b3098d8800ec9cc5bef7aaa02cf780e2aab582ad"
+    }
+  },
+  "mutable": {
+    "file": "mutable-2.5.fwsc",
+    "sha256": "732081bd3a85aa4b631b1706f66cb60832e943bfd8c305108fc7dee1d077dab2",
+    "play": {
+      "wav": "5b7dd797b24b492e01d02b647b9feb738e037ee224fdd5037e4748b0d51d26fa",
+      "events": "b0815a06ee7005c61b08c76ab1f74ec845625fa5ce6a743438830850f4c0beda",
+      "first": "8695c8369833d23560f47ed09888cfacbb6d564ff8cc270cbbe923b7c59d6db0",
+      "last": "b6a823a8ea30d7d56cb9cc7e34a78930e0e335d51fb23fb68b1099559d324f62"
+    }
+  },
+  "nachtfahrt": {
+    "file": "nachtfahrt-1.0.2.fwsc",
+    "sha256": "0815ac61d3bcc639caefda7a25b7162201c4e3d10baa72ce929ca4930d5b460d",
+    "play": {
+      "wav": "8efc66d7d2b30c9a404b3b3e7f3abc08eed30c5a7592204fdc8072a9bdf1e6b3",
+      "events": "464d68e213bc1afb91281d97db6b2d89b84cb69b0465a206592ff3e4949b7060",
+      "first": "4374d505232829f15d2caea328a2ad9fa0399d021107a05fd7b8e761213fc6b2",
+      "last": "547352980e8234fb8c77fbe06e4d984c87e45457ee0acda6e227ceb20f0f92bd"
+    }
+  },
+  "niagara": {
+    "file": "niagara-0.5.fwsc",
+    "sha256": "45810215988134220278a0dcd8ef397ad580c28d1a84e925cd5d391f1b421f59",
+    "play": {
+      "wav": "6c27a534d8c5675ff0bd22dba6809b282bcc75881ee1458e8b304a11a98c3b99",
+      "events": "5ec2da906f67095b57631fcaca094fd575bd07570aa522874a54e9c4bb6a28ed",
+      "first": "71ce8f39ec119b507e22e1958e9db5520383bd8ce92b6a2884709114fd6a865b",
+      "last": "214f8fad0f9ec075f39652a5594c2d196e759977773bda03d42d53f3104d01ce"
+    }
+  },
+  "obervave": {
+    "file": "obervave-4.0.fwsc",
+    "sha256": "17724f28fec093f7a21a126a535b46126c6e090ed98a0b8bc83751493201f6a3",
+    "play": {
+      "wav": "e13d9cc7b61538df9bd492fbafc1577c0991f2f680fdee8d869ce38ee0eea7c8",
+      "events": "0367425fcc67bf97b3fbbf80753609ea0d58b5d3a61871b392f5ede06d8686f2",
+      "first": "06fab8f286fbda58946fb56ec0a1d6b93314ee6f759eb3456692247353c6f931",
+      "last": "1dc3d4e2fdfa2e4703a6884783aeee7a7ab74faf757d20db5b5a5ab3afdcce2c"
+    }
+  },
+  "skiff": {
+    "file": "skiff-2.8.fwsc",
+    "sha256": "a1823a4dc42b130fb7b29272fc093610a21dca7dead790c1bfa387c8852a1d8e",
+    "play": {
+      "wav": "ec271b12a0dd915ee2bf8f5df9a298556e1b3ee971a6518907260a7eaa281062",
+      "events": "9ee5417ce14bd939281e2a3780e63bd8974b1ac6955b8f960ae5038c5b5c84ae",
+      "first": "08324877884ce41e0e46e58ad910c5a556187f1ccb82a34e73e4d6a06979b7f1",
+      "last": "0c65d95764da54c84f2dc42a6748b6d41aacd8b2144246b2d4b883aa361dfb24"
+    }
+  },
+  "sloop": {
+    "file": "sloop-2.8.5.fwsc",
+    "sha256": "b0446effb840740a3aa5c386ce004e79334e4f833d48d82a9eb5edbfde92ae67",
+    "play": {
+      "wav": "caacb3b8f119d54e7e0097ec93276720c794a59dd6883d83f70de567525fdd20",
+      "events": "1dd93cac0627ec705fd4ffb7b525c1eb9e87981a44c8498cde0a15972e9fd2b3",
+      "first": "f86f1b1a65ce880a14ebe3d926712fdb334bb35982ed36862915d2ae25126855",
+      "last": "85541dfbb84194abf94fad242610cb53409876dbe00a1859ca35c5e52281e4db"
+    }
+  },
+  "spampy": {
+    "file": "spampy-2.0.fwsc",
+    "sha256": "8a3ffcd65934e89c0c29d32f3a39a1b4f5c6336c93ac1140234a498e81a36dac",
+    "play": {
+      "wav": "ed6d8086db5fa43fb0a3a77488144e32705603a96c65c5e241c8745998012333",
+      "events": "b8b51c44d7ebb439daca3f9c0f0fc14ea2a838b20a098f6d31c318b4dfa42cbc",
+      "first": "5278d0a67f823b4365d31fb81d191320cb3b466458c5690672056964d1c05158",
+      "last": "d1c8ec146b63bdc61e5228e5e708b846795e31f74143f3786e3d63b9b03ce3c1"
+    }
+  },
+  "tonitor": {
+    "file": "tonitor-2026.11.10.fwsc",
+    "sha256": "c5d8838dc39505be4948f5ce4583c734bbec5130912e59f3a83d91ad73d26f79",
+    "play": {
+      "wav": "f63b25f4e55f7fa0e8f3a16cfd9a5d4b3feb4ffc68f90b70aed5f3180c937427",
+      "events": "0eb08bb47cda239a9474fb78ad66de254f7e0526f256bd8de6c5e6b5e3745e8d",
+      "first": "9c4e01da567b16c0499ec9f82cbd7b2744d1884f73aa8a2c7c0a28822de81555",
+      "last": "525ba95db981caf882428e649de3e6fef80f51c02b887a12c166acd39fda5c15"
+    }
+  },
+  "x0x": {
+    "file": "x0x-1.3.1.fwsc",
+    "sha256": "bf42d520804739ce298ebbfdb13176731851b85f95c4c451ce646bc31f91d07b",
+    "play": {
+      "wav": "e42bc16bbfd5e25f4e637450b73bafa85912d8b1193c6599fed402a5652a1e1f",
+      "events": "f1d521051d0522efb3d26bfefbddff60642ae5aba5ceec03894b1ae1fd195edf",
+      "first": "176ac09de5d0f9221817082956f7078d53ef245bf9f643f768b4373838b23511",
+      "last": "6275895b8dae9d92e8ef2e418c64188982f22b4a17cbb8b8d9513a12ed30baf8"
+    }
+  },
+  "zen": {
+    "file": "zen-1.2.fwsc",
+    "sha256": "e3c51c045b1a763b6d16d2a7e783289ee874b25790e9010c0a5a084ddb65a125",
+    "play": {
+      "wav": "fc08a47a55d2e4b87f5e4186307913c4815745c15626cf86191c834cf0fdba22",
+      "events": "ccadbfc857b5ee66bf8fcef3fba582bf18a9704af456e2d1dac8a6523919e934",
+      "first": "2acf44fbf84668521f6f2603287f48d9b2ae96ec836c270e2d41642680803a59",
+      "last": "1c6231564faf84ff66b7963de843a9f3349142a2f26da918727d0c90dc1b40dc"
+    }
+  }
+}

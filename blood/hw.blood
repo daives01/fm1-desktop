@@ -1,0 +1,128 @@
+namespace fm1
+
+pub const HW_SRC_BASE: u32 = 0x14300
+pub const HW_EQ_BASE: u32 = 0x1e000
+pub const HW_EQ_RAM: u32 = 0x1e800
+pub const HW_DSP_BASE: u32 = 0x1ee0400
+
+@derive(Copy)
+pub struct HwDsp {
+    regs: [u32;4] = [0;4]
+    pending: bool = false
+    active: bool = false
+    ran: bool = false
+    done_at: u64 = 0
+    jobs: u64 = 0
+}
+
+@derive(Copy)
+pub struct EqState {
+    s1: f64 = 0.0
+    s2: f64 = 0.0
+}
+
+pub struct HwEq {
+    regs: [u32;8] = [0;8]
+    ram: [u32;208] = [0;208]
+    pending: bool = false
+    done_at: u64 = 0
+    runs: u64 = 0
+    state: Map<u32,EqState> = Map.new()
+    buf: Vec<f64> = []
+}
+
+@derive(Copy)
+pub struct HwSrc {
+    regs: [u32;9] = [0;9]
+    pending: bool = false
+    done_at: u64 = 0
+    runs: u64 = 0
+}
+
+pub fn Board.hw_reset(mut b: Board) {
+    b.hwdsp = HwDsp { jobs: b.hwdsp.jobs }
+    b.hwsrc = HwSrc { runs: b.hwsrc.runs }
+    b.hweq.regs = [0;8]
+    b.hweq.pending = false
+    b.hweq.done_at = 0
+}
+
+@overflow(wrap)
+pub fn Board.hw_read(b: Board, addr: u32, cycles: u64) -> u32 {
+    if addr-HW_EQ_RAM < 832 { return b.hweq.ram[(addr-HW_EQ_RAM)/4] }
+    if addr-HW_EQ_BASE < 32 {
+        let i = (addr-HW_EQ_BASE)/4
+        let v = b.hweq.regs[i]
+        if i == 0 && b.hweq.pending && cycles >= b.hweq.done_at { return (v&0xfffffffe)|0x80000000 }
+        return v
+    }
+    if addr-HW_SRC_BASE < 36 {
+        let i = (addr-HW_SRC_BASE)/4
+        let v = b.hwsrc.regs[i]
+        if i == 0 && b.hwsrc.pending && cycles >= b.hwsrc.done_at { return v|0x80 }
+        return v
+    }
+    if addr-HW_DSP_BASE < 16 && addr&3 == 0 {
+        let v = b.hwdsp.regs[(addr-HW_DSP_BASE)/4]
+        if addr == HW_DSP_BASE && cycles >= b.hwdsp.done_at {
+            if b.hwdsp.ran { v = (v&0xfffffffe)|0x10000 }
+            if b.hwdsp.pending { v |= 0x80 }
+        }
+        return v
+    }
+    0
+}
+
+@overflow(wrap)
+pub fn Board.hw_write(mut b: Board, addr: u32, value: u32, cycles: u64) {
+    if b.hwdsp.active { return }
+    b.hwdsp.active = true
+    defer { b.hwdsp.active = false }
+    if addr-HW_EQ_RAM < 832 {
+        b.hweq.ram[(addr-HW_EQ_RAM)/4] = value
+    } else if addr-HW_EQ_BASE < 32 {
+        let i = (addr-HW_EQ_BASE)/4
+        if i != 0 { b.hweq.regs[i] = value; return }
+        let was = b.hw_read(HW_EQ_BASE,cycles)
+        if value&0x40000000 != 0 { b.hweq.pending = false }
+        b.hweq.regs[0] = value&0x3fffffff
+        if value&0x80000001 == 1 && was&1 == 0 {
+            let cost = b.hw_eq_run()
+            b.hweq.runs += 1
+            b.hweq.pending = true
+            b.hweq.done_at = cycles+cost
+        }
+    } else if addr-HW_SRC_BASE < 36 {
+        let i = (addr-HW_SRC_BASE)/4
+        if i != 0 { b.hwsrc.regs[i] = value; return }
+        if value&0x40 != 0 { b.hwsrc.pending = false }
+        b.hwsrc.regs[0] = value& ~0xc0u32
+        if value&0x88 == 8 {
+            let cost = b.hw_src_run()
+            b.hwsrc.regs[0] &= ~8u32
+            b.hwsrc.runs += 1
+            b.hwsrc.pending = true
+            b.hwsrc.done_at = cycles+cost
+        }
+    } else if addr-HW_DSP_BASE < 16 && addr&3 == 0 {
+        let i = (addr-HW_DSP_BASE)/4
+        if i != 0 { b.hwdsp.regs[i] = value; return }
+        if value&0x40 != 0 { b.hwdsp.pending = false }
+        b.hwdsp.regs[0] = value& ~0xc0u32
+        if value&0x81 == 1 {
+            let count = std.num.max((value>>8)&255,1)
+            let desc = b.hwdsp.regs[1]
+            let k = b.hwdsp.regs[2]
+            let room: u64 = 1<<24
+            let cost: u64 = 0
+            for j in 0..count {
+                if value&8 != 0 { cost += b.hw_vector(desc+32*j,k,mut room) }
+                else { cost += b.hw_fft(desc+16*j,mut room) }
+            }
+            b.hwdsp.jobs += count.to_u64()
+            b.hwdsp.pending = true
+            b.hwdsp.ran = true
+            b.hwdsp.done_at = cycles+cost
+        }
+    }
+}

@@ -6,7 +6,7 @@ FM1_LIVE_BIN="${FM1_LIVE_BIN:-$tools/bin/fm1-live}"
 LINK_FWSC="${LINK_FWSC:-$script_dir/../dist/firmware/sloop-desktop-2.8.5-d5.fwsc}"
 run="${1:?Usage: emulate-link.sh EMPTY_DIR [FIRMWARE.fwsc]}"
 shift
-bin="${FM1_DESKTOP_BIN:-$script_dir/../target/debug/fm1-desktop}"
+bin="${FM1_DESKTOP_BIN:-$script_dir/../blood/.native/fm1-desktop}"
 mkdir -p "$run/work"
 shot="$("$bin" link-trace "$run" "$@")"
 cd "$run"

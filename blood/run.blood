@@ -85,9 +85,9 @@ pub fn rgb(screen: [u16]) -> Vec<u8> {
     pixels
 }
 
-priv fn capture(dir: str, t: Trace, screen: [u16]) needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error, std.sys.IoError } {
+priv fn capture(dir: str, t: Trace, screen: [u16]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error, std.sys.IoError } {
     let path = std.path.join(dir, "screen-${secs(t.time)}.png")
-    check(Native.png(path, rgb(screen), 240, 240))?
+    write_png(path, rgb(screen), 240, 240)?
     let hash = std.text.fmt_hex_u64(frame_hash(screen), 16)
     t.emit("screen", "\"path\":${quote(path)},\"hash\":\"$hash\"")?
 }
@@ -98,7 +98,7 @@ pub const SAVE_NS: u64 = 2000000000
 pub fn tick(rate: u32) -> u64 { (128000000000 + rate.to_u64()/2) / rate.to_u64() }
 
 priv fn play(opts: Options, mut t: Trace, mut fw: Firmware, mut wav: Recorder, boot: u64)
-    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error, std.sys.IoError } {
+    needs { JitMemory, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error, std.sys.IoError } {
     let start = now()
     let pos: u64 = 0
     let shot: u64 = 0
@@ -133,8 +133,7 @@ priv fn play(opts: Options, mut t: Trace, mut fw: Firmware, mut wav: Recorder, b
         if step { t.report(0, false)? }
         while pos < opts.script.len() && opts.script[pos].at <= at {
             let e = opts.script[pos].input
-            t.input(e)?
-            fw.input(e)?
+            t.apply(mut fw, e)?
             pos += 1
         }
         while shot < opts.screens.len() && opts.screens[shot] <= at {
@@ -148,7 +147,7 @@ priv fn play(opts: Options, mut t: Trace, mut fw: Firmware, mut wav: Recorder, b
 }
 
 priv fn offline(opts: Options, mut t: Trace)
-    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error, std.sys.IoError } {
+    needs { JitMemory, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error, std.sys.IoError } {
     let began = now()
     let data = read_firmware(opts.path)?
     if !opts.out.is_empty() { std.sys.Fs.make_dir_all(opts.out)? }
@@ -168,7 +167,7 @@ priv fn offline(opts: Options, mut t: Trace)
 
 pub fn io_message(e: std.sys.IoError) -> str { "${e.path}: ${e.kind.message()}" }
 
-pub fn run(args: [str]) needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error, std.sys.IoError } {
+pub fn run(args: [str]) needs { JitMemory, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error, std.sys.IoError } {
     let opts = options(args)?
     let t = Trace.open(opts.events)?
     defer Trace.close(move t)

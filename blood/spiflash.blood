@@ -1,0 +1,117 @@
+namespace fm1
+
+pub const SPI0_BASE: u32 = 0x11c00
+
+pub struct SpiFlash {
+    pub con: u32 = 0
+    pub buf: u32 = 0
+    pub jedec: [u8;3] = [0x85,0x60,0x14]
+    pub changed: Option<(u64,u64)> = .None
+    pub revision: u32 = 0
+    selected: bool = false
+    cmd: u8 = 0
+    nbytes: u64 = 0
+    addr: u64 = 0
+    enabled: bool = false
+    pending: Vec<u8> = []
+}
+
+pub fn SpiFlash.busy(f: SpiFlash) -> bool { f.selected }
+
+pub fn SpiFlash.chip_reset(mut f: SpiFlash) {
+    f.con = 0
+    f.buf = 0
+    f.selected = false
+    f.cmd = 0
+    f.nbytes = 0
+    f.pending.clear()
+}
+
+@overflow(wrap)
+priv fn SpiFlash.mark(mut f: SpiFlash, start: u64, end: u64) {
+    if start >= end { return }
+    f.changed = .Some((start,end))
+    f.revision += 1
+}
+
+pub fn SpiFlash.set_cs(mut f: SpiFlash, low: bool, mut flash: [u8]) {
+    if low == f.selected { return }
+    if low {
+        f.cmd = 0
+        f.nbytes = 0
+        f.pending.clear()
+    } else if f.cmd == 0x02 {
+        let count = f.pending.len()
+        let start = f.addr & (FLASH_SIZE-1)
+        for i in 0..count {
+            let pos = (start+i) & (FLASH_SIZE-1)
+            if pos < flash.len() { flash[pos] &= f.pending[i] }
+        }
+        f.mark(start,std.num.min(start+count,std.num.min(flash.len(),FLASH_SIZE)))
+        f.pending.clear()
+        f.enabled = false
+    }
+    f.selected = low
+}
+
+priv fn SpiFlash.erase(mut f: SpiFlash, size: u64, mut flash: [u8]) {
+    if !f.enabled { return }
+    f.enabled = false
+    let start = f.addr & ~(size-1) & (FLASH_SIZE-1)
+    let end = std.num.min(start+size,std.num.min(FLASH_SIZE,flash.len()))
+    if end <= start { return }
+    for i in start..end { flash[i] = 255 }
+    f.mark(start,end)
+}
+
+priv fn SpiFlash.transfer(mut f: SpiFlash, byte: u8, mut flash: [u8]) -> u8 {
+    if !f.selected { return 255 }
+    let i = f.nbytes
+    f.nbytes += 1
+    if i == 0 {
+        f.cmd = byte
+        f.addr = 0
+        if byte == 0x06 { f.enabled = true }
+        if byte == 0x04 { f.enabled = false }
+        return 255
+    }
+    let k = i-1
+    match f.cmd {
+        0x9f => if k < 3 { f.jedec[k] } else { 255 }
+        0x4b => if k < 4 { 255 } else { "FM1-".byte(k & 3) }
+        0x05 => if f.enabled { 2 } else { 0 }
+        0x35 => 0
+        0x03 | 0x0b | 0x20 | 0xd8 | 0x02 => {
+            if k < 3 {
+                f.addr = (f.addr << 8) | byte.to_u64()
+                if k == 2 {
+                    if f.cmd == 0x20 { f.erase(4096,mut flash) }
+                    if f.cmd == 0xd8 { f.erase(65536,mut flash) }
+                }
+            } else if f.cmd == 0x02 {
+                if f.pending.len() < FLASH_SIZE { f.pending.push(byte) }
+            } else if f.cmd == 0x03 || (f.cmd == 0x0b && k > 3) {
+                let offset = if f.cmd == 0x0b { k-4 } else { k-3 }
+                let pos = (f.addr+offset) & (FLASH_SIZE-1)
+                if pos < flash.len() { return flash[pos] }
+            }
+            255
+        }
+        _ => 255
+    }
+}
+
+pub fn SpiFlash.read(f: SpiFlash, addr: u32) -> u32 {
+    if addr == SPI0_BASE { f.con } else if addr == SPI0_BASE+8 { f.buf } else { 0 }
+}
+
+pub fn SpiFlash.write(mut f: SpiFlash, addr: u32, value: u32, mut flash: [u8]) {
+    if addr == SPI0_BASE {
+        f.con = (value & ~0x8000) | (f.con & 0x8000)
+        if (value & 0x4000) != 0 { f.con &= ~0xc000 }
+    } else if addr == SPI0_BASE+8 {
+        let rx = f.transfer(value.to_u8(),mut flash)
+        f.buf = if (f.con & 0x1000) != 0 { rx.to_u32() } else { value & 255 }
+        f.con |= 0x8000
+    }
+}

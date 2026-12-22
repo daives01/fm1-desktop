@@ -1,0 +1,296 @@
+namespace fm1
+
+pub shareable extern service AUMemory {
+    fn calloc(count: u64, size: u64) -> u64 = "calloc"
+    fn free(addr: u64) = "free"
+    fn copy(dst: u64, src: u64, count: u64) -> u64 = "memcpy"
+    fn zero(dst: u64, byte: i32, count: u64) -> u64 = "memset"
+    fn load8(ptr: u64, order: i32) -> u8 = "__atomic_load_1"
+    fn load16(ptr: u64, order: i32) -> u16 = "__atomic_load_2"
+    fn load32(ptr: u64, order: i32) -> u32 = "__atomic_load_4"
+    fn load64(ptr: u64, order: i32) -> u64 = "__atomic_load_8"
+    fn store8(ptr: u64, value: u8, order: i32) = "__atomic_store_1"
+    fn store16(ptr: u64, value: u16, order: i32) = "__atomic_store_2"
+    fn store32(ptr: u64, value: u32, order: i32) = "__atomic_store_4"
+    fn store64(ptr: u64, value: u64, order: i32) = "__atomic_store_8"
+    fn add32(ptr: u64, value: u32, order: i32) -> u32 = "__atomic_fetch_add_4"
+    fn add64(ptr: u64, value: u64, order: i32) -> u64 = "__atomic_fetch_add_8"
+    fn swap32(ptr: u64, value: u32, order: i32) -> u32 = "__atomic_exchange_4"
+    fn swap64(ptr: u64, value: u64, order: i32) -> u64 = "__atomic_exchange_8"
+    fn cas32(ptr: u64, @ptr mut expected: [u32], value: u32, ok: i32, miss: i32) -> u8 = "__atomic_compare_exchange_4"
+    fn cas64(ptr: u64, @ptr mut expected: [u64], value: u64, ok: i32, miss: i32) -> u8 = "__atomic_compare_exchange_8"
+    fn open(@ptr name: [u8], flags: i32, ...mode: u32) -> i32 = "shm_open"
+    fn unlink(@ptr name: [u8]) -> i32 = "shm_unlink"
+    fn resize(fd: i32, size: i64) -> i32 = "ftruncate"
+    fn stat(fd: i32, mut st: std.sys.CStat) -> i32 = "fstat"
+    fn close(fd: i32) -> i32 = "close"
+    fn map(addr: u64, size: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap"
+    fn unmap(addr: u64, size: u64) -> i32 = "munmap"
+    fn time(clock: i32) -> u64 = "clock_gettime_nsec_np"
+}
+
+pub const AU_SIZE: u64 = 280960
+pub const AU_MAGIC: u64 = 0x464d314442524447
+pub const AU_VERSION: u32 = 3
+pub const AU_NAME: str = "/fm1-desktop"
+pub const AU_CAPACITY: u64 = 16384
+pub const AU_STALE: u64 = 500000000
+pub const AU_RATE: u64 = 12
+pub const AU_MAX: u64 = 16
+pub const AU_STATUS_SEQ: u64 = 20
+pub const AU_STATUS_LEN: u64 = 24
+pub const AU_STATUS: u64 = 28
+pub const AU_APP_BEAT: u64 = 160
+pub const AU_PLUGIN_BEAT: u64 = 168
+pub const AU_OWNER: u64 = 176
+pub const AU_UNDERRUNS: u64 = 184
+pub const AU_SLICE: u64 = 192
+pub const AU_OVERFLOW: u64 = 196
+pub const AU_DISCARD: u64 = 200
+pub const AU_AUDIO_WRITE: u64 = 256
+pub const AU_AUDIO_READ: u64 = 384
+pub const AU_MIDI_WRITE: u64 = 512
+pub const AU_MIDI_READ: u64 = 640
+pub const AU_MIDI: u64 = 768
+pub const AU_AUDIO: u64 = 1792
+pub const AU_VIEW_BEAT: u64 = 132864
+pub const AU_SCREEN_SEQ: u64 = 132872
+pub const AU_LIBRARY_SEQ: u64 = 132876
+pub const AU_COUNT: u64 = 132880
+pub const AU_CURRENT: u64 = 132884
+pub const AU_SELECT_SEQ: u64 = 132888
+pub const AU_SELECT: u64 = 132892
+pub const AU_SCREEN: u64 = 132896
+pub const AU_NAMES: u64 = 248096
+
+@derive(Copy)
+pub struct AUMap { pub raw: u64 }
+
+pub fn AUMap.get32(b: AUMap, offset: u64) -> u32 needs { AUMemory } {
+    AUMemory.load32(b.raw + offset, 2)
+}
+
+pub fn AUMap.get64(b: AUMap, offset: u64) -> u64 needs { AUMemory } {
+    AUMemory.load64(b.raw + offset, 2)
+}
+
+pub fn AUMap.put32(b: AUMap, offset: u64, value: u32) needs { AUMemory } {
+    AUMemory.store32(b.raw + offset, value, 3)
+}
+
+pub fn AUMap.put64(b: AUMap, offset: u64, value: u64) needs { AUMemory } {
+    AUMemory.store64(b.raw + offset, value, 3)
+}
+
+pub fn AUMap.close(b: AUMap) needs { AUMemory } {
+    if b.raw != 0 { let _ = AUMemory.unmap(b.raw, AU_SIZE) }
+}
+
+priv fn au_attach(fd: i32, create: bool) -> (u64, bool) needs { AUMemory } {
+    let st = std.sys.zero_stat()
+    if AUMemory.stat(fd, mut st) != 0 { return (0, false) }
+    let size = std.sys.stat_size(st)
+    let fresh = size == 0 && create
+    if fresh {
+        if AUMemory.resize(fd, AU_SIZE.to_i64()) != 0 { return (0, false) }
+    } else if size < AU_SIZE.to_i64() { return (0, true) }
+    let addr = AUMemory.map(0, AU_SIZE, 3, 1, fd, 0)
+    if addr == std.u64.MAX || addr == 0 { return (0, false) }
+    let b = AUMap { raw: addr }
+    if fresh {
+        b.put32(8, AU_VERSION)
+        b.put64(0, AU_MAGIC)
+    } else if b.get64(0) != AU_MAGIC || b.get32(8) != AU_VERSION {
+        b.close()
+        return (0, true)
+    }
+    (addr, false)
+}
+
+pub fn AUMap.open(name: [u8], create: bool) -> AUMap needs { AUMemory } {
+    let empty = AUMap { raw: 0 }
+    let path: [u8; 32] = [0; 32]
+    if name.is_empty() {
+        for i in 0..AU_NAME.len() { path[i] = AU_NAME.byte(i) }
+    } else {
+        if name.len() > 31 || name[0] != 47 { return empty }
+        for i in 0..name.len() {
+            if name[i] == 0 || (i > 0 && name[i] == 47) { return empty }
+            path[i] = name[i]
+        }
+    }
+    for attempt in 0..2 {
+        let fd = AUMemory.open(path, if create { 514 } else { 2 }, 384)
+        if fd < 0 { return empty }
+        let (addr, stale) = au_attach(fd, create)
+        let _ = AUMemory.close(fd)
+        if addr != 0 { return AUMap { raw: addr } }
+        if !stale || !create || attempt > 0 || AUMemory.unlink(path) != 0 { return empty }
+    }
+    empty
+}
+
+pub fn AUMap.ahead(b: AUMap) -> u64 needs { AUMemory } {
+    std.num.clamp(b.get32(AU_SLICE).to_u64() + 256, 512, AU_CAPACITY)
+}
+
+pub fn AUMap.discard_audio(b: AUMap) needs { AUMemory } {
+    if b.raw == 0 { return }
+    let target = b.get64(AU_AUDIO_WRITE)
+    let old: [u64;1] = [b.get64(AU_DISCARD)]
+    while target > old[0] {
+        if AUMemory.cas64(b.raw + AU_DISCARD,mut old,target,3,0) != 0 { break }
+    }
+}
+
+pub fn AUMap.queued(b: AUMap) -> u64 needs { AUMemory } {
+    let read = b.get64(AU_AUDIO_READ)
+    let write = b.get64(AU_AUDIO_WRITE)
+    if read >= write { return 0 }
+    std.num.min(write - read, AU_CAPACITY)
+}
+
+@overflow(wrap)
+pub fn AUMap.push_audio(b: AUMap, frames: [f32], limit: u64) -> u64 needs { AUMemory } {
+    let write = b.get64(AU_AUDIO_WRITE)
+    let n = std.num.min(frames.len()/2, limit - std.num.min(b.queued(), limit))
+    for i in 0..n {
+        let addr = b.raw + AU_AUDIO + ((write + i) % AU_CAPACITY) * 8
+        AUMemory.store32(addr, frames[2*i].to_bits(), 0)
+        AUMemory.store32(addr + 4, frames[2*i+1].to_bits(), 0)
+    }
+    b.put64(AU_AUDIO_WRITE, write + n)
+    n
+}
+
+@overflow(wrap)
+pub fn AUMap.read_midi(b: AUMap, mut data: [u8]) -> i32 needs { AUMemory } {
+    if AUMemory.swap32(b.raw + AU_OVERFLOW, 0, 2) != 0 {
+        b.put64(AU_MIDI_READ, b.get64(AU_MIDI_WRITE))
+        return -1
+    }
+    let read = b.get64(AU_MIDI_READ)
+    if read == b.get64(AU_MIDI_WRITE) { return 0 }
+    let word = b.get32(AU_MIDI + (read % 256) * 4)
+    b.put64(AU_MIDI_READ, read + 1)
+    let n = std.num.min(std.num.min((word >> 24).to_u64(), 3), data.len())
+    for i in 0..n { data[i] = (word >> (8*i).to_u32()).to_u8() }
+    n.to_i32()
+}
+
+pub fn audio_buffers(list: u64, frames: u64, spare: u64) -> bool needs { AUMemory } {
+    if list == 0 || frames > AU_CAPACITY { return false }
+    let n = AUMemory.load32(list, 0).to_u64()
+    if n == 0 || n > 2 { return false }
+    for i in 0..n {
+        let slot = list + 8 + i*16
+        let channels = AUMemory.load32(slot, 0).to_u64()
+        if channels == 0 || channels > 2 { return false }
+        let bytes = frames * channels * 4
+        if AUMemory.load64(slot + 8, 0) == 0 {
+            if spare == 0 { return false }
+            AUMemory.store64(slot + 8, spare + i*AU_CAPACITY*8, 0)
+        } else if AUMemory.load32(slot + 4, 0).to_u64() < bytes { return false }
+        AUMemory.store32(slot + 4, bytes.to_u32(), 0)
+    }
+    true
+}
+
+@overflow(wrap)
+pub fn AUMap.deliver(b: AUMap, list: u64, frames: u64) -> u64 needs { AUMemory } {
+    let buffers = AUMemory.load32(list, 0).to_u64()
+    let cursor = if b.raw == 0 { 0 } else { b.get64(AU_AUDIO_READ) }
+    let read = if b.raw == 0 { 0 } else { std.num.max(cursor,b.get64(AU_DISCARD)) }
+    let write = if b.raw == 0 { 0 } else { b.get64(AU_AUDIO_WRITE) }
+    let n = if write <= read { 0 } else { std.num.min(frames, write-read) }
+    for i in 0..buffers {
+        let slot = list + 8 + i*16
+        let channels = AUMemory.load32(slot, 0).to_u64()
+        let dst = AUMemory.load64(slot + 8, 0)
+        if channels == 2 && i == 0 {
+            let first = std.num.min(n, AU_CAPACITY - (read % AU_CAPACITY))
+            if first > 0 {
+                let _ = AUMemory.copy(dst, b.raw + AU_AUDIO + (read % AU_CAPACITY)*8, first*8)
+            }
+            if n > first { let _ = AUMemory.copy(dst + first*8, b.raw + AU_AUDIO, (n - first)*8) }
+        } else if channels == 1 {
+            for j in 0..n {
+                let src = b.raw + AU_AUDIO + ((read + j) % AU_CAPACITY)*8
+                let word = AUMemory.load32(src + 4*i, 0)
+                if buffers == 1 {
+                    let average = (std.f32.from_bits(word) + std.f32.from_bits(AUMemory.load32(src + 4, 0))) * 0.5
+                    AUMemory.store32(dst + j*4, average.to_bits(), 0)
+                } else { AUMemory.store32(dst + j*4, word, 0) }
+            }
+        } else { let _ = AUMemory.zero(dst, 0, n*channels*4) }
+        if n < frames { let _ = AUMemory.zero(dst + n*channels*4, 0, (frames - n)*channels*4) }
+    }
+    if read+n != cursor {
+        let expected: [u64;1] = [cursor]
+        let committed = AUMemory.cas64(b.raw + AU_AUDIO_READ,mut expected,read+n,3,0)
+        if committed == 0 || b.get64(AU_DISCARD) > read {
+            for i in 0..buffers {
+                let slot = list + 8 + i*16
+                let _ = AUMemory.zero(AUMemory.load64(slot+8,0),0,AUMemory.load32(slot+4,0).to_u64())
+            }
+            return 0
+        }
+    }
+    n
+}
+
+pub fn AUMap.begin_write(b: AUMap, offset: u64) -> u32 needs { AUMemory } {
+    let odd = b.get32(offset) | 1
+    let _ = AUMemory.swap32(b.raw + offset, odd, 4)
+    odd
+}
+
+@overflow(wrap)
+pub fn AUMap.end_write(b: AUMap, offset: u64, odd: u32) needs { AUMemory } {
+    b.put32(offset, odd + 1)
+}
+
+pub fn AUMap.put_text(b: AUMap, offset: u64, text: [u8], capacity: u64) -> u64 needs { AUMemory } {
+    let n = std.num.min(text.len(), capacity)
+    while n != 0 && n < text.len() && (text[n] & 192) == 128 { n -= 1 }
+    for i in 0..capacity/4 {
+        let word: u32 = 0
+        for j in 0..4 {
+            if i*4+j < n { word |= text[i*4+j].to_u32() << (8*j).to_u32() }
+        }
+        AUMemory.store32(b.raw + offset + i*4, word, 0)
+    }
+    n
+}
+
+pub fn AUMap.library(b: AUMap, names: [u8], current: i32) needs { AUMemory } {
+    let odd = b.begin_write(AU_LIBRARY_SEQ)
+    let count: u64 = 0
+    let start: u64 = 0
+    while count < 512 && start < names.len() {
+        let end = std.bytes.find_byte(names, start, names.len(), 0)
+        let _ = b.put_text(AU_NAMES + count*64, names[start..end], 64)
+        count += 1
+        start = end + 1
+    }
+    b.put32(AU_COUNT, count.to_u32())
+    b.put32(AU_CURRENT, if current < 0 { std.u32.MAX } else { current.to_u32() })
+    b.end_write(AU_LIBRARY_SEQ, odd)
+}
+
+pub fn AUMap.status(b: AUMap, text: [u8]) needs { AUMemory } {
+    let odd = b.begin_write(AU_STATUS_SEQ)
+    let length = b.put_text(AU_STATUS, text, 128)
+    b.put32(AU_STATUS_LEN, length.to_u32())
+    b.end_write(AU_STATUS_SEQ, odd)
+}
+
+pub fn AUMap.screen(b: AUMap, pixels: [u16]) needs { AUMemory } {
+    if pixels.len() != 57600 { return }
+    let odd = b.begin_write(AU_SCREEN_SEQ)
+    for i in 0..28800 {
+        let word = pixels[i*2].to_u32() | (pixels[i*2+1].to_u32() << 16)
+        AUMemory.store32(b.raw + AU_SCREEN + i*4, word, 0)
+    }
+    b.end_write(AU_SCREEN_SEQ, odd)
+}

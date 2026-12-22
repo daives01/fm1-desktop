@@ -1,0 +1,339 @@
+namespace fm1
+
+@derive(Copy)
+pub struct SkipArm { start: u32, middle: u32, end: u32 }
+
+pub struct Cpu {
+    r: [u32; 20] = [0;20]
+    s: [u32; 16] = [0;16]
+    pc: u32
+    id: u32 = 0
+    flags: u32 = 0
+    user: bool = true
+    enabled: bool = false
+    nested: bool = false
+    levels: Vec<u32> = []
+    user_mask: u32 = 0
+    rep_start: u32 = 0
+    rep_end: u32 = 0
+    remain: u32 = 0
+    skips: Vec<SkipArm> = []
+    pending: bool = false
+    held: [u32;16] = [0;16]
+    masks: [u32;16] = [0;16]
+    outside: bool = false
+    idle: bool = false
+}
+
+pub fn Cpu.can_enter(cpu: Cpu, priority: u32) -> bool {
+    if !cpu.enabled || cpu.s[11]&256 == 0 || cpu.rep_end != 0 || cpu.pending || !cpu.skips.is_empty() { return false }
+    cpu.levels.is_empty() || (cpu.nested && cpu.levels[cpu.levels.len()-1] < priority)
+}
+
+pub fn Cpu.interrupt(mut cpu: Cpu, to: u32, priority: u32) {
+    cpu.s[0] = cpu.pc
+    let mask: u32 = 1 << std.num.min(cpu.levels.len(),31).to_u32()
+    if cpu.user {
+        cpu.user_mask |= mask
+        cpu.s[12] = cpu.r[SP]
+        cpu.r[SP] = cpu.s[13]
+        cpu.user = false
+    } else { cpu.user_mask &= ~mask }
+    cpu.levels.push(priority)
+    cpu.nested = false
+    cpu.pc = to
+    cpu.idle = false
+}
+
+priv fn Cpu.special(cpu: Cpu, n: u32) -> u32 {
+    match n {
+        3 => cpu.r[RETS]
+        5 => (cpu.s[5]&0xfffffff0) | cpu.flags
+        6 => cpu.id
+        11 => {
+            let active: u32 = 0
+            for prio in cpu.levels { active |= 1 << prio }
+            (cpu.s[11]&0xfffffd00) | active | (if cpu.enabled { 512 } else { 0 })
+        }
+        14 => cpu.r[SP]
+        15 => cpu.pc
+        _ => cpu.s[n]
+    }
+}
+
+priv fn Cpu.set_special(mut cpu: Cpu, n: u32, v: u32) {
+    match n {
+        3 => cpu.r[RETS] = v & 0x7fffffe
+        5 => { cpu.flags = v&15; cpu.s[5] = v }
+        11 => { cpu.s[11] = v; cpu.enabled = v&512 != 0 }
+        14 => cpu.r[SP] = v
+        _ => cpu.s[n] = v
+    }
+}
+
+priv fn Cpu.rti(mut cpu: Cpu) -> u32 {
+    let user = if cpu.levels.is_empty() { true } else {
+        let _ = cpu.levels.pop() ?? 0
+        cpu.user_mask & (1<<std.num.min(cpu.levels.len(),31).to_u32()) != 0
+    }
+    if user && !cpu.user {
+        cpu.s[13] = cpu.r[SP]
+        cpu.r[SP] = cpu.s[12]
+        cpu.user = true
+    }
+    cpu.nested = !cpu.levels.is_empty()
+    cpu.s[0]
+}
+
+@overflow(wrap)
+priv fn Cpu.stack(mut cpu: Cpu, mut bus: Board, i: Insn) -> bool {
+    let mask = i.v
+    if i.op == .Push {
+        if i.k != 0 {
+            cpu.r[SP] -= 4
+            bus.store(cpu.r[SP],4,cpu.r[RETS])
+        }
+        while mask != 0 {
+            let r = 31-mask.leading_zeros()
+            mask &= ~(1<<r)
+            cpu.r[SP] -= 4
+            bus.store(cpu.r[SP],4,cpu.r[r])
+        }
+    } else if i.op == .Pop {
+        while mask != 0 {
+            let r = mask.trailing_zeros()
+            mask &= mask-1
+            cpu.r[r] = bus.load(cpu.r[SP],4)
+            cpu.r[SP] += 4
+        }
+        if i.k != 0 {
+            let value = bus.load(cpu.r[SP],4)
+            cpu.r[SP] += 4
+            if i.k == 2 { cpu.pc = value; return true }
+            cpu.r[RETS] = value & 0x7fffffe
+        }
+    } else {
+        let push = i.op == .SaveSpecial
+        if mask&1 != 0 { cpu.nested = push }
+        for j in 0..15 {
+            let bit = if push { 14-j } else { j }
+            if mask&(1<<bit.to_u32()) == 0 { continue }
+            if push {
+                let v = cpu.special(bit.to_u32())
+                cpu.r[SP] -= 4
+                bus.store(cpu.r[SP],4,v)
+            } else {
+                let v = bus.load(cpu.r[SP],4)
+                cpu.r[SP] += 4
+                cpu.set_special(bit.to_u32(),v)
+            }
+        }
+        if push && mask&32 != 0 { cpu.flags = 0 }
+    }
+    false
+}
+
+@overflow(wrap)
+priv fn Cpu.transfer(mut cpu: Cpu, mut bus: Board, i: Insn) {
+    let store = i.k&2 != 0
+    let down = i.k&4 != 0
+    let addr = cpu.r[i.a]
+    if down { addr -= 4*i.v.popcount() }
+    let first = addr
+    let mask = i.v
+    while mask != 0 {
+        let r = mask.trailing_zeros()
+        mask &= mask-1
+        if store { bus.store(addr,4,cpu.r[r]) } else { cpu.r[r] = bus.load(addr,4) }
+        addr += 4
+    }
+    if i.k&1 != 0 && (store || i.v&(1<<i.a) == 0) { cpu.r[i.a] = if down { first } else { addr } }
+}
+
+@overflow(wrap)
+priv fn Cpu.mem_op(mut cpu: Cpu, mut bus: Board, i: Insn) {
+    let base = cpu.r[i.a]
+    let to = base + i.v + (cpu.r[i.b]<<i.x)
+    let addr = if i.k&POST != 0 { base } else { to }
+    let value = cpu.r[i.d]
+    if i.k&(PRE|POST) != 0 { cpu.r[i.a] = to }
+    let width = i.k&15
+    if i.op == .Write {
+        bus.store(addr,width,if width == 2 && i.k&SIGN != 0 { value>>16 } else { value })
+        if width == 8 { bus.store(addr+4,4,cpu.r[i.d+1]) }
+    } else {
+        let v = bus.load(addr,width)
+        cpu.r[i.d] = if i.k&SIGN != 0 { extend_bits(v,width*8) } else { v }
+        if width == 8 { cpu.r[i.d+1] = bus.load(addr+4,4) }
+    }
+}
+
+@overflow(wrap)
+pub fn Board.end_of(bus: Board, from: u32, count: u32) -> u32 {
+    let left = count
+    let pc = from
+    let nested: u32 = 0
+    while left != 0 && nested < 256 {
+        let op = decode_pi(bus.fetch(pc))
+        if op.op == .Invalid { break }
+        pc += op.size
+        if op.pair { pc += decode_pi(bus.fetch(pc)).size }
+        else if op.op == .Repeat { pc += op.x }
+        else if op.op == .Predicate { left += (op.x&15)+(op.x>>4); nested += 1 }
+        left -= 1
+    }
+    pc
+}
+
+priv fn Cpu.close_arm(mut cpu: Cpu, at: u32, next: u32, jumped: bool) {
+    let pc = cpu.pc
+    for j in 0..cpu.skips.len() {
+        if cpu.skips[j].middle == pc {
+            pc = cpu.skips[j].end
+            let _ = cpu.skips.remove_copy(j) ?? SkipArm { start: 0, middle: 0, end: 0 }
+            break
+        }
+    }
+    let leave = jumped && cpu.r[RETS] != next
+    cpu.skips.retain { arm => pc <= arm.middle && !(leave && arm.start <= at && at < arm.middle && pc < arm.start) }
+    cpu.pc = pc
+}
+
+priv fn Cpu.reset_arm(mut cpu: Cpu, middle: u32) {
+    cpu.skips.retain { arm => arm.middle != middle }
+}
+
+@overflow(wrap)
+priv fn Cpu.exec(mut cpu: Cpu, mut bus: Board, i: Insn) -> bool {
+    let next = cpu.pc+i.size
+    let a = cpu.r[i.a]
+    let b = if i.k == BIT_INDEX { 1 << (cpu.r[i.b]&31) } else { cpu.r[i.b]+i.v }
+    let d = i.d
+    match i.op {
+        .Move => cpu.r[d] = b
+        .Add | .Sub | .ReverseSub | .Multiply | .And | .Or | .Xor | .AndNot | .Left | .Right | .Arithmetic | .SaturatingLeft | .AddCarry | .SubBorrow => {
+            if d == SP || i.a == SP { cpu.r[d] = a+b }
+            else { cpu.r[d] = math_op(mut cpu.flags,i.op,a,b) }
+        }
+        .Read | .Write => cpu.mem_op(mut bus,i)
+        .Float => cpu.r[d] = pi_float(mut cpu.flags,i.k,a,cpu.r[i.b],cpu.r[d])
+        .Compare => if pi_compare(i.k,a,b) { cpu.pc = next+i.x; return true }
+        .Decrement => {
+            cpu.r[i.a] = a-1
+            if pi_compare(i.k,a-1,b) { cpu.pc = next+i.x; return true }
+        }
+        .Call | .Jump => {
+            if i.op == .Call { cpu.r[RETS] = next }
+            cpu.pc = if i.a == ZERO { next+i.x } else { a }
+            return true
+        }
+        .Modify => {
+            let addr = a+i.x
+            let old = if i.modify == .Move { 0 } else { bus.load(addr,4) }
+            let discard: u32 = 0
+            bus.store(addr,4,math_op(mut discard,i.modify,old,b))
+        }
+        .MoveLow | .MoveHigh | .ByteWrite | .Extend | .Invert | .Negate | .Absolute | .Reverse | .CountZeros | .Saturate | .Rotate | .Extract | .Insert | .Divide => {
+            cpu.r[d] = unary_op(mut cpu.flags,i,a,b,cpu.r[d])
+        }
+        .PairMove => {
+            let hi = if i.a == ZERO { 0 } else { cpu.r[i.a+1] }
+            cpu.r[d] = a
+            cpu.r[d+1] = hi
+        }
+        .DualWord => dual_op(mut cpu.r,mut cpu.flags,i.v)
+        .Dsp => {
+            let value = pi_dsp(mut cpu.flags,i.v,a,cpu.r[i.b],cpu.r[d])
+            if value is .Some(result) { cpu.r[d] = result } else { bus.fault = cpu.pc; return true }
+        }
+        .ReadSpecial => cpu.r[d] = cpu.special(i.k)
+        .WriteSpecial => {
+            if i.k == 15 { cpu.pc = b; return true }
+            cpu.set_special(i.k,b)
+        }
+        .StackSwap => {
+            let reg: u32 = if i.k&4 == 0 { 12+(i.k&1) } else { 7+(i.k&1) }
+            if i.k&2 == 0 { cpu.r[SP] = cpu.s[reg] } else { cpu.s[reg] = cpu.r[SP] }
+        }
+        .Transfer => cpu.transfer(mut bus,i)
+        .Push | .Pop | .SaveSpecial | .LoadSpecial => return cpu.stack(mut bus,i)
+        .FlagBranch => if (cpu.flags&4 != 0) == (i.k == 0) { cpu.pc = next+i.x; return true }
+        .Lookup => {
+            if i.k == 4 { cpu.r[d] = bus.load(next+i.x,4) }
+            else { cpu.pc = next+2*bus.load(next+a,i.k); return true }
+        }
+        .Predicate => {
+            let middle = bus.end_of(next,i.x&15)
+            if !pi_compare(i.k,a,b) { cpu.pc = middle; return true }
+            if i.x>>4 != 0 {
+                let end = bus.end_of(middle,i.x>>4)
+                cpu.reset_arm(middle)
+                cpu.skips.push(SkipArm { start: next, middle, end })
+            }
+        }
+        .Repeat => {
+            cpu.rep_start = next
+            cpu.rep_end = next+i.x
+            cpu.remain = if i.a == ZERO { i.v } else if a < 32 { a } else { (a&31)+1 }
+            if i.a != ZERO { cpu.r[i.a] -= cpu.remain }
+            if cpu.remain == 0 { cpu.pc = cpu.rep_end; cpu.rep_end = 0; return true }
+        }
+        .Carry => cpu.flags = (cpu.flags&13) | (i.v<<1)
+        .Enable => cpu.enabled = i.v != 0
+        .InterruptReturn => { cpu.pc = cpu.rti(); bus.io.next_due = 0; return true }
+        .Lock => {
+            if bus.owner != 2 && bus.owner != cpu.id { bus.waiting[cpu.id] = 1; return true }
+            bus.owner = cpu.id
+        }
+        .Unlock => bus.owner = 2
+        .TestSet => {
+            cpu.flags = bus.load(a,1)&15
+            bus.store(a,1,255)
+            if cpu.flags&4 != 0 && bus.fetch(next).to_u32() == 0xfffde840 { bus.waiting[cpu.id] = a }
+        }
+        .Idle => if cpu.id == 0 { bus.io.idle() } else { cpu.idle = true }
+        .Nop => ()
+        .Trap => bus.illegal()
+        .Invalid => { bus.fault = cpu.pc; return true }
+    }
+    false
+}
+
+priv fn Cpu.paired(mut cpu: Cpu, mut bus: Board, i: Insn) -> bool {
+    let before = cpu.r
+    let jumped = cpu.exec(mut bus,i)
+    if cpu.pending {
+        for j in 0..16 { cpu.r[j] = (cpu.r[j] & ~cpu.masks[j]) | (cpu.held[j] & cpu.masks[j]) }
+    }
+    cpu.pending = i.pair
+    if i.pair {
+        let mask: u32 = match i.op {
+            .MoveHigh => 0xffff0000
+            .MoveLow => 0xffff
+            .ByteWrite => 255<<i.k
+            _ => 0xffffffff
+        }
+        let dst = if i.op == .DualWord && (i.v&254) == 222 { i.v>>28 } else { i.d }
+        let both = i.op == .PairMove || (i.op == .DualWord && i.v&254 != 222)
+        for j in 0..16 {
+            cpu.masks[j] = if j == dst { mask } else if cpu.r[j] != before[j] || (both && j == dst+1) { 0xffffffff } else { 0 }
+            cpu.held[j] = cpu.r[j]
+            cpu.r[j] = before[j]
+        }
+    }
+    jumped
+}
+
+@overflow(wrap)
+pub fn Cpu.step(mut cpu: Cpu, mut bus: Board) {
+    let at = cpu.pc
+    let i = bus.instruction(at)
+    let next = at+i.size
+    let jumped = if cpu.pending || i.pair { cpu.paired(mut bus,i) } else { cpu.exec(mut bus,i) }
+    if !jumped { cpu.pc = next }
+    if !cpu.skips.is_empty() { cpu.close_arm(at,next,jumped) }
+    if cpu.rep_end != 0 && !jumped && cpu.pc == cpu.rep_end {
+        cpu.remain -= 1
+        if cpu.remain == 0 { cpu.rep_end = 0 } else { cpu.pc = cpu.rep_start }
+    }
+}

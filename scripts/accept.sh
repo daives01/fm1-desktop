@@ -5,11 +5,8 @@ cd "$(dirname "$0")/.."
 mkdir -p "$FM1_ACCEPT_DIR"
 FM1_ACCEPT_DIR="$(cd "$FM1_ACCEPT_DIR" && pwd)"
 export FM1_HOME="$FM1_ACCEPT_DIR/data"
-cargo fmt --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
-cargo build --locked
-bin="${CARGO_TARGET_DIR:-target}/debug/fm1-desktop"
+scripts/test-blood.sh
+bin="blood/.native/fm1-desktop"
 sloop="$("$bin" hub get sloop)"
 amb="$("$bin" hub get amb)"
 "$bin" replay "$sloop" "$amb" "$sloop" "$amb"

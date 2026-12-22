@@ -1,0 +1,92 @@
+namespace fm1
+
+pub fn MacState.pick_files(s: MacState, folder: bool) needs { Cocoa, std.Unsafe } {
+    let pool = Cocoa.pool()
+    defer Cocoa.drain(pool)
+    let panel = ns(Cocoa.cls(c"NSOpenPanel"),c"openPanel")
+    let directory: u8 = if folder { 1 } else { 0 }
+    let file: u8 = 1-directory
+    Cocoa.flag(objc(),panel,Cocoa.sel(c"setCanChooseDirectories:"),directory)
+    Cocoa.flag(objc(),panel,Cocoa.sel(c"setCanChooseFiles:"),file)
+    Cocoa.flag(objc(),panel,Cocoa.sel(c"setCanCreateDirectories:"),directory)
+    Cocoa.flag(objc(),panel,Cocoa.sel(c"setAllowsMultipleSelection:"),file)
+    if !folder {
+        let fwsc = ns1(Cocoa.cls(c"UTType"),c"typeWithFilenameExtension:",ns_text("fwsc"))
+        let kind = if fwsc == 0 { Cocoa.data_type().read() } else { fwsc }
+        Cocoa.set(objc(),panel,Cocoa.sel(c"setAllowedContentTypes:"),ns_array([kind]))
+    }
+    if ns(panel,c"runModal") == 1 {
+        let urls = ns(panel,c"URLs")
+        for i in 0..ns(urls,c"count") {
+            post_mac(s.queue,if folder { 14 } else { 8 },0.0,0.0,0.0,ns(mac_at(urls,i),c"path"))
+        }
+    }
+}
+
+priv fn mac_reveal(path: [u8], link: bool) needs { Cocoa } {
+    if path.is_empty() { return }
+    let pool = Cocoa.pool()
+    defer Cocoa.drain(pool)
+    let value = ns_text(path)
+    let workspace = ns(Cocoa.cls(c"NSWorkspace"),c"sharedWorkspace")
+    if link {
+        let url = ns1(Cocoa.cls(c"NSURL"),c"URLWithString:",value)
+        let secure = Cocoa.test1(objc(),ns(url,c"scheme"),Cocoa.sel(c"isEqualToString:"),ns_text("https"))
+        if secure != 0 && ns(ns(url,c"host"),c"length") > 0 {
+            let _ = Cocoa.test1(objc(),workspace,Cocoa.sel(c"openURL:"),url)
+        }
+    } else {
+        let url = ns1(Cocoa.cls(c"NSURL"),c"fileURLWithPath:",value)
+        if url != 0 { Cocoa.set(objc(),workspace,Cocoa.sel(c"activateFileViewerSelectingURLs:"),ns_array([url])) }
+    }
+}
+
+priv fn mac_child(parent: u64, name: u64) -> u64 needs { Cocoa } {
+    ns1(parent,c"URLByAppendingPathComponent:",name)
+}
+
+priv fn install_component(folder: [u8]) -> i32 needs { Cocoa, std.Unsafe } {
+    let pool = Cocoa.pool()
+    defer Cocoa.drain(pool)
+    let bundle = ns(Cocoa.cls(c"NSBundle"),c"mainBundle")
+    let id = ns(bundle,c"bundleIdentifier")
+    if Cocoa.test1(objc(),id,Cocoa.sel(c"isEqualToString:"),ns_text("io.github.daives01.fm1desktop")) == 0 { return 0 }
+    let source = mac_child(ns(bundle,c"builtInPlugInsURL"),ns_text("FM-1 Desktop.component"))
+    mac_replace_component(source,ns_text(folder))
+}
+
+priv fn mac_replace_component(source: u64, folder: u64) -> i32 needs { Cocoa, std.Unsafe } {
+    if source == 0 || Cocoa.boolean(objc(),folder,Cocoa.sel(c"isAbsolutePath")) == 0 { return -1 }
+    let executable = ns_text("Contents/MacOS/FM-1 Desktop")
+    let binary = ns(mac_child(source,executable),c"path")
+    let manager = ns(Cocoa.cls(c"NSFileManager"),c"defaultManager")
+    let runnable = Cocoa.sel(c"isExecutableFileAtPath:")
+    if binary == 0 || Cocoa.test1(objc(),manager,runnable,binary) == 0 { return -1 }
+    let root = Cocoa.get2(objc(),Cocoa.cls(c"NSURL"),Cocoa.sel(c"fileURLWithPath:isDirectory:"),folder,1)
+    let target = mac_child(root,ns_text("FM-1 Desktop.component"))
+    let installed = ns(mac_child(target,executable),c"path")
+    let present = Cocoa.test1(objc(),manager,Cocoa.sel(c"fileExistsAtPath:"),ns(target,c"path")) != 0
+    if present {
+        let linked: u64 = 0
+        let ok = Cocoa.resource(objc(),target,Cocoa.sel(c"getResourceValue:forKey:error:"),mut linked,Cocoa.symlink().read(),0)
+        if ok == 0 || linked == 0 || Cocoa.boolean(objc(),linked,Cocoa.sel(c"boolValue")) != 0 { return -1 }
+        if Cocoa.test1(objc(),manager,runnable,installed) == 0 { return -1 }
+        if Cocoa.test2(objc(),manager,Cocoa.sel(c"contentsEqualAtPath:andPath:"),binary,installed) != 0 { return 0 }
+    }
+    let create = Cocoa.sel(c"createDirectoryAtURL:withIntermediateDirectories:attributes:error:")
+    if Cocoa.directory(objc(),manager,create,root,1,0,0) == 0 { return -1 }
+    let uuid = ns(ns(Cocoa.cls(c"NSUUID"),c"UUID"),c"UUIDString")
+    let stage = mac_child(root,ns1(ns_text(".fm1-"),c"stringByAppendingString:",uuid))
+    let remove = Cocoa.sel(c"removeItemAtURL:error:")
+    if Cocoa.test3(objc(),manager,Cocoa.sel(c"copyItemAtURL:toURL:error:"),source,stage,0) == 0 {
+        let _ = Cocoa.test2(objc(),manager,remove,stage,0)
+        return -1
+    }
+    let source_path = ns(stage,c"fileSystemRepresentation")
+    let target_path = ns(target,c"fileSystemRepresentation")
+    let swap: u32 = 2
+    let exclusive: u32 = 4
+    let result = Cocoa.swap(source_path,target_path,if present { swap } else { exclusive })
+    if result != 0 || present { let _ = Cocoa.test2(objc(),manager,remove,stage,0) }
+    if result == 0 { 1 } else { -1 }
+}

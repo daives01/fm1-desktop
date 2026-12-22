@@ -1,0 +1,39 @@
+namespace fm1
+
+pub fn AUMap.claim(b: AUMap, token: u64, stale: bool) -> bool needs { AUMemory } {
+    let owner = b.get64(AU_OWNER)
+    if owner == token { return true }
+    if owner != 0 && !stale { return false }
+    let expected: [u64; 1] = [owner]
+    if AUMemory.cas64(b.raw + AU_OWNER, mut expected, token, 4, 2) == 0 { return false }
+    b.discard_audio()
+    b.put32(AU_SLICE, 0)
+    true
+}
+
+pub fn AUMap.release(b: AUMap, token: u64) needs { AUMemory } {
+    let expected: [u64; 1] = [token]
+    let _ = AUMemory.cas64(b.raw + AU_OWNER, mut expected, 0, 4, 2)
+}
+
+pub fn AUMap.beat_plugin(b: AUMap, frames: u32) needs { AUMemory } {
+    let observed: [u32; 1] = [b.get32(AU_SLICE)]
+    while frames > observed[0] {
+        if AUMemory.cas32(b.raw + AU_SLICE, mut observed, frames, 0, 0) != 0 { break }
+    }
+    let _ = AUMemory.add64(b.raw + AU_PLUGIN_BEAT, 1, 3)
+}
+
+@overflow(wrap)
+pub fn AUMap.push_midi(b: AUMap, status: u32, first: u32, second: u32) -> bool needs { AUMemory } {
+    let kind = status & 240
+    if kind < 128 || kind == 240 { return false }
+    let short = kind == 192 || kind == 208
+    let len: u32 = if short { 2 } else { 3 }
+    let word = (status & 255) | ((first & 127) << 8) | (if short { 0 } else { (second & 127) << 16 }) | (len << 24)
+    let write = b.get64(AU_MIDI_WRITE)
+    if write - b.get64(AU_MIDI_READ) >= 256 { b.put32(AU_OVERFLOW, 1); return false }
+    b.put32(AU_MIDI + (write % 256) * 4, word)
+    b.put64(AU_MIDI_WRITE, write + 1)
+    true
+}

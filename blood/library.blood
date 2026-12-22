@@ -21,7 +21,7 @@ pub fn title(path: str) -> str {
     name[0..name.len()-13].clone()
 }
 
-pub fn state_path(home: str, path: str, bytes: [u8]) -> str needs { Native } {
+pub fn state_path(home: str, path: str, bytes: [u8]) -> str {
     let id = stem(path)
     let key = if (std.path.parent(path) ?? "") == std.path.join(home, "Hub") && safe_id(id) {
         "hub-$id"
@@ -29,7 +29,7 @@ pub fn state_path(home: str, path: str, bytes: [u8]) -> str needs { Native } {
     std.path.join(std.path.join(home, "State"), key)
 }
 
-pub fn import_file(home: str, path: str) -> str needs { std.sys.Fs, Native } fails { Error, std.sys.IoError } {
+pub fn import_file(home: str, path: str) -> str needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     let data = read_firmware(path)?
     validate(data)?
     let name = stem(path)
@@ -109,7 +109,7 @@ pub fn remove_entry(home: str, entry: Entry) needs { std.sys.Fs } fails { Error,
 }
 
 test "library imports are content-addressed, favorites sort first and deletion preserves saves" {
-    provide { std.sys.MemFs, Native } {
+    provide { std.sys.MemFs } {
         std.sys.write_text("Demo.fwsc", SYNTH)?
         let first = import_file("home", "Demo.fwsc")?
         assert first == import_file("home", "Demo.fwsc")?

@@ -1,0 +1,582 @@
+namespace fm1
+
+// SAFETY: The calling convention matches JitMemory.enter on Apple Silicon.
+// x0 = register file, x1 = RAM, x2 = XIP, w3 = instruction budget,
+// x4 = dispatch table, w5 = secondary probe PC, w6 = Pi32v2 NZCV, w8 = exit PC.
+// x7 holds RAM code marks. Only caller-saved x9..x17 and v0..v2 are scratch.
+// A native block cannot call out to a device. Guards return to the
+// interpreter at the first instruction requiring a bus transaction.
+@derive(Copy)
+priv struct SideExit {
+    index: u64
+    pc: u32
+    spent: u32
+    restore: bool
+}
+
+pub struct ArmBlock {
+    base: u32 = 0
+    pc: u32 = 0
+    start: u32 = 0
+    count: u32 = 0
+    code: Vec<u32> = []
+    exits: Vec<SideExit> = []
+    ended: bool = false
+    size: u32 = 0
+    read_to: u32 = 0
+    restore: bool = false
+}
+
+priv const RETURN_HOST: u32 = 0
+priv const DISPATCH: u32 = 3
+
+priv fn ArmBlock.emit(mut a: ArmBlock, bits: u32) { a.code.push(bits) }
+
+priv fn ArmBlock.constant(mut a: ArmBlock, reg: u32, value: u32) {
+    if value>>16 == 65535 {
+        a.emit(0x12800000|((~value&65535)<<5)|reg)
+    } else if value&65535 == 0 {
+        a.emit(0x52a00000|((value>>16)<<5)|reg)
+    } else {
+        a.emit(0x52800000|((value&65535)<<5)|reg)
+        if value>>16 != 0 { a.emit(0x72a00000|((value>>16)<<5)|reg) }
+    }
+}
+
+priv fn ArmBlock.read(mut a: ArmBlock, dst: u32, guest: u32) {
+    if guest == ZERO { a.emit(0x2a1f03e0|dst) }
+    else { a.emit(0xb9400000|(guest<<10)|dst) }
+}
+
+priv fn ArmBlock.write(mut a: ArmBlock, guest: u32, src: u32) {
+    a.emit(0xb9000000|(guest<<10)|src)
+}
+
+priv fn ArmBlock.rhs(mut a: ArmBlock, reg: u32, i: Insn) {
+    if i.b == ZERO { a.constant(reg,i.v) }
+    else if i.k == BIT_INDEX {
+        a.read(17,i.b)
+        a.constant(reg,1)
+        a.emit(0x1ad12000|(reg<<5)|reg)
+    } else { a.read(reg,i.b) }
+}
+
+@overflow(wrap)
+priv fn ArmBlock.plus(mut a: ArmBlock, dst: u32, src: u32, offset: u32) {
+    if offset <= 4095 { a.emit(0x11000000|(offset<<10)|(src<<5)|dst) }
+    else if 0-offset <= 4095 { a.emit(0x51000000|((0-offset)<<10)|(src<<5)|dst) }
+    else { a.constant(17,offset); a.emit(0x0b110000|(src<<5)|dst) }
+}
+
+@overflow(wrap)
+priv fn ArmBlock.branch(mut a: ArmBlock, word_index: u32) {
+    let delta = word_index-(a.base+a.code.len().to_u32())
+    a.emit(0x14000000|(delta&0x03ffffff))
+}
+
+priv fn ArmBlock.guard(mut a: ArmBlock, cond: u32) {
+    a.exits.push(SideExit { index: a.code.len(), pc: a.pc, spent: a.count, restore: a.restore })
+    a.emit(0x54000000|cond)
+}
+
+priv fn ArmBlock.exit(mut a: ArmBlock, dest: u32) {
+    a.constant(8,dest)
+    a.branch(RETURN_HOST)
+}
+
+priv fn ArmBlock.finish(mut a: ArmBlock) {
+    // SAFETY: The first comparison checks the budget for the whole straight-line
+    // block. Side exits deduct only the instructions already committed.
+    a.code[0] = 0x7100007f|(a.count<<10)
+    for j in 0..a.exits.len() {
+        let e = a.exits[j]
+        a.code[e.index] |= (a.code.len()-e.index).to_u32()<<5
+        if e.restore { a.read(6,19) }
+        if e.spent != 0 { a.emit(0x51000063|(e.spent<<10)) }
+        a.exit(e.pc)
+    }
+}
+
+pub fn ArmBlock.prelude(length: u32) -> Vec<u32> {
+    // SAFETY: Indirect jumps dispatch only aligned PCs inside RAM or the XIP image.
+    // Each table slot is initialized by the compiler and unreachable from
+    // guest stores. 0 and 1 are the cold and interpreter-only sentinels.
+    let a = ArmBlock {}
+    a.write(19,6)
+    a.emit(0xaa038100)  // orr x0,x8,x3,lsl #32
+    a.emit(0xd65f03c0)  // ret
+    a.constant(9,XIP_BASE)
+    a.emit(0x4b090109)  // sub w9,w8,w9
+    a.emit(0x36000049)  // tbz w9,0,+8
+    a.branch(RETURN_HOST)
+    a.constant(14,length)
+    a.emit(0x6b0e013f)
+    let rom = a.code.len()
+    a.emit(0x54000003)
+    a.constant(9,RAM_BASE)
+    a.emit(0x4b090109)
+    a.emit(0x7144013f)  // cmp w9,#1048576
+    a.emit(0x54000043)
+    a.branch(RETURN_HOST)
+    a.emit(0x11440129)
+    a.code[rom] |= (a.code.len()-rom).to_u32()<<5
+    a.emit(0x8b090889)  // add x9,x4,x9,lsl #2
+    a.emit(0xf9400129)  // ldr x9,[x9]
+    a.emit(0xf100053f)  // cmp x9,#1
+    a.emit(0x54000048)  // b.hi +8
+    a.branch(RETURN_HOST)
+    a.emit(0xd61f0120)  // br x9
+    move a.code
+}
+
+@overflow(wrap)
+priv fn ArmBlock.link(mut a: ArmBlock, target: u32, dispatch: [u64], arena: u64) {
+    if target-RAM_BASE < 1048576 && target&1 == 0 {
+        if target == a.start { a.branch(a.base); return }
+        a.constant(8,target)
+        a.branch(DISPATCH)
+        return
+    }
+    let delta = target-XIP_BASE
+    if delta&1 == 0 && delta < a.size {
+        let p = dispatch[delta>>1]
+        if target == a.start { a.branch(a.base); return }
+        if p >= arena && p-arena < ARENA_SIZE { a.branch(((p-arena)>>2).to_u32()); return }
+        if p == 1 { a.exit(target); return }
+        a.constant(8,target)
+        a.branch(DISPATCH)
+    } else { a.exit(target) }
+}
+
+priv fn ArmBlock.nz(mut a: ArmBlock, reg: u32) {
+    a.emit(0x7100001f|(reg<<5)) // cmp result,#0
+    a.emit(0xd53b4211)          // mrs x17,nzcv
+    a.emit(0x531e7e31)          // lsr w17,w17,#30
+    a.emit(0x331e0626)          // bfi w6,w17,#2,#2
+}
+
+priv fn ArmBlock.nzcv(mut a: ArmBlock) {
+    a.emit(0xd53b4206)          // mrs x6,nzcv
+    a.emit(0x531c7cc6)          // lsr w6,w6,#28
+}
+
+priv fn ArmBlock.logic(mut a: ArmBlock, op: Op, d: u32, lhs: u32, rhs: u32, set: bool) {
+    let opcode: u32 = match op {
+        .Add => if set { 0x2b000000 } else { 0x0b000000 }
+        .Sub => if set { 0x6b000000 } else { 0x4b000000 }
+        .And => 0x0a000000
+        .AndNot => 0x0a200000
+        .Or => 0x2a000000
+        .Xor => 0x4a000000
+        _ => 0x1b007c00
+    }
+    a.emit(opcode|(lhs<<5)|(rhs<<16)|d)
+    if set {
+        if op == .Add || op == .Sub { a.nzcv() }
+        else { a.nz(d) }
+    }
+}
+
+priv fn ArmBlock.shift(mut a: ArmBlock, i: Insn) -> bool {
+    if i.b != ZERO {
+        a.read(9,i.a)
+        a.read(10,i.b)
+        a.emit(0x12001d4a)  // and w10,w10,#255
+        a.emit(0x71007d5f)
+        a.guard(8)
+        a.emit(0x340000aa)  // zero shift preserves carry
+        a.emit(if i.op == .Left { 0x4b0a03eb } else { 0x5100054b })
+        a.emit(0x1acb2531)
+        a.emit(0x331f0226)
+        a.emit(if i.op == .Left { 0x1aca2129 } else if i.op == .Right { 0x1aca2529 } else { 0x1aca2929 })
+        a.nz(9)
+        a.write(i.d,9)
+        return true
+    }
+    if i.v == 0 || i.v >= 32 { return false }
+    a.read(9,i.a)
+    let n = i.v
+    let c = if i.op == .Left { 32-n } else { n-1 }
+    a.emit(0x53000131|(c<<16)|(c<<10))  // ubfx w17,w9,#c,#1
+    a.emit(0x331f0226)                   // bfi w6,w17,#1,#1
+    if i.op == .Left { a.emit(0x53000129|((32-n)<<16)|((31-n)<<10)) }
+    else { a.emit((if i.op == .Right { 0x53007d29 } else { 0x13007d29 })|(n<<16)) }
+    a.nz(9)
+    a.write(i.d,9)
+    true
+}
+
+priv fn ArmBlock.unary(mut a: ArmBlock, i: Insn) -> bool {
+    a.read(9,i.a)
+    match i.op {
+        .Invert => a.emit(0x2a2903e9)
+        .Extend => {
+            let op: u32 = match i.k {
+                0 => 0x53001d29
+                1 => 0x13001d29
+                2 => 0x53003d29
+                3 => 0x13003d29
+                4 => 0x53107d29
+                _ => 0x13107d29
+            }
+            a.emit(op)
+        }
+        .Extract | .Insert => {
+            if i.v == 0 || i.k >= 32 || i.v > 32-i.k { return false }
+            if i.op == .Extract {
+                let op: u32 = if i.x == 1 { 0x13000129 } else { 0x53000129 }
+                a.emit(op|(i.k<<16)|((i.k+i.v-1)<<10))
+            } else {
+                a.read(10,i.d)
+                a.emit(0x3300012a|(((32-i.k)&31)<<16)|((i.v-1)<<10))
+                a.emit(0x2a0a03e9)
+            }
+        }
+        .Reverse => {
+            if i.k > 1 { return false }
+            a.emit(if i.k == 0 { 0x5ac00929 } else { 0x5ac00529 })
+        }
+        .Rotate => a.emit(0x13890129|((i.v&31)<<10))
+        .CountZeros => {
+            if i.k == 1 { return false }
+            a.emit(0x5ac01129)
+        }
+        .Negate => a.emit(0x4b0903e9)
+        _ => return false
+    }
+    if i.op != .Negate { a.nz(9) }
+    a.write(i.d,9)
+    true
+}
+
+// SAFETY: w11 is an untrusted guest address. Check every byte of the transfer
+// before using a pointer. The comparison is unsigned to reject underflow.
+priv fn ArmBlock.address(mut a: ArmBlock, width: u32, writable: bool) {
+    a.constant(15,RAM_BASE)
+    a.emit(0x4b0f016c)  // sub w12,w11,w15
+    if width == 2 { a.emit(0x121f798c) }
+    a.constant(14,1048576-width)
+    a.emit(0x6b0e019f)  // cmp w12,w14
+    if writable {
+        a.guard(8)
+        // SAFETY: The extra marker covers a store straddling a line. A stack
+        // transfer writes at most 68 bytes, so check its last line too.
+        a.emit(0x53067d8e)  // lsr w14,w12,#6
+        a.emit(0x786e48ee)  // ldrh w14,[x7,w14,uxtw]
+        a.emit(0x710001df)
+        a.guard(1)
+        if width > 64 {
+            a.plus(14,12,width-1)
+            a.emit(0x53067dce)
+            a.emit(0x386e48ee)
+            a.emit(0x710001df)
+            a.guard(1)
+        }
+        return
+    }
+    let ram = a.code.len()
+    a.emit(0x54000009)
+    a.constant(15,XIP_BASE)
+    a.emit(0x4b0f016c)
+    if width == 2 { a.emit(0x121f798c) }
+    a.constant(14,a.size-width)
+    a.emit(0x6b0e019f)
+    a.guard(8)
+    a.emit(0xaa0203ed)  // mov x13,x2
+    a.emit(0x14000002)
+    a.code[ram] |= (a.code.len()-ram).to_u32()<<5
+    a.emit(0xaa0103ed)  // mov x13,x1
+}
+
+priv fn ArmBlock.memory(mut a: ArmBlock, i: Insn) -> bool {
+    let width = i.k&15
+    let store = i.op == .Write
+    if width != 1 && width != 2 && width != 4 && width != 8 { return false }
+    if i.d > 15 || (width == 8 && (i.d > 14 || i.d&1 != 0)) { return false }
+    if i.k&(PRE|POST) != 0 && i.a > SP { return false }
+    a.read(11,i.a)
+    let dst: u32 = if i.k&POST == 0 { 11 } else { 16 }
+    if i.b != ZERO {
+        if i.x > 3 { return false }
+        a.read(10,i.b)
+        a.emit(0x0b0a0160|(i.x<<10)|dst)
+        if i.v != 0 { a.plus(dst,dst,i.v) }
+    } else if i.v != 0 || dst != 11 { a.plus(dst,11,i.v) }
+    a.address(width,store)
+    if store {
+        if width == 8 { a.emit(0xf9400009|((i.d>>1)<<10)) }
+        else { a.read(9,i.d) }
+        if width == 2 && i.k&SIGN != 0 { a.emit(0x53107d29) }
+        a.emit(match width { 1 => 0x382c4829, 2 => 0x782c4829, 4 => 0xb82c4829, _ => 0xf82c4829 })
+    }
+    if i.k&(PRE|POST) != 0 { a.write(i.a,dst) }
+    if !store {
+        let opcode: u32 = match width {
+            1 => if i.k&SIGN == 0 { 0x386c49a9 } else { 0x38ec49a9 }
+            2 => if i.k&SIGN == 0 { 0x786c49a9 } else { 0x78ec49a9 }
+            4 => 0xb86c49a9
+            _ => 0xf86c49a9
+        }
+        a.emit(opcode)
+        if width == 8 { a.emit(0xf9000009|((i.d>>1)<<10)) }
+        else { a.write(i.d,9) }
+    }
+    true
+}
+
+priv fn ArmBlock.modify(mut a: ArmBlock, i: Insn) -> bool {
+    if i.modify == .Left || i.modify == .Right || i.modify == .Arithmetic || i.modify == .SaturatingLeft { return false }
+    a.read(11,i.a)
+    if i.x != 0 { a.plus(11,11,i.x) }
+    a.address(4,true)
+    if i.modify == .Move { a.rhs(9,i) }
+    else {
+        a.emit(0xb86c4829)
+        a.rhs(10,i)
+        a.logic(i.modify,9,9,10,false)
+    }
+    a.emit(0xb82c4829)
+    true
+}
+
+@overflow(wrap)
+priv fn ArmBlock.stack(mut a: ArmBlock, i: Insn) -> bool {
+    let push = i.op == .Push
+    let mask = i.v | (if i.k != 0 { 1<<RETS } else { 0 })
+    let bytes = mask.popcount()*4
+    if bytes == 0 || i.v>>16 != 0 { return false }
+    a.read(11,SP)
+    if push { a.plus(11,11,0-bytes) }
+    a.address(bytes,true)
+    a.emit(0x8b2c402c) // add x12,x1,w12,uxtw
+    let index: u32 = 0
+    while mask != 0 {
+        let reg = mask.trailing_zeros()
+        if push {
+            a.read(9,reg)
+            a.emit(0xb9000189|(index<<10))
+        } else if reg == RETS && i.k == 2 {
+            a.emit(0xb9400188|(index<<10))
+        } else {
+            a.emit(0xb9400189|(index<<10))
+            if reg == RETS { a.constant(10,0x7fffffe); a.emit(0x0a0a0129) }
+            a.write(reg,9)
+        }
+        index += 1
+        mask &= mask-1
+    }
+    if !push { a.plus(11,11,bytes) }
+    a.write(SP,11)
+    if !push && i.k == 2 {
+        a.emit(0x51000063|((a.count+1)<<10))
+        a.branch(DISPATCH)
+        a.ended = true
+    }
+    true
+}
+
+priv fn ArmBlock.fpu(mut a: ArmBlock, i: Insn) -> bool {
+    if i.k == 0x8f || i.k == 0x9f {
+        a.read(9,i.a)
+        a.emit(if i.k == 0x8f { 0x1e220120 } else { 0x1e230120 })
+    } else if i.k&15 == 15 {
+        a.emit(0xbd400000|(i.a<<10))
+        a.emit(0x1e202000)
+        a.guard(6)
+        let op: u32 = match i.k>>4 {
+            0 => 0x1e200009
+            1 => 0x1e380009
+            2 => 0x1e280009
+            3 => 0x1e300009
+            4 => 0x1e210009
+            5 => 0x1e390009
+            6 => 0x1e290009
+            7 => 0x1e310009
+            _ => match (i.k>>4)&3 { 0 => 0x1e244000, 1 => 0x1e25c000, 2 => 0x1e24c000, _ => 0x1e254000 }
+        }
+        a.emit(op)
+        if i.k < 128 { a.write(i.d,9); return true }
+    } else {
+        if i.k > 3 && i.k != 7 && i.k != 8 { return false }
+        a.emit(0xbd400000|(i.a<<10))
+        a.emit(0xbd400001|(i.b<<10))
+        a.emit(match i.k { 0 => 0x1e212800, 1 => 0x1e213800, 3 => 0x1e211800, _ => 0x1e210800 })
+        if i.k >= 7 {
+            a.emit(0xbd400001|(i.d<<10))
+            a.emit(if i.k == 7 { 0x1e202820 } else { 0x1e203820 })
+        }
+        a.emit(0x1e202000) // unordered results use the chip's NaN representation
+        a.guard(6)
+    }
+    a.emit(0xbd000000|(i.d<<10))
+    true
+}
+
+priv fn ArmBlock.simple(mut a: ArmBlock, i: Insn) -> bool {
+    if i.a > RETS || i.b > RETS || i.d > RETS { return false }
+    match i.op {
+        .Nop => ()
+        .Move => { a.rhs(9,i); a.write(i.d,9) }
+        .MoveLow | .MoveHigh => {
+            if i.v > 65535 { return false }
+            a.read(9,i.d)
+            a.emit((if i.op == .MoveLow { 0x72800009 } else { 0x72a00009 })|(i.v<<5))
+            a.write(i.d,9)
+        }
+        .PairMove => {
+            if i.d&1 != 0 || i.d > 14 { return false }
+            if i.a == ZERO { a.constant(9,0) }
+            else if i.a <= 14 && i.a&1 == 0 { a.emit(0xf9400009|((i.a>>1)<<10)) }
+            else { return false }
+            a.emit(0xf9000009|((i.d>>1)<<10))
+        }
+        .Add | .Sub | .ReverseSub | .Multiply | .And | .AndNot | .Xor | .Or => {
+            a.read(9,i.a)
+            if i.a == SP || i.d == SP {
+                if i.b == ZERO { a.plus(9,9,i.v) }
+                else { a.rhs(10,i); a.logic(.Add,9,9,10,false) }
+            } else {
+                a.rhs(10,i)
+                if i.op == .ReverseSub { a.logic(.Sub,9,10,9,true) }
+                else { a.logic(i.op,9,9,10,true) }
+            }
+            a.write(i.d,9)
+        }
+        .Left | .Right | .Arithmetic => return a.shift(i)
+        .Float => return a.fpu(i)
+        .Read | .Write => return a.memory(i)
+        .Modify => return a.modify(i)
+        .Push | .Pop => return a.stack(i)
+        _ => return a.unary(i)
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn ArmBlock.control(mut a: ArmBlock, i: Insn, b: Board, table: [u64], arena: u64) -> bool {
+    if i.a > RETS || i.b > RETS { return false }
+    let next = a.pc+i.size
+    let target = next+i.x
+    let cond: u32 = 14
+    if i.op == .Jump || i.op == .Call {
+        if i.a != ZERO { a.read(8,i.a) }
+        if i.op == .Call { a.constant(9,next); a.write(RETS,9) }
+    } else {
+        if i.op == .Predicate {
+            if i.x>>4 != 0 { return false }
+            target = b.end_of(next,i.x)
+            if a.start-XIP_BASE >= a.size && target > RAM_BASE+1048576 { return false }
+            a.read_to = std.num.max(a.read_to,target)
+        }
+        if i.k >= 16 {
+            if i.b == ZERO { return false }
+            a.emit(0xbd400000|(i.a<<10))
+            a.emit(0xbd400001|(i.b<<10))
+            a.emit(0x1e212000)
+            cond = match i.k>>1 { 8 => 0, 9 => 5, 12 => 8, 13 => 10, _ => 12 }
+        } else {
+            a.read(9,i.a)
+            if i.op == .Decrement { a.emit(0x51000529); a.write(i.a,9) }
+            a.rhs(10,i)
+            a.emit(if i.k>>1 == 2 { 0x6a0a013f } else { 0x6b0a013f })
+            cond = match i.k>>1 { 0 | 2 => 0, 1 => 2, 4 => 8, 5 => 10, _ => 12 }
+        }
+        cond ^= i.k&1
+        if i.op == .Predicate { cond ^= 1 }
+    }
+    a.emit(0x51000063|((a.count+1)<<10))
+    if cond != 14 {
+        let j = a.code.len()
+        a.emit(0x54000000|(cond^1))
+        a.link(target,table,arena)
+        a.code[j] |= (a.code.len()-j).to_u32()<<5
+        a.link(next,table,arena)
+    } else if i.a != ZERO { a.branch(DISPATCH) }
+    else { a.link(target,table,arena) }
+    a.ended = true
+    true
+}
+
+// SAFETY: Both slots read the original register file. Delay the first result
+// in w8 until slot two retires. If slot two exits, restore the old flags
+// and let the interpreter execute the complete pair.
+priv fn ArmBlock.pair(mut a: ArmBlock, i: Insn, tail: Insn) -> bool {
+    if tail.pair || i.d >= 16 || i.op == .PairMove || i.op == .Write || i.op == .MoveLow || i.op == .MoveHigh { return false }
+    if i.op == .Read && (i.k&(PRE|POST) != 0 || i.k&15 == 8) { return false }
+    if tail.op == .Push || tail.op == .Pop { return false }
+    let saved = i.op != .Read && i.op != .Float && i.op != .Move
+    if saved { a.write(19,6) }
+    if !a.simple(i) { return false }
+    let index = a.code.len()-1
+    let last = a.code[index]
+    if last == (0xb9000009|(i.d<<10)) { a.code[index] = 0x2a0903e8 }
+    else if last == (0xbd000000|(i.d<<10)) { a.code[index] = 0x1e260008 }
+    else { return false }
+    a.restore = saved
+    let ok = a.simple(tail)
+    a.restore = false
+    if !ok { return false }
+    a.write(i.d,8)
+    true
+}
+
+@overflow(wrap)
+pub fn ArmBlock.compile(mut a: ArmBlock, b: Board, at: u32, offset: u32, table: [u64], arena: u64) -> bool {
+    a.code.clear()
+    a.exits.clear()
+    a.pc = at
+    a.start = at
+    a.read_to = at
+    a.count = 0
+    a.base = offset
+    a.size = b.xip.len().to_u32()
+    a.ended = false
+    a.emit(0)
+    a.guard(3)
+    let idle_check = a.code.len()
+    a.emit(0x34000005)
+    a.constant(17,at)
+    a.emit(0x4b1100b1)
+    let span = a.code.len()
+    a.emit(0x7100023f)
+    a.guard(3)
+    a.code[idle_check] |= (a.code.len()-idle_check).to_u32()<<5
+    let in_ram = at-RAM_BASE < 1048576
+    let limit = if in_ram { RAM_BASE+1048576 } else { XIP_BASE+a.size }
+    while a.count < 32 && a.pc < limit {
+        let slot = if in_ram { 524288+((a.pc-RAM_BASE)>>1) } else { (a.pc-XIP_BASE)>>1 }
+        if a.count != 0 && table[slot] > 1 { break }
+        let i = decode_pi(b.fetch(a.pc))
+        let mark = a.code.len()
+        let guards = a.exits.len()
+        let ok = if i.pair && a.pc+i.size < limit {
+            let tail = decode_pi(b.fetch(a.pc+i.size))
+            if a.pair(i,tail) {
+                a.pc += tail.size
+                a.count += 1
+                true
+            } else { false }
+        } else if i.pair { false }
+        else { match i.op {
+            .Call | .Jump | .Compare | .Decrement | .Predicate => a.control(i,b,table,arena)
+            _ => a.simple(i)
+        } }
+        if !ok {
+            while a.exits.len() > guards { let _ = a.exits.pop() ?? SideExit { index: 0, pc: 0, spent: 0, restore: false } }
+            while a.code.len() > mark { let _ = a.code.pop() ?? 0 }
+            break
+        }
+        a.count += 1
+        a.pc += i.size
+        if a.ended { break }
+    }
+    if a.count == 0 { return false }
+    if !a.ended {
+        a.emit(0x51000063|(a.count<<10))
+        a.link(a.pc,table,arena)
+    }
+    a.code[span] |= (a.pc-at)<<10
+    a.read_to = std.num.min(limit,std.num.max(a.read_to,a.pc+6))
+    a.finish()
+    true
+}

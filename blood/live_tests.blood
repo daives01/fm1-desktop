@@ -1,7 +1,7 @@
 namespace fm1
 
 test "live worker finishes a take and saves dirty firmware across a hot switch without devices" {
-    provide { Native, Audio, std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.Unsafe } { provide { JitMemory, MacAudio, std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("fm1-blood-live")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path().clone()
@@ -50,5 +50,5 @@ test "live worker finishes a take and saves dirty firmware across a hot switch w
         assert operations.len() == 2 && operations[0] == "start" && operations[1] == "stop"
         let wav = std.sys.Fs.read(take)?
         assert wav.len() > 44 && (wav.len()-44)%6 == 0 && wav[34] == 24
-    }
+    } }
 }

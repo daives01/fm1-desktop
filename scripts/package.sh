@@ -1,32 +1,28 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-test "$(uname -sm)" = "Darwin arm64" || { echo 'Apple Silicon macOS is required.' >&2; exit 1; }
-profile=${FM1_BUILD_PROFILE:-blood}
-app='dist/FM-1 Desktop.app'
-binary="${CARGO_TARGET_DIR:-target}/$profile/fm1-desktop"
-case "$profile" in
-  blood)
-    scripts/build-blood.sh
-    profile=release
-    app='dist/blood/FM-1 Desktop.app'
-    binary='blood/.native/fm1-desktop'
-    ;;
-  release) cargo build --release --locked ;;
-  debug) cargo build --locked ;;
-  *) echo 'Set FM1_BUILD_PROFILE to blood, release or debug.' >&2; exit 1 ;;
-esac
+version=$(sed -n 's/^[[:space:]]*version: "\(.*\)"/\1/p' blood/package.blood | head -n 1)
+test -n "$version"
+scripts/build-blood.sh
+binary=blood/.native/fm1-desktop
+parent=dist/blood
+if [ "${FM1_BUILD_PROFILE:-blood}" != blood ]; then parent=dist; fi
+mkdir -p "$parent"
+work=$(mktemp -d "$PWD/$parent/.fm1-package.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+app="$work/FM-1 Desktop.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 644 docs/COMPATIBILITY.md "$app/Contents/Resources/COMPATIBILITY.md"
-iconset=$(mktemp -d)/AppIcon.iconset
+install -m 644 LICENSE "$app/Contents/Resources/LICENSE"
+install -m 644 blood/LICENSE.blood.txt "$app/Contents/Resources/LICENSE.blood.txt"
+install -m 644 blood/LICENSE.fm1-emu "$app/Contents/Resources/LICENSE.fm1-emu"
+iconset="$work/AppIcon.iconset"
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do
   sips -z $size $size assets/icon.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
   sips -z $((size * 2)) $((size * 2)) assets/icon.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
-rm -rf "$(dirname "$iconset")"
 install -m 755 "$binary" "$app/Contents/MacOS/fm1-desktop"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -44,12 +40,17 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$app/Contents/Info.plist"
 mkdir -p "$app/Contents/PlugIns"
-rm -rf "$app/Contents/PlugIns/FM-1 Desktop.component"
-scripts/build-au.sh "$profile" "$app/Contents/PlugIns"
+scripts/build-au.sh "${FM1_BUILD_PROFILE:-blood}" "$app/Contents/PlugIns"
 if [ -n "${SIGN_ID:-}" ]; then
   codesign --force --timestamp --options runtime --entitlements scripts/entitlements.plist --sign "$SIGN_ID" "$app"
 else
   codesign --force --sign - "$app"
 fi
-codesign --verify --strict "$app"
-printf '%s\n' "$PWD/$app"
+codesign --verify --deep --strict "$app"
+destination="$PWD/$parent/FM-1 Desktop.app"
+if [ -e "$destination" ]; then mv "$destination" "$work/previous.app"; fi
+if ! mv "$app" "$destination"; then
+    if [ -d "$work/previous.app" ]; then mv "$work/previous.app" "$destination"; fi
+    exit 1
+fi
+printf '%s\n' "$destination"

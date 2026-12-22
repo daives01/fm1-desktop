@@ -1,0 +1,156 @@
+namespace fm1
+
+test "AppKit callbacks deliver ordered input without a window" {
+    provide { std.Unsafe } { provide { Cocoa, MacMethods } {
+        let pool = Cocoa.pool()
+        defer Cocoa.drain(pool)
+        let control = mac_class(true)
+        assert control != 0 && mac_class(false) != 0
+        let item = ns(control,c"new")
+        let queue = ns_new(c"NSMutableArray")
+        defer Cocoa.release(queue)
+        defer Cocoa.release(item)
+        Cocoa.associate(item,Cocoa.sel(c"fm1Queue"),queue,1)
+        Cocoa.associate(item,Cocoa.sel(c"fm1Action"),mac_number(41.0),1)
+        post_mac(queue,4,2.0,3.0,0.0,0)
+        post_mac(queue,4,4.0,5.0,0.0,0)
+        assert Cocoa.boolean(objc(),item,Cocoa.sel(c"accessibilityPerformPress")) != 0
+        post_mac(queue,8,0.0,0.0,0.0,ns_text("café.fwsc"))
+        assert ns(queue,c"count") == 3
+        let values: [f64;4] = [0.0;4]
+        let bytes: [u8;256] = [0;256]
+        assert next_event(0,queue,mut values,mut bytes,0.0) == 4
+        assert values[0] == 4.0 && values[1] == 5.0
+        assert next_event(0,queue,mut values,mut bytes,0.0) == 13
+        assert values[0] == 41.0
+        assert next_event(0,queue,mut values,mut bytes,0.0) == 8
+        assert std.text.from_utf8_slice(bytes[0..values[3].to_u64()])? == "café.fwsc"
+        assert ns(queue,c"count") == 0
+    } }
+}
+
+test "component replacement preserves existing installs and rejects symlinks" {
+    provide { std.Unsafe } { provide { Cocoa, std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("fm1-component")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let source = dir.join("source")?
+        let target = dir.join("target")?
+        let linked = dir.join("linked")?
+        let binary = "Contents/MacOS/FM-1 Desktop"
+        std.sys.Fs.make_dir_all("$source/Contents/MacOS")?
+        std.sys.Fs.make_dir_all(linked)?
+        let _ = std.sys.Fs.copy_file("/usr/bin/true","$source/$binary")?
+        let pool = Cocoa.pool()
+        defer Cocoa.drain(pool)
+        let url = ns1(Cocoa.cls(c"NSURL"),c"fileURLWithPath:",ns_text(source))
+        assert mac_replace_component(url,ns_text(target)) == 1
+        assert mac_replace_component(url,ns_text(target)) == 0
+        let _ = std.sys.Fs.copy_file("/usr/bin/false","$source/$binary")?
+        assert mac_replace_component(url,ns_text(target)) == 1
+        assert std.sys.Fs.read("$target/FM-1 Desktop.component/$binary")? == std.sys.Fs.read("$source/$binary")?
+        std.os.symlink("$target/FM-1 Desktop.component","$linked/FM-1 Desktop.component")?
+        assert mac_replace_component(url,ns_text(linked)) == -1
+    } }
+}
+
+pub extern service MacBitmapTest {
+    @indirect fn key(imp: u64, cls: u64, sel: u64, kind: u64, move location: MacPoint, flags: u64,
+        timestamp: f64, window: i64, context: u64, text: u64, plain: u64, repeat: u8, code: u16) -> u64
+    fn bytes(context: u64) -> std.ffi.Ptr<u8> = "CGBitmapContextGetData"
+    fn stride(context: u64) -> u64 = "CGBitmapContextGetBytesPerRow"
+}
+
+priv fn fake_key(view: u64, down: bool, flags: u64, key: str, repeat: u8, code: u16) needs { Cocoa, MacBitmapTest } {
+    let make = Cocoa.sel(c"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:")
+    let point = MacPoint { x: 0.0, y: 0.0 }
+    let text = ns_text(key)
+    let event = MacBitmapTest.key(objc(),Cocoa.cls(c"NSEvent"),make,if down { 10 } else { 11 },
+        move point,flags,0.0,0,0,text,text,repeat,code)
+    if event != 0 { Cocoa.set(objc(),view,if down { Cocoa.sel(c"keyDown:") } else { Cocoa.sel(c"keyUp:") },event) }
+}
+
+priv fn assert_key_sequence(queue: u64) needs { Cocoa, std.Unsafe } fails { std.Malformed } {
+    let values: [f64;4] = [0.0;4]
+    let bytes: [u8;8] = [0;8]
+    assert next_event(0,queue,mut values,mut bytes,0.0) == 1
+    assert values[0] == 12.0 && values[1] == 8.0
+    assert next_event(0,queue,mut values,mut bytes,0.0) == 6
+    assert values[0] == 1.0
+    assert values[1] == 0.0
+    assert values[2] == 3.0
+    assert bytes[0] == 102
+    assert next_event(0,queue,mut values,mut bytes,0.0) == 6
+    assert values[1] == 1.0
+    assert std.text.from_utf8_slice(bytes[0..values[3].to_u64()])? == "Up"
+    assert next_event(0,queue,mut values,mut bytes,0.0) == 7
+    assert bytes[0] == 97
+    assert next_event(0,queue,mut values,mut bytes,0.0) == 10
+}
+
+test "offscreen AppKit panel dispatches resize, paints LCD data and releases focus" {
+    provide { std.Unsafe } { provide { Cocoa, Quartz, MacMethods, MacBitmapTest } {
+        let pool = Cocoa.pool()
+        defer Cocoa.drain(pool)
+        let panel = mac_class(false)
+        let bounds = box_at(0.0,0.0,12.0,8.0)
+        let view = Cocoa.from_rect(objc(),ns(panel,c"alloc"),Cocoa.sel(c"initWithFrame:"),move bounds)
+        assert view != 0
+        defer Cocoa.release(view)
+        assert Cocoa.boolean(objc(),view,Cocoa.sel(c"isFlipped")) == 1
+        let queue = ns_new(c"NSMutableArray")
+        defer Cocoa.release(queue)
+        Cocoa.associate(view,Cocoa.sel(c"fm1Queue"),queue,1)
+        Cocoa.set(objc(),view,Cocoa.sel(c"windowDidResize:"),0)
+        fake_key(view,true,0x040000,"a",0,0)
+        fake_key(view,true,0x100000,"f",0,3)
+        fake_key(view,true,0,"",1,126)
+        fake_key(view,false,0,"a",0,0)
+        Cocoa.set(objc(),view,Cocoa.sel(c"windowDidResignKey:"),0)
+        assert_key_sequence(queue)?
+        let storage = ns1(Cocoa.cls(c"NSMutableData"),c"dataWithLength:",std.mem.size_of<MacFrame>())
+        Cocoa.associate(view,Cocoa.sel(c"fm1Frame"),storage,1)
+        let s = MacState {}
+        assert s.begin_canvas(12.0,8.0,1.0) == 1
+        let rgb = Vec.zeroed_u8(240*240*3)
+        for y in 0..240 {
+            for x in 0..240 { rgb[(y*240+x)*3+(if y < 120 { 0 } else { 1 })] = 255 }
+        }
+        s.update_pixels(rgb)
+        s.frame.display = box_at(1.0,1.0,8.0,6.0)
+        let graphics = Cocoa.cls(c"NSGraphicsContext")
+        let previous = ns(graphics,c"currentContext")
+        let context = Cocoa.get2(objc(),graphics,Cocoa.sel(c"graphicsContextWithCGContext:flipped:"),s.canvas,1)
+        assert context != 0
+        Cocoa.set(objc(),graphics,Cocoa.sel(c"setCurrentContext:"),context)
+        mac_frames(view).write(s.frame)
+        let dirty = box_at(0.0,0.0,12.0,8.0)
+        Cocoa.put_rect(objc(),view,Cocoa.sel(c"drawRect:"),move dirty)
+        Cocoa.set(objc(),graphics,Cocoa.sel(c"setCurrentContext:"),previous)
+        let pixels = MacBitmapTest.bytes(s.canvas)
+        let stride = MacBitmapTest.stride(s.canvas)
+        assert pixels.read_at(2*stride+8) == 255 && pixels.read_at(2*stride+9) == 0
+        assert pixels.read_at(5*stride+8) == 0 && pixels.read_at(5*stride+9) == 255
+        assert pixels.read_at(3) == 255
+        close_mac(Mutex.new(move s))
+    } }
+}
+
+test "LCD snapshots preserve RGB scanlines and omit incomplete frames" {
+    provide { std.sys.MemFs } {
+        let rgb: [u8;12] = [255,0,0,0,255,0,0,0,255,42,43,44]
+        let rejected = try { write_png("bad.png",rgb,3,2)?; false } catch { Error { .. } => true, _ => ? }
+        assert rejected
+        assert !std.sys.Fs.exists("bad.png")?
+        write_png("screen.png",rgb,2,2)?
+        let image = std.sys.Fs.read("screen.png")?
+        assert std.bytes.load_u32_be(image,0) == 0x89504e47
+        assert std.bytes.load_u32_be(image,16) == 2 && std.bytes.load_u32_be(image,20) == 2
+        assert image[24] == 8 && image[25] == 2
+        let end = 41+std.bytes.load_u32_be(image,33).to_u64()
+        assert std.hash.crc32(image[37..end]) == std.bytes.load_u32_be(image,end)
+        let scanlines = std.compress.deflate.inflate_zlib(image[41..end],std.compress.deflate.Options.default())?
+        let expected: Vec<u8> = [0,255,0,0,0,255,0,0,0,0,255,42,43,44]
+        assert scanlines == expected
+        assert std.bytes.load_u32_be(image,end+8) == 0x49454e44
+    }
+}

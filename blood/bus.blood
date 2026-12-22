@@ -14,6 +14,7 @@ pub enum Command {
 pub struct Updates {
     pub mirror: Mirror = Mirror {}
     pub panic: bool = false
+    pub overflow: bool = false
     pub screen: Vec<u16> = []
     pub leds: [u8; 41] = [0; 41]
     pub lights: bool = false
@@ -53,7 +54,25 @@ pub struct Mirror {
 
 
 pub fn post(commands: std.sync.Channel<Command>, updates: Mutex<Updates>, move command: Command) {
-    if commands.try_send(move command).is_err() { updates.with { mut u => u.panic = true } }
+    if queue_command(commands,updates,move command).is_some() { fault(updates,"Command queue is full") }
+}
+
+pub fn queue_command(commands: std.sync.Channel<Command>, updates: Mutex<Updates>, move command: Command) -> Option<Command> {
+    if command is .Input { .. } {
+        let high = commands.len() >= 1984
+        let drop = updates.with { mut u =>
+            if high && !u.overflow {
+                u.overflow = true
+                if commands.try_send(.Panic).is_err() { u.overflow = false; u.panic = true }
+            }
+            high || u.overflow
+        }
+        if drop { return .None }
+    }
+    if commands.try_send(move command) is .Err(e) {
+        if move e is .Full { item } { return .Some(move item) }
+    }
+    .None
 }
 
 pub fn status(updates: Mutex<Updates>, text: str) {

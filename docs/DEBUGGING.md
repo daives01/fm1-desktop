@@ -1,8 +1,8 @@
 # Debugging the app and firmware
 
-Everything here works from a shell, with no window, for a person or a coding agent. The backbone is one event stream: newline-delimited JSON that a headless run and the live app write in the same form. Read it with `grep`, `jq` or a script.
+Use `run` and `--scene` to test without opening a window or playing audio. The headless and live sessions write newline-delimited JSON. Read it with `grep`, `jq` or a script.
 
-The [Blood build](../blood/README.md) accepts the same firmware scripts as the original app. For a headless picture of a real cartridge, use `blood/.native/fm1-desktop --scene fixture --firmware FILE.fwsc --snap panel.png`. The sections about Rune's window and Metal apply to the Rust build.
+For a headless picture of a real cartridge, use `blood/.native/fm1-desktop --scene fixture --firmware FILE.fwsc --snap panel.png`. See [the development guide](../blood/README.md) for build options and hardware-independent tests.
 
 ## Run firmware headlessly
 
@@ -11,7 +11,7 @@ scripts/build-blood.sh
 blood/.native/fm1-desktop run FIRMWARE.fwsc --script play.json --for 3 --out /tmp/run
 ```
 
-`run` boots the firmware in the real session engine on a virtual clock. It runs faster than real time, and the same firmware, script and flags render the same audio, frames and inputs. It writes:
+`run` boots the firmware in the real session engine on a virtual clock. By default it runs as fast as the processor allows. Reusing the same firmware, script, flags and initial state produces the same audio, frames and inputs. The run creates these files.
 
 - `/tmp/run/events.ndjson`, the event stream
 - `/tmp/run/audio.wav`, 48 kHz stereo 16-bit PCM
@@ -27,7 +27,7 @@ A summary goes to stderr: `ok 3.000 s · 1125 blocks · peak 0.108 · 16 frames 
 | `--events FILE\|-` | Stream destination. Without `--out` it goes to stdout |
 | `--screen-at T,T,…\|end` | Screen PNG times, needs `--out` |
 | `--wav FILE` | WAV destination without `--out` |
-| `--state DIR` | Keep firmware saves (`flash.sectors`) in DIR across runs. By default each run gets a fresh temporary state folder, deleted afterwards, so it never touches the app's saved state |
+| `--state DIR` | Keep firmware saves (`flash.sectors`) in DIR across runs. By default, a run starts fresh and keeps changes in memory. |
 | `--realtime` | Pace the run to the wall clock |
 | `--timeout SECONDS` | Wall-time budget, default 120 |
 
@@ -61,7 +61,7 @@ A script is a JSON array of inputs. `at` is seconds from boot. `for` on a key, b
 | `midi` | One to three raw bytes |
 | `master` | MASTER 0–127, the MASTER pot (ADC 4) |
 
-Unknown fields are errors, so a typo fails the run instead of being ignored. Button and encoder ids are the panel's (`src/ui/controls.rs` and `src/ui/scene.rs` name them, `src/firmware/matrix.rs` maps the FM-1's matrix lines onto them); `src/firmware/native/panel.rs` turns them into FM-1 matrix lines and encoders. PLAY is button 23, OCT− / OCT+ are 7 / 8, KNOB1–4 are encoders 0–3, SELECT 4, ALGORITHM 5, PRESETS 6. `replay` presses PLAY to start transport.
+Unknown fields are errors. See [controls](../blood/controls.blood) for the control names and [panel](../blood/panel.blood) for the mapping to the emulated matrix. PLAY is button 23, OCT− / OCT+ are 7 / 8, KNOB1–4 are encoders 0–3, SELECT 4, ALGORITHM 5, PRESETS 6. `replay` presses PLAY to start transport.
 
 ## The event stream
 
@@ -71,7 +71,7 @@ Every line has `t` (seconds on the session clock: virtual in `run`, since the en
 | --- | --- | --- |
 | `stream` | `on`, `version`, `pid` | The stream opens or closes |
 | `session` | `firmware` (path) | A session starts |
-| `boot` | `phase`, `ms` | `retire` (previous session stopped, app only), `audio` (device opened, app only), `load` (unpack the package), `init` (start the emulator and restore the saved flash), `first_frame` (total since the session started) |
+| `boot` | `phase`, `ms` | `load` reads the package, `audio` selects a route in the live app, `init` starts the emulator and restores flash, `first_frame` reports the first offline draw |
 | `firmware` | `sha256`, `backend` (`native` in Blood), `identity`, `rate` | After init |
 | `status` | `text`, `tone` (`idle`, `busy`, `running`, `fault`) | The status the window shows changes |
 | `log` | `text` | A line on the firmware's serial console (the fixture firmware logs `fixture ready`) |
@@ -97,7 +97,7 @@ From SLOOP 2.8.5, with a key, PLAY, an encoder turn and MASTER:
 
 ```
 {"t":0.000000,"wall":1796673623580,"kind":"boot","ms":0.408,"phase":"load"}
-{"t":0.000000,"wall":1796673623598,"kind":"firmware","identity":"FM-1_900","kind":"native","rate":48000,"sha256":"b0446eff…"}
+{"t":0.000000,"wall":1796673623598,"kind":"firmware","identity":"FM-1_900","backend":"native","rate":48000,"sha256":"b0446eff…"}
 {"t":0.000000,"wall":1796673623634,"kind":"boot","ms":54.461,"phase":"first_frame"}
 {"t":3.000000,"wall":1796673624086,"kind":"exit","blocks":1125,"errors":0,"frames":16,"inputs":6,"logs":0,"message":null,"ok":true,"peak":0.108,"reason":"done"}
 ```
@@ -106,7 +106,7 @@ When the emulator stops a firmware (an instruction it can't run, or a fault), th
 
 ## Developer mode in the app
 
-Turn on **Developer mode** in the options menu, or launch with `FM1_DEV=1` or `--dev`. The app appends the same stream to `Dev/events.ndjson` in its data folder (`~/Library/Application Support/FM-1 Desktop`, or `FM1_HOME`), rotating to `events.previous.ndjson` at 8 MiB. Live sessions add the `retire` and `audio` boot phases, real CoreAudio underruns, and `link` events from the mirror. A small panel shows the latest audio and draw rates, mirror state, the last error, recent firmware log lines and the file's path.
+Turn on **Developer mode** in the options menu, or launch with `FM1_DEV=1` or `--dev`. The app appends the same stream to `Dev/events.ndjson` in its data folder (`~/Library/Application Support/FM-1 Desktop`, or `FM1_HOME`), rotating to `events.previous.ndjson` at 8 MiB. Live sessions report audio routing, underruns and `link` events from the mirror. The Diagnostics panel shows the rate, block timing and mirror counters.
 
 ```sh
 tail -f ~/Library/Application\ Support/FM-1\ Desktop/Dev/events.ndjson | jq -c 'select(.kind!="frame")'
@@ -154,13 +154,11 @@ Compare `stats` `p95_ms` for performance, and the WAVs or PNGs for output.
 - `run` covers firmware behavior: boot, audio, screen, inputs, saves, logs and halts.
 - `replay` and `audio-check` are the acceptance checks in `scripts/accept.sh`; `audio-check` plays through CoreAudio.
 - `link-bench`, `link-trace` and `link-check` cover the mirror's wire protocol and the FM-1 itself (see [Verification](COMPATIBILITY.md#verification)). `link-check` talks to a connected device; developer mode adds the app's own view of the mirror as `link` events.
-- Headless scenes cover the window: `fm1-desktop --list-scenes`, then `--scene NAME --snap out.png`, `--tree tree.json` and `--script` for scripted clicks and keys (`--help` lists Rune's flags). Scenes run the built-in fixture firmware (`src/firmware/fixture.rs`, a test card) in a temporary data folder, and `FM1_DEV=1` adds the developer panel to them.
+- Run `fm1-desktop --list-scenes` to list headless views. Use `--scene NAME --snap out.png`, `--tree tree.json` and `--script` for scripted clicks and keys. The built-in [fixture](../blood/firmware.blood) uses an in-memory library. Add `--firmware FILE.fwsc` for a real cartridge.
 
 ## Driving the live app
 
-There is no control channel into a running app. Rune has none: `--window-script FILE.json` replays a script in a real window from launch, and `--hot-control` exists only for hot-patching builds. A local socket into the app would duplicate what is already covered: `run` reproduces firmware behavior deterministically without a window, scenes drive the UI headlessly, `link-check` drives the device, and the developer stream already reports the live state each second. What it would add is sending inputs to an app someone is using, which is a new surface to secure and keep alive for little gain.
-
-For a scripted live session with real audio and MIDI, launch a window under a scratch data folder with a Rune window script (clicks and keys on element keys, as in `scripts/switch.json`; `--tree` lists the keys) and the stream on. This opens a window and plays sound, so do it only when that is wanted:
+`--window-script FILE.json` replays a UI script from launch. There is no control channel into an existing session. Use `--tree` to find element keys and [switch.json](../scripts/switch.json) for examples. This opens a real window and can use audio and MIDI devices. Run it only when live playback is intended.
 
 ```sh
 FM1_HOME=/tmp/fm1-live fm1-desktop import X.fwsc

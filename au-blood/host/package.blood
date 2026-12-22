@@ -1,0 +1,12 @@
+Package {
+    name: "fm1"
+    entry: "fm1.main"
+    ffi: Ffi {
+        symbols: [
+            "fm1_test_*", "@indirect", "dlopen", "dlsym", "CFRelease",
+            "__atomic_*", "calloc", "free", "memcpy", "memset",
+            "shm_open", "shm_unlink", "ftruncate", "fstat", "close", "mmap", "munmap", "clock_gettime_nsec_np"
+        ]
+        macos: Link { frameworks: ["CoreFoundation"] }
+    }
+}

@@ -11,7 +11,7 @@ pub fn Desktop.favorite(mut s: Desktop, key: str) needs { std.sys.Fs } fails { s
     }
 }
 
-pub fn Desktop.open_file(mut s: Desktop, path: str) needs { std.sys.Fs, Native } fails { Error, std.sys.IoError } {
+pub fn Desktop.open_file(mut s: Desktop, path: str) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     if s.headless { return }
     let file = import_file(s.home,path)?
     s.browse(false)

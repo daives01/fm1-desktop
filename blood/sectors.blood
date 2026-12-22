@@ -1,0 +1,57 @@
+namespace fm1
+
+pub fn Board.restore_sectors(mut b: Board, bytes: [u8]) -> bool {
+    if bytes.len()%4100 != 0 || bytes.len()/4100 > FLASH_SIZE/4096 { return false }
+    let seen: [bool;256] = [false;256]
+    let pos: u64 = 0
+    while pos < bytes.len() {
+        let at = word(bytes,pos).to_u64()
+        if at >= FLASH_SIZE || at%4096 != 0 || seen[at/4096] { return false }
+        seen[at/4096] = true
+        pos += 4100
+    }
+    pos = 0
+    while pos < bytes.len() {
+        let at = word(bytes,pos).to_u64()
+        b.flash.copy_from_slice(at,bytes,pos+4,4096)
+        b.mirror(at,at+4096)
+        pos += 4100
+    }
+    true
+}
+
+pub fn Board.changed_sectors(b: Board) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    let at: u64 = 0
+    while at < FLASH_SIZE {
+        if b.flash[at..at+4096] != b.pristine[at..at+4096] {
+            let pos = bytes.len()
+            bytes.resize_u8(pos+4100,0)
+            bytes.put_u32_le(pos,at.to_u32())
+            bytes.copy_from_slice(pos+4,b.flash,at,4096)
+        }
+        at += 4096
+    }
+    bytes
+}
+
+test "flash save has aligned records and rejects malformed data atomically" {
+    let pristine = Vec.filled<u8>(1048576,255)
+    let b = Board { xip: Vec.zeroed_u8(8192), flash: pristine.clone(), pristine: move pristine }
+    assert b.changed_sectors().is_empty()
+    b.flash[16400] = 45
+    b.flash[0xfffff] = 22
+    let records = b.changed_sectors()
+    assert records.len() == 8200 && word(records,0) == 16384 && word(records,4100) == 0xff000
+    b.flash = b.pristine.clone()
+    assert !b.restore_sectors(records[0..8199])
+    for wrong in [16384u32,1,0x100000] {
+        records.put_u32_le(4100,wrong)
+        assert !b.restore_sectors(records)
+        assert b.flash[16400] == 255
+    }
+    records.put_u32_le(4100,0xff000)
+    assert b.restore_sectors(records)
+    assert b.flash[16400] == 45 && b.xip[16] == 45 && b.flash[0xfffff] == 22
+    assert b.changed_sectors() == records
+}

@@ -1,0 +1,184 @@
+namespace fm1
+
+pub struct Machine {
+    cpu: Cpu
+    second: Cpu = Cpu { pc: 0, id: 1, user: false }
+    board: Board
+    entry: u32
+    boot_info: Vec<u8>
+    dual: bool = false
+    release_tick: u64 = 0
+    jit: Translator = Translator {}
+}
+
+pub fn Machine.boot(move image: Cartridge) -> Machine needs { JitMemory } {
+    let start = image.entry
+    let cpu = Cpu { pc: start }
+    cpu.r[0] = BOOT_INFO
+    let board = Board.boot(move image)
+    let off = (BOOT_INFO-RAM_BASE).to_u64()
+    let info = board.ram[off..off+64].to_vec()
+    let jit = Translator {}
+    jit.open(board.xip.len())
+    Machine { jit: move jit, cpu: move cpu, board: move board, entry: start, boot_info: move info }
+}
+
+priv fn Machine.restart(mut m: Machine) {
+    m.cpu = Cpu { pc: m.entry }
+    m.cpu.r[0] = BOOT_INFO
+    m.second = Cpu { pc: 0, id: 1, user: false }
+    m.dual = false
+    m.release_tick = 0
+    let old = std.mem.replace(mut m.board.io, Peripheral {})
+    let serial = Serial { next: old.uart.next, dropped: old.uart.dropped, fifo: move old.uart.fifo }
+    let panel = move old.matrix
+    panel.pa = 0
+    panel.ph = 0
+    panel.direction = 0
+    panel.pullup = 0
+    panel.drive0 = 0
+    panel.drive1 = 0
+    panel.noise = 1
+    panel.sample = 0
+    m.board.io = Peripheral { cycles: old.cycles, audio: move old.audio, uart: move serial, matrix: move panel }
+    m.board.p33.chip_reset(m.board.reset)
+    m.board.spi.chip_reset()
+    m.board.hw_reset()
+    m.board.code_write = true
+    m.board.paused = [false;2]
+    m.board.owner = 2
+    m.board.waiting = [0;2]
+    m.board.reset = 0
+    m.board.released = false
+    m.board.crc = 0
+    m.board.debug_cause = 0
+    m.board.regs = Vec.filled(6422,0)
+    m.board.setup()
+    m.board.ram.copy_from_slice((BOOT_INFO-RAM_BASE).to_u64(),m.boot_info,0,m.boot_info.len())
+}
+
+priv fn Machine.release_secondary(mut m: Machine) {
+    let pc = m.board.load(0x1c7fff8,4)
+    if !(pc >= XIP_BASE && pc < 0x3000000) && !(pc >= RAM_BASE && pc < RAM_BASE+1048576) {
+        pc = RAM_BASE+0x22b6
+    }
+    m.second.pc = pc
+    m.second.s[12] = RAM_BASE+0x15eb4
+    m.second.r[SP] = RAM_BASE+0x16eb4
+    m.dual = true
+}
+
+priv fn Cpu.check_interrupt(mut cpu: Cpu, mut b: Board) {
+    let (irq,priority) = b.io.select_irq(cpu.id)
+    if irq == 0 { return }
+    cpu.idle = false
+    if cpu.can_enter(priority) {
+        cpu.interrupt(b.load(VEC_BASE+4*irq,4),priority)
+        if irq == 1 { b.io.irq(1,false) }
+    }
+}
+
+priv fn Board.blocked(mut b: Board, wait: u32) -> bool {
+    if wait == 0 { return false }
+    if wait == 1 { return b.owner == 1 }
+    b.load(wait,1) != 0
+}
+
+priv fn Cpu.primary(mut cpu: Cpu, mut b: Board, mut jit: Translator, n: u32) -> u32 needs { JitMemory } {
+    b.core = 0
+    if b.paused[0] && b.released && b.reset == 0 {
+        b.io.cycles += n.to_u64()
+        if b.io.cycles >= b.io.next_due { b.service_due() }
+        return n
+    }
+    let solo = !b.released
+    let done: u32 = 0
+    while done < n {
+        b.io.cycles += 1
+        if b.io.cycles >= b.io.next_due { b.service_due() }
+        if b.reset != 0 { break }
+        if b.io.any() && cpu.enabled { cpu.check_interrupt(mut b) }
+        b.io.in_isr = !cpu.levels.is_empty()
+        if b.io.next_due > b.io.cycles {
+            let room = std.num.min((n-done).to_u64(),b.io.next_due-b.io.cycles).to_u32()
+            let ran = jit.execute(mut cpu,mut b,room,0)
+            if ran != 0 {
+                done += ran
+                b.io.cycles += (ran-1).to_u64()
+                continue
+            }
+        }
+        cpu.step(mut b)
+        done += 1
+        if b.fault != BAD_PC || (solo && b.released) || b.waiting[0] != 0 { break }
+    }
+    done
+}
+
+priv fn Cpu.scheduled(mut cpu: Cpu, mut b: Board, mut jit: Translator, elapsed: u64, wait: u32) -> u32 needs { JitMemory } {
+    if elapsed == 0 || b.paused[1] || b.reset != 0 { return 0 }
+    b.core = 1
+    let start = cpu.pc
+    let before = cpu.r
+    let done: u32 = 0
+    let budget = std.num.min(1048576,elapsed).to_u32()
+    while done < budget {
+        if b.io.any() && (cpu.enabled || cpu.idle) { cpu.check_interrupt(mut b) }
+        if cpu.idle { break }
+        let ran = if wait == 0 { jit.execute(mut cpu,mut b,budget-done,if done < 512 { start } else { 0 }) } else { 0 }
+        if ran != 0 { done += ran }
+        else { cpu.step(mut b); done += 1 }
+        if b.fault != BAD_PC || b.reset != 0 || cpu.idle { break }
+        if b.waiting[1] != 0 { b.waiting[1] = 0; break }
+        if b.io.polling { b.io.polling = false; break }
+        if cpu.pc == start {
+            let same = for i in 0..17 { if cpu.r[i] != before[i] { break false } } else { true }
+            if same { break }
+        }
+        if wait != 0 && !b.blocked(wait) { break }
+    }
+    b.core = 0
+    done
+}
+
+pub fn Machine.run(mut m: Machine, n: u32) needs { JitMemory } fails { Error } {
+    let done: u32 = 0
+    while done < n && m.board.fault == BAD_PC {
+        if m.board.reset != 0 { m.restart() }
+        if !m.dual {
+            let ran = m.cpu.primary(mut m.board,mut m.jit,n-done)
+            done += ran
+            if m.board.reset != 0 { continue }
+            if !m.board.released { break }
+            m.release_secondary()
+            m.release_tick = if done < n { 1 } else { 0 }
+            done = std.num.min(n.to_u64(),(done.to_u64()+4095)&0xfffffffffffff000).to_u32()
+        }
+        let left = std.num.min(1024,n-done)
+        while left != 0 && m.board.reset == 0 && m.board.fault == BAD_PC {
+            let start = m.board.io.cycles+m.release_tick
+            m.release_tick = 0
+            let k = m.cpu.primary(mut m.board,mut m.jit,left)
+            done += k
+            left -= k
+            if m.board.reset != 0 || m.board.fault != BAD_PC { break }
+            let _ = m.second.scheduled(mut m.board,mut m.jit,m.board.io.cycles-start,0)
+            let wait = m.board.waiting[0]
+            m.board.waiting[0] = 0
+            if left == 0 || wait == 0 { break }
+            if m.board.blocked(wait) {
+                let ticks = m.second.scheduled(mut m.board,mut m.jit,left.to_u64(),wait)
+                if m.board.blocked(wait) { ticks = left }
+                m.board.io.cycles += ticks.to_u64()
+                if m.board.io.cycles >= m.board.io.next_due { m.board.service_due() }
+                done += ticks
+                left -= ticks
+            }
+        }
+    }
+    if m.board.fault != BAD_PC {
+        let at = std.text.fmt_hex_u64(m.board.fault.to_u64(),8)
+        let raw = std.text.fmt_hex_u64(m.board.fetch(m.board.fault),12)
+        fail Error { message: "Unsupported Pi32v2 instruction 0x$raw at 0x$at (cycle ${m.board.io.cycles})" }
+    }
+}

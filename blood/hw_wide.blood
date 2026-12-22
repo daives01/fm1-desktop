@@ -1,0 +1,67 @@
+namespace fm1
+
+@derive(Copy)
+pub struct DspWide {
+    lo: u64 = 0
+    hi: i64 = 0
+}
+
+pub fn DspWide.extend(x: i64) -> DspWide { DspWide { lo: x.to_u64(), hi: x>>63 } }
+
+@overflow(wrap)
+pub fn DspWide.negate(x: DspWide) -> DspWide {
+    let borrow: i64 = if x.lo == 0 { 0 } else { 1 }
+    DspWide { lo: 0-x.lo, hi: 0-x.hi-borrow }
+}
+
+@overflow(wrap)
+pub fn DspWide.add(x: DspWide, y: DspWide) -> DspWide {
+    let lo = x.lo+y.lo
+    let carry: i64 = if lo < x.lo { 1 } else { 0 }
+    DspWide { lo, hi: x.hi+y.hi+carry }
+}
+
+pub fn DspWide.combine(x: DspWide, y: DspWide, subtract: bool) -> DspWide {
+    if subtract { x.add(y.negate()) } else { x.add(y) }
+}
+
+pub fn DspWide.product(x: i64, y: i64) -> DspWide {
+    let p = x.unsigned_abs().mul_wide(y.unsigned_abs())
+    let v = DspWide { lo: p.lo, hi: p.hi.to_i64() }
+    if (x<0) != (y<0) { v.negate() } else { v }
+}
+
+@overflow(wrap)
+priv fn DspWide.left(x: DspWide, shift: u64) -> DspWide {
+    if shift == 0 { return x }
+    if shift >= 64 { return DspWide { hi: x.lo.to_i64() } }
+    DspWide { lo: x.lo<<shift, hi: (x.hi<<shift.to_i64()) | (x.lo>>(64-shift)).to_i64() }
+}
+
+priv fn DspWide.right(x: DspWide, shift: u64) -> DspWide {
+    if shift >= 64 { return DspWide.extend(x.hi>>(shift-64).to_i64()) }
+    DspWide { lo: (x.lo>>shift) | (x.hi.to_u64()<<(64-shift)), hi: x.hi>>shift.to_i64() }
+}
+
+pub fn DspWide.rounded(x: DspWide, q: i32) -> DspWide {
+    if q <= 0 { return x.left((-q).to_u64()) }
+    let magnitude = if x.hi < 0 { x.negate() } else { x }
+    let bit = (q-1).to_u64()
+    let half = if bit < 64 { DspWide { lo: 1u64<<bit } } else { DspWide { hi: 1i64<<(bit-64).to_i64() } }
+    let v = magnitude.add(half).right(std.num.min(q.to_u64(),120))
+    if x.hi < 0 { v.negate() } else { v }
+}
+
+pub fn DspWide.saturated(x: DspWide, width: u32) -> i64 {
+    let shift = 64-(8i64<<width.to_i64())
+    let low = std.i64.MIN>>shift
+    let high = std.i64.MAX>>shift
+    let value = x.lo.to_i64()
+    if x.hi != value>>63 { return if x.hi < 0 { low } else { high } }
+    std.num.clamp(value,low,high)
+}
+
+pub fn DspWide.sum(x: i64, y: i64, subtract: bool, width: u32) -> i64 {
+    let v = DspWide.extend(x).combine(DspWide.extend(y),subtract)
+    if width == 2 { v.lo.to_i32().to_i64() } else { v.saturated(width) }
+}

@@ -4,7 +4,10 @@ pub fn Desktop.flush(mut s: Desktop, commands: std.sync.Channel<Command>, bus: M
     if s.clear_lcd { Window.pixels([]); s.clear_lcd = false }
     bus.with { mut u => u.mirror.enabled = s.prefs.mirror }
     let queue = std.mem.take(mut s.queued)
-    std.Vec.drain_with(move queue, { move cmd => post(commands,bus,move cmd) })
+    std.Vec.drain_with(move queue, { move cmd =>
+        if !s.queued.is_empty() { s.queued.push(move cmd) }
+        else if queue_command(commands,bus,move cmd) is .Some(pending) { s.queued.push(move pending) }
+    })
     s.save_preferences() catch {
         Error { message } => { s.error = message.clone(); s.dirty = true }
         std.sys.IoError { kind, path } => { s.error = "$path: ${kind.message()}"; s.dirty = true }
@@ -51,7 +54,7 @@ pub fn Desktop.collect(mut s: Desktop, bus: Mutex<Updates>) needs { Window, std.
 }
 
 priv fn Desktop.handle(mut s: Desktop, mut v: View, kind: i32, values: [f64], data: str, time: u64)
-    needs { Window, Native, std.sys.Fs, std.sys.Clock } fails { Error, std.sys.IoError } {
+    needs { Window, std.sys.Fs, std.sys.Clock } fails { Error, std.sys.IoError } {
     match kind {
         1 => {
             if values[0] > 0.0 && values[1] > 0.0 { v.w = values[0]; v.h = values[1]; s.dirty = true }
@@ -73,7 +76,7 @@ priv fn Desktop.handle(mut s: Desktop, mut v: View, kind: i32, values: [f64], da
 
 priv fn pump(mut s: Desktop, commands: std.sync.Channel<Command>, bus: Mutex<Updates>,
     jobs: std.sync.Channel<Job>, replies: std.sync.Channel<Response>, gestures: [Gesture])
-    needs { Native, Window, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
+    needs { Window, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
     let v = View {}
     let values: [f64;4] = [0.0;4]
     let data: [u8;8192] = [0;8192]
@@ -116,7 +119,7 @@ priv fn pump(mut s: Desktop, commands: std.sync.Channel<Command>, bus: Mutex<Upd
     }
 }
 
-pub fn desktop(args: [str]) needs { Window, Native, Audio, Ports, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process }
+pub fn desktop(args: [str]) needs { Window, JitMemory, Audio, Ports, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process }
     fails { Error, std.sys.IoError } {
     let home = home_dir()
     let s = Desktop { home: home.clone(), dev: (std.sys.Env.var("FM1_DEV") ?? "0") != "0" }

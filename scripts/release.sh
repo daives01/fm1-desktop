@@ -19,8 +19,8 @@ $1" ;;
   shift
 done
 
-cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-test "$version" = "$cargo_version" || { echo "Cargo.toml says $cargo_version, not $version." >&2; exit 1; }
+package_version=$(sed -n 's/^[[:space:]]*version: "\(.*\)"/\1/p' blood/package.blood | head -n 1)
+test "$version" = "$package_version" || { echo "blood/package.blood specifies $package_version." >&2; exit 1; }
 grep -q "^## v$version " CHANGELOG.md || { echo "CHANGELOG.md has no v$version entry." >&2; exit 1; }
 if [ -n "${NOTARY_PROFILE:-}" ] && [ -z "${SIGN_ID:-}" ]; then
   echo 'NOTARY_PROFILE needs SIGN_ID.' >&2
@@ -37,7 +37,6 @@ dmg="$out/FM-1-Desktop-$version.dmg"
 rm -rf "$out"
 mkdir -p "$out"
 
-rm -rf "$app"
 FM1_BUILD_PROFILE=release scripts/package.sh >/dev/null
 printf 'Architecture: %s (Apple Silicon only)\n' "$(lipo -archs "$app/Contents/MacOS/fm1-desktop")"
 

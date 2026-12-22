@@ -1,0 +1,327 @@
+namespace fm1
+
+pub shareable service Ports {
+    fn open() -> i32
+    fn close()
+    fn scan(mirror: u8, filter: [u8], mut name: [u8]) -> u64
+    fn read(mut data: [u8]) -> i32
+    fn send(data: [u8]) -> u8
+}
+
+pub shareable extern service MIDIAPI {
+    fn string(allocator: u64, text: std.ffi.CStr, encoding: u32) -> u64 = "CFStringCreateWithCString"
+    fn to_utf8(value: u64, @ptr mut dst: [u8], size: i64, encoding: u32) -> u8 = "CFStringGetCString"
+    fn release(value: u64) = "CFRelease"
+    @c_symbol("kCFRunLoopDefaultMode")
+    fn mode() -> std.ffi.Ptr<u64>
+    fn poll(mode: u64, seconds: f64, once: u8) -> i32 = "CFRunLoopRunInMode"
+    @c_symbol("kMIDIPropertyDisplayName")
+    fn display_name() -> std.ffi.Ptr<u64>
+    @c_symbol("kMIDIPropertyName")
+    fn name() -> std.ffi.Ptr<u64>
+    fn property(object: u32, key: u64, @ptr mut value: [u64]) -> i32 = "MIDIObjectGetStringProperty"
+    fn create(name: u64, notify: u64, context: u64, @ptr mut client: [u32]) -> i32 = "MIDIClientCreate"
+    fn dispose(client: u32) -> i32 = "MIDIClientDispose"
+    fn inputs() -> u64 = "MIDIGetNumberOfSources"
+    fn input(index: u64) -> u32 = "MIDIGetSource"
+    fn outputs() -> u64 = "MIDIGetNumberOfDestinations"
+    fn output(index: u64) -> u32 = "MIDIGetDestination"
+    fn receiver(client: u32, name: u64, handler: u64, context: u64, @ptr mut port: [u32]) -> i32 = "MIDIInputPortCreate"
+    fn transmitter(client: u32, name: u64, @ptr mut port: [u32]) -> i32 = "MIDIOutputPortCreate"
+    fn connect(port: u32, source: u32, context: u64) -> i32 = "MIDIPortConnectSource"
+    fn disconnect(port: u32, source: u32) -> i32 = "MIDIPortDisconnectSource"
+    fn send(port: u32, destination: u32, @ptr packets: [u8]) -> i32 = "MIDISend"
+    @c_symbol("fm1_input_packets")
+    fn callback() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+}
+
+priv const PORT_BUSY: u64 = 0
+priv const PORT_OVERFLOW: u64 = 4
+priv const PORT_WRITE: u64 = 8
+priv const PORT_READ: u64 = 16
+priv const PORT_PARTIAL: u64 = 64
+priv const PORT_EVENTS: u64 = 64 + 32*72
+priv const PORT_SIZE: u64 = PORT_EVENTS + 1024*72
+
+@overflow(wrap)
+priv fn port_event(queue: u64, source: u64, data: u64, length: u64) needs { AUMemory } {
+    let write = AUMemory.load64(queue + PORT_WRITE, 0)
+    if write - AUMemory.load64(queue + PORT_READ, 2) >= 1024 {
+        AUMemory.store32(queue + PORT_OVERFLOW, 1, 3)
+        return
+    }
+    let slot = queue + PORT_EVENTS + (write % 1024)*72
+    AUMemory.store32(slot, source.to_u32(), 0)
+    AUMemory.store32(slot + 4, length.to_u32(), 0)
+    let _ = AUMemory.copy(slot + 8, data, length)
+    AUMemory.store64(queue + PORT_WRITE, write + 1, 3)
+}
+
+priv fn port_packet(queue: u64, source: u64, bytes: u64, length: u64) needs { AUMemory } {
+    let partial = queue + PORT_PARTIAL + (source-1)*72
+    let have = AUMemory.load32(partial, 0).to_u64()
+    let i: u64 = 0
+    while i < length {
+        let status = AUMemory.load8(bytes + i, 0)
+        if status >= 248 { i += 1; continue }
+        if status == 240 { have = 0 }
+        if status == 240 || (have != 0 && (status < 128 || status == 247)) {
+            if have < 64 {
+                AUMemory.store8(partial + 8 + have, status, 0)
+                have += 1
+                if status == 247 { port_event(queue, source, partial + 8, have) }
+            }
+            if status == 247 { have = 0 }
+            i += 1
+            continue
+        }
+        have = 0
+        if status < 128 || status >= 240 { i += 1; continue }
+        let size: u64 = if status >= 192 && status < 224 { 2 } else { 3 }
+        AUMemory.store8(partial+8,status,0)
+        i += 1
+        let n: u64 = 1
+        while n < size && i < length {
+            let value = AUMemory.load8(bytes+i,0)
+            if value >= 248 { i += 1; continue }
+            if value >= 128 { break }
+            AUMemory.store8(partial+8+n,value,0)
+            i += 1
+            n += 1
+        }
+        if n == size { port_event(queue,source,partial+8,n) }
+    }
+    AUMemory.store32(partial, have.to_u32(), 0)
+}
+
+@c_fn("fm1_input_packets", signal_safe: true)
+pub fn midi_packets(list: u64, queue: u64, source: u64) needs { AUMemory } {
+    if list == 0 || queue == 0 || source == 0 || source > 32 { return }
+    if AUMemory.swap32(queue + PORT_BUSY, 1, 4) != 0 {
+        AUMemory.store32(queue + PORT_OVERFLOW, 1, 3)
+        return
+    }
+    let count = AUMemory.load32(list, 0).to_u64()
+    let packet = list + 4
+    for _ in 0..count {
+        let length = AUMemory.load16(packet + 8, 0).to_u64()
+        port_packet(queue, source, packet + 10, length)
+        packet += ((10 + length + 3) / 4) * 4
+    }
+    AUMemory.store32(queue + PORT_BUSY, 0, 3)
+}
+
+priv struct PortMessage { count: i32 = 0, bytes: [u8;64] = [0;64] }
+
+@overflow(wrap)
+priv fn read_port(queue: u64, linked: u32) -> PortMessage needs { AUMemory } {
+    let msg = PortMessage {}
+    if queue == 0 { return msg }
+    let write = AUMemory.load64(queue + PORT_WRITE, 2)
+    if AUMemory.swap32(queue + PORT_OVERFLOW, 0, 2) != 0 {
+        AUMemory.store64(queue + PORT_READ, write, 3)
+        msg.count = -1
+        return msg
+    }
+    let read = AUMemory.load64(queue + PORT_READ, 0)
+    if read == write { return msg }
+    let slot = queue + PORT_EVENTS + (read % 1024)*72
+    let n = AUMemory.load32(slot + 4, 0).to_u64()
+    for i in 0..n { msg.bytes[i] = AUMemory.load8(slot + 8 + i, 0) }
+    msg.count = n.to_i32()
+    if AUMemory.load32(slot, 0) == linked { msg.count |= 256 }
+    AUMemory.store64(queue + PORT_READ, read + 1, 3)
+    msg
+}
+
+priv struct Endpoint {
+    id: u32
+    slot: u32
+    name: str
+}
+
+priv struct MidiState {
+    queue: u64 = 0
+    client: u32 = 0
+    input: u32 = 0
+    output: u32 = 0
+    listeners: Vec<Endpoint> = []
+    destination: u32 = 0
+    partner: u32 = 0
+    generation: u64 = 0
+    name: str = ""
+}
+
+priv fn MidiState.disconnect(mut m: MidiState) needs { MIDIAPI, AUMemory } {
+    if m.client != 0 {
+        if MIDIAPI.dispose(m.client) == 0 { AUMemory.free(m.queue) }
+    } else if m.queue != 0 { AUMemory.free(m.queue) }
+    m = MidiState {}
+}
+
+priv fn MidiState.connect(mut m: MidiState) -> i32 needs { MIDIAPI, AUMemory } {
+    m.disconnect()
+    m.queue = AUMemory.calloc(1, PORT_SIZE)
+    if m.queue == 0 { return -1 }
+    let success = false
+    defer { if !success { m.disconnect() } }
+    let name = MIDIAPI.string(0, c"FM-1 Desktop", 0x08000100)
+    if name == 0 { return -2 }
+    defer MIDIAPI.release(name)
+    let value: [u32;1] = [0]
+    if MIDIAPI.create(name,0,0,mut value) != 0 { return -3 }
+    m.client = value[0]
+    if MIDIAPI.receiver(m.client,name,MIDIAPI.callback().raw(),m.queue,mut value) != 0 { return -4 }
+    m.input = value[0]
+    if MIDIAPI.transmitter(m.client,name,mut value) == 0 { m.output = value[0] }
+    success = true
+    0
+}
+
+priv fn midi_name(id: u32) -> str needs { MIDIAPI, AUMemory } {
+    for property in [MIDIAPI.display_name().raw(), MIDIAPI.name().raw()] {
+        let ref: [u64;1] = [0]
+        let key = AUMemory.load64(property, 0)
+        if MIDIAPI.property(id, key, mut ref) != 0 || ref[0] == 0 { continue }
+        defer MIDIAPI.release(ref[0])
+        let bytes: [u8;1024] = [0;1024]
+        if MIDIAPI.to_utf8(ref[0],mut bytes,1024,0x08000100) != 0 {
+            let n = std.bytes.find_byte(bytes,0,1024,0)
+            if n != 0 { return std.text.from_utf8_lossy(bytes[0..n]) }
+        }
+    }
+    ""
+}
+
+priv fn MidiState.refresh(mut m: MidiState, mirror: bool, filter: str) needs { MIDIAPI, AUMemory } {
+    if m.client == 0 { return }
+    let _ = MIDIAPI.poll(AUMemory.load64(MIDIAPI.mode().raw(),0),0.0,0)
+    let sources: Vec<u32> = []
+    for i in 0..std.num.min(MIDIAPI.inputs(),32) {
+        let id = MIDIAPI.input(i)
+        if id != 0 { sources.push(id) }
+    }
+    let occupied: [bool;33] = [false;33]
+    let i: u64 = 0
+    while i < m.listeners.len() {
+        let id = m.listeners[i].id
+        if sources.contains(id) {
+            occupied[m.listeners[i].slot.to_u64()] = true
+            i += 1
+        } else {
+            let _ = MIDIAPI.disconnect(m.input,id)
+            let _ = m.listeners.try_remove(i)
+            AUMemory.store32(m.queue + PORT_OVERFLOW, 1, 3)
+        }
+    }
+    for id in sources {
+        let known = for item in m.listeners { if item.id == id { break true } } else { false }
+        if known { continue }
+        let slot: u64 = 1
+        while slot <= 32 && occupied[slot] { slot += 1 }
+        if slot > 32 { break }
+        AUMemory.store32(m.queue + PORT_PARTIAL + (slot-1)*72, 0, 0)
+        if MIDIAPI.connect(m.input,id,slot) == 0 {
+            occupied[slot] = true
+            m.listeners.push(Endpoint { id, slot: slot.to_u32(), name: midi_name(id) })
+        }
+    }
+    let next: u32 = 0
+    let source: u32 = 0
+    let title = ""
+    if mirror && m.output != 0 {
+        for index in 0..MIDIAPI.outputs() {
+            let id = MIDIAPI.output(index)
+            if id == 0 { continue }
+            let name = midi_name(id)
+            let lower = std.text.ascii_lower_str(name)
+            if !lower.contains("sloop desktop") && !lower.contains("felucca") { continue }
+            if !name.contains(filter) { continue }
+            let matches: u64 = 0
+            let slot: u32 = 0
+            for listener in m.listeners {
+                if listener.name == name { matches += 1; slot = listener.slot }
+            }
+            if matches != 1 { continue }
+            next = id
+            source = slot
+            title = name.clone()
+            break
+        }
+    }
+    if next != 0 && (m.destination != next || m.partner != source || m.name != title) {
+        m.generation += 1
+    }
+    m.destination = next
+    m.partner = source
+    m.name = move title
+}
+
+priv fn MidiState.transmit(mut m: MidiState, data: [u8]) -> u8 needs { MIDIAPI } {
+    if m.destination == 0 || data.is_empty() || data.len() > 1024 { return 0 }
+    let packets: [u8;1040] = [0;1040]
+    packets[0] = 1
+    packets[12] = (data.len() & 255).to_u8()
+    packets[13] = (data.len() >> 8).to_u8()
+    for i in 0..data.len() { packets[14+i] = data[i] }
+    if MIDIAPI.send(m.output, m.destination, packets) == 0 { return 1 }
+    m.destination = 0
+    m.partner = 0
+    0
+}
+
+pub layer Ports.Mac: Ports needs { MIDIAPI, AUMemory } {
+    let state: Mutex<MidiState> = Mutex.new(MidiState {})
+    fn open() -> i32 { state.with { mut m => m.connect() } }
+    fn close() { state.with { mut m => m.disconnect() } }
+    fn scan(mirror: u8, filter: [u8], mut name: [u8]) -> u64 {
+        let (generation,title) = state.with { mut m =>
+            m.refresh(mirror != 0, std.text.from_utf8_lossy(filter))
+            (if m.destination == 0 { 0 } else { m.generation }, m.name.clone())
+        }
+        for i in 0..std.num.min(name.len(), title.len()) { name[i] = title.byte(i) }
+        generation
+    }
+    fn read(mut data: [u8]) -> i32 {
+        let msg = state.with { mut m => read_port(m.queue,m.partner) }
+        if msg.count <= 0 { return msg.count }
+        let n = std.num.min((msg.count & 255).to_u64(),data.len())
+        for i in 0..n { data[i] = msg.bytes[i] }
+        n.to_i32() | (msg.count & 256)
+    }
+    fn send(data: [u8]) -> u8 { state.with { mut m => m.transmit(data) } }
+}
+
+pub bundle MacPorts = { Ports.Mac, MIDIAPI }
+
+test "CoreMIDI packets keep channel messages distinct and reassemble a fragmented panel reply" {
+    provide { MacPorts, AUMemory } {
+        let q = AUMemory.calloc(1, PORT_SIZE)
+        defer AUMemory.free(q)
+        let list = AUMemory.calloc(1, 1024)
+        defer AUMemory.free(list)
+        AUMemory.store32(list, 3, 0)
+        AUMemory.store16(list+12, 6, 0)
+        let data: [u8;6] = [144,60,248,100,192,8]
+        for i in 0..6 { AUMemory.store8(list+14+i,data[i],0) }
+        AUMemory.store16(list+28, 2, 0)
+        AUMemory.store8(list+30, 240, 0)
+        AUMemory.store8(list+31, 125, 0)
+        AUMemory.store16(list+40, 3, 0)
+        AUMemory.store8(list+42, 248, 0)
+        AUMemory.store8(list+43, 12, 0)
+        AUMemory.store8(list+44, 247, 0)
+        midi_packets(list, q, 12)
+        let press = read_port(q, 0)
+        assert press.count == 3 && press.bytes[0] == 144 && press.bytes[2] == 100
+        let program = read_port(q, 12)
+        assert program.count == 258 && program.bytes[0] == 192 && program.bytes[1] == 8
+        let panel = read_port(q, 12)
+        assert panel.count == 260 && panel.bytes[0] == 240 && panel.bytes[1] == 125 && panel.bytes[2] == 12 && panel.bytes[3] == 247
+        assert read_port(q, 12).count == 0
+        for _ in 0..342 { midi_packets(list,q,12) }
+        assert read_port(q, 12).count == -1
+        assert read_port(q, 12).count == 0
+        assert MIDIAPI.callback().raw() != 0
+    }
+}

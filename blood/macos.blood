@@ -1,0 +1,182 @@
+namespace fm1
+
+@repr(C) @derive(Copy)
+priv struct MacPoint { x: f64, y: f64 }
+
+@repr(C) @derive(Copy)
+priv struct MacFrame {
+    face: u64 = 0
+    lcd: u64 = 0
+    display: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+pub struct MacState {
+    app: u64 = 0
+    window: u64 = 0
+    view: u64 = 0
+    queue: u64 = 0
+    control: u64 = 0
+    canvas: u64 = 0
+    fonts: u64 = 0
+    space: u64 = 0
+    accessible: u64 = 0
+    scale: f64 = 1.0
+    frame: MacFrame = MacFrame {}
+}
+
+pub extern service Cocoa {
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn drain(p: u64) = "objc_autoreleasePoolPop"
+    fn release(obj: u64) = "objc_release"
+    fn autorelease(obj: u64) -> u64 = "objc_autorelease"
+    fn cls(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn subclass(parent: u64, name: std.ffi.CStr, extra: u64) -> u64 = "objc_allocateClassPair"
+    fn register(cls: u64) = "objc_registerClassPair"
+    fn dispose(cls: u64) = "objc_disposeClassPair"
+    fn method(cls: u64, sel: u64, callback: u64, encoding: std.ffi.CStr) -> u8 = "class_addMethod"
+    fn protocol(name: std.ffi.CStr) -> u64 = "objc_getProtocol"
+    fn conform(cls: u64, protocol: u64) -> u8 = "class_addProtocol"
+    fn associate(obj: u64, key: u64, value: u64, policy: u64) = "objc_setAssociatedObject"
+    fn associated(obj: u64, key: u64) -> u64 = "objc_getAssociatedObject"
+    fn string(allocator: u64, bytes: [u8], encoding: u32, external: u8) -> u64 = "CFStringCreateWithBytes"
+    fn release_cf(obj: u64) = "CFRelease"
+
+    @c_symbol("objc_msgSend") fn dispatch() -> std.ffi.CFn<fn(u64,u64) -> u64>
+    @indirect fn get(imp: u64, target: u64, sel: u64) -> u64
+    @indirect fn get1(imp: u64, target: u64, sel: u64, a: u64) -> u64
+    @indirect fn get2(imp: u64, target: u64, sel: u64, a: u64, b: u64) -> u64
+    @indirect fn get3(imp: u64, target: u64, sel: u64, a: u64, b: u64, c: u64) -> u64
+    @indirect fn call(imp: u64, target: u64, sel: u64)
+    @indirect fn set(imp: u64, target: u64, sel: u64, a: u64)
+    @indirect fn set2(imp: u64, target: u64, sel: u64, a: u64, b: u64)
+    @indirect fn flag(imp: u64, target: u64, sel: u64, value: u8)
+    @indirect fn boolean(imp: u64, target: u64, sel: u64) -> u8
+    @indirect fn test1(imp: u64, target: u64, sel: u64, a: u64) -> u8
+    @indirect fn test2(imp: u64, target: u64, sel: u64, a: u64, b: u64) -> u8
+    @indirect fn test3(imp: u64, target: u64, sel: u64, a: u64, b: u64, c: u64) -> u8
+    @indirect fn small(imp: u64, target: u64, sel: u64) -> u16
+    @indirect fn real(imp: u64, target: u64, sel: u64) -> f64
+    @indirect fn from_real(imp: u64, target: u64, sel: u64, v: f64) -> u64
+    @indirect fn array(imp: u64, cls: u64, sel: u64, objects: [u64]) -> u64
+    @indirect fn bytes(imp: u64, target: u64, sel: u64, mut dst: [u8])
+    @indirect fn rect(imp: u64, target: u64, sel: u64) -> Rect
+    @indirect fn from_rect(imp: u64, target: u64, sel: u64, move r: Rect) -> u64
+    @indirect fn put_rect(imp: u64, target: u64, sel: u64, move r: Rect)
+    @indirect fn screen_rect(imp: u64, target: u64, sel: u64, move r: Rect) -> Rect
+    @indirect fn convert_rect(imp: u64, target: u64, sel: u64, move r: Rect, view: u64) -> Rect
+    @indirect fn point(imp: u64, target: u64, sel: u64) -> MacPoint
+    @indirect fn put_size(imp: u64, target: u64, sel: u64, move s: MacPoint)
+    @indirect fn convert(imp: u64, target: u64, sel: u64, move p: MacPoint, view: u64) -> MacPoint
+    @indirect fn frame(imp: u64, target: u64, sel: u64) -> std.ffi.MutPtr<MacFrame>
+    @indirect fn window(imp: u64, target: u64, sel: u64, move r: Rect, style: u64, backing: u64, later: u8) -> u64
+    @indirect fn next(imp: u64, app: u64, sel: u64, mask: u64, until: u64, mode: u64, dequeue: u8) -> u64
+    @indirect fn resource(imp: u64, url: u64, sel: u64, mut value: u64, key: u64, error: u64) -> u8
+    @indirect fn directory(imp: u64, manager: u64, sel: u64, url: u64, parents: u8, attrs: u64, error: u64) -> u8
+    fn swap(source: u64, target: u64, flags: u32) -> i32 = "renamex_np"
+
+    @c_symbol("NSDefaultRunLoopMode") fn mode() -> std.ffi.Ptr<u64>
+    @c_symbol("NSAppearanceNameDarkAqua") fn dark() -> std.ffi.Ptr<u64>
+    @c_symbol("NSAccessibilityButtonRole") fn button_role() -> std.ffi.Ptr<u64>
+    @c_symbol("NSAccessibilityGroupRole") fn group_role() -> std.ffi.Ptr<u64>
+    @c_symbol("NSPasteboardTypeFileURL") fn file_url() -> std.ffi.Ptr<u64>
+    @c_symbol("NSPasteboardTypeString") fn paste_string() -> std.ffi.Ptr<u64>
+    @c_symbol("NSPasteboardURLReadingFileURLsOnlyKey") fn file_only() -> std.ffi.Ptr<u64>
+    @c_symbol("NSURLIsSymbolicLinkKey") fn symlink() -> std.ffi.Ptr<u64>
+    @c_symbol("UTTypeData") fn data_type() -> std.ffi.Ptr<u64>
+}
+
+priv fn objc() -> u64 needs { Cocoa } { Cocoa.dispatch().raw() }
+
+priv fn ns(obj: u64, selector: std.ffi.CStr) -> u64 needs { Cocoa } {
+    Cocoa.get(objc(),obj,Cocoa.sel(selector))
+}
+
+priv fn ns1(obj: u64, selector: std.ffi.CStr, arg: u64) -> u64 needs { Cocoa } {
+    Cocoa.get1(objc(),obj,Cocoa.sel(selector),arg)
+}
+
+priv fn ns_new(cls: std.ffi.CStr) -> u64 needs { Cocoa } { ns(Cocoa.cls(cls),c"new") }
+
+priv fn ns_text(bytes: [u8]) -> u64 needs { Cocoa } {
+    let value = Cocoa.string(0,bytes,0x08000100,0)
+    if value == 0 { return Cocoa.autorelease(ns_new(c"NSString")) }
+    Cocoa.autorelease(value)
+}
+
+priv fn ns_array(objects: [u64]) -> u64 needs { Cocoa } {
+    Cocoa.array(objc(),Cocoa.cls(c"NSArray"),Cocoa.sel(c"arrayWithObjects:count:"),objects)
+}
+
+priv fn ns_dict(key: u64, value: u64) -> u64 needs { Cocoa } {
+    Cocoa.get2(objc(),Cocoa.cls(c"NSDictionary"),Cocoa.sel(c"dictionaryWithObject:forKey:"),value,key)
+}
+
+priv fn ns_yes() -> u64 needs { Cocoa } { ns1(Cocoa.cls(c"NSNumber"),c"numberWithBool:",1) }
+
+priv fn close_mac(move state: Mutex<MacState>) needs { Cocoa, Quartz } {
+    let s = Mutex.into_inner(move state)
+    let pool = Cocoa.pool()
+    defer Cocoa.drain(pool)
+    if s.view != 0 {
+        Cocoa.set(objc(),s.app,Cocoa.sel(c"setDelegate:"),0)
+        Cocoa.set(objc(),s.window,Cocoa.sel(c"setDelegate:"),0)
+        Cocoa.set(objc(),s.window,Cocoa.sel(c"orderOut:"),0)
+        Cocoa.set(objc(),s.window,Cocoa.sel(c"setContentView:"),0)
+        Cocoa.release(s.window)
+        Cocoa.release(s.view)
+    }
+    if s.frame.lcd != 0 { Quartz.release_image(s.frame.lcd) }
+    if s.frame.face != 0 { Quartz.release_image(s.frame.face) }
+    if s.canvas != 0 { Quartz.release_context(s.canvas) }
+    if s.space != 0 { Quartz.release_space(s.space) }
+    Cocoa.release(s.accessible)
+    Cocoa.release(s.fonts)
+    Cocoa.release(s.queue)
+}
+
+pub bundle MacWindow = { Cocoa, Quartz, MacMethods, WindowLayer }
+
+pub layer WindowLayer: Window needs { Cocoa, Quartz, MacMethods, std.Unsafe } {
+    let state: Mutex<MacState> = Mutex.new<MacState>(MacState {})
+    defer close_mac(move state)
+
+    fn install_au(folder: [u8]) -> i32 { install_component(folder) }
+    fn open(w: f64, h: f64) { state.with { mut s => s.launch(w,h) } }
+    fn event(mut values: [f64], mut data: [u8], wait: f64) -> i32 {
+        let (app,queue) = state.with { mut s => (s.app,s.queue) }
+        next_event(app,queue,mut values,mut data,wait)
+    }
+    fn picker(folder: u8) { state.with { mut s => s.pick_files(folder != 0) } }
+    fn reveal(path: [u8], link: u8) { mac_reveal(path,link != 0) }
+    fn access(x: f64, y: f64, w: f64, h: f64, label: [u8], index: i32) {
+        state.with { mut s => s.add_control(box_at(x,y,w,h),label,index) }
+    }
+    fn begin(w: f64, h: f64, scale: f64) -> i32 { state.with { mut s => s.begin_canvas(w,h,scale) } }
+    fn rect(x: f64, y: f64, w: f64, h: f64, radius: f64, top: u32, bottom: u32, alpha: f64, stroke: f64) {
+        state.with { mut s => s.rectangle(box_at(x,y,w,h),radius,top,bottom,alpha,stroke) }
+    }
+    fn shadow(x: f64, y: f64, blur: f64, opacity: f64) {
+        state.with { mut s => s.draw_shadow(x,y,blur,opacity) }
+    }
+    fn line(x: f64, y: f64, x2: f64, y2: f64, width: f64, color: u32, alpha: f64) {
+        state.with { mut s => s.draw_line(x,y,x2,y2,width,color,alpha) }
+    }
+    fn label(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, weight: f64, color: u32, align: u8, mono: u8) {
+        state.with { mut s => s.draw_label(box_at(x,y,w,h),text,size,weight,color,align,mono) }
+    }
+    fn paragraph(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, color: u32) {
+        state.with { mut s => s.draw_paragraph(box_at(x,y,w,h),text,size,color) }
+    }
+    fn flatten() {
+        state.with { mut s =>
+            draw_image(s.canvas,s.frame.lcd,s.frame.display)
+            s.frame.display = box_at(0.0,0.0,0.0,0.0)
+        }
+    }
+    fn lcd(x: f64, y: f64, w: f64, h: f64) {
+        state.with { mut s => s.frame.display = box_at(x,y,w,h) }
+    }
+    fn pixels(rgb: [u8]) { state.with { mut s => s.update_pixels(rgb) } }
+    fn end(dest: [u8]) -> i32 { state.with { mut s => s.end_canvas(dest) } }
+}

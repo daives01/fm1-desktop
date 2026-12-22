@@ -73,25 +73,29 @@ priv fn Panel.turn(mut p: Panel, index: u64, steps: f32) -> i32 {
     clicks.to_i32_sat()
 }
 
-pub fn Panel.apply(mut p: Panel, e: Input) needs { Native } {
+pub fn Panel.apply(mut p: Panel, e: Input, mut io: Peripheral) {
+    io.next_due = 0
     match e.kind {
         .Midi => {
-            for i in 0..midi_len(e.midi[0]) { Native.action(4, e.midi[i], 0, 0) }
+            for i in 0..midi_len(e.midi[0]) { io.uart.enqueue(e.midi[i],io.cycles) }
         }
-        .Master => Native.action(3, 4, std.num.clamp(e.id, 0, 127) * 1023 / 127, 0)
+        .Master => io.matrix.adc[4] = std.num.clamp(e.id,0,127).to_u32()*1023/127
         .Encoder => {
             let .Some(index) = e.line() else { return }
             let clicks = p.turn(index, e.value)
-            if clicks != 0 { Native.action(2, index.to_u8(), clicks, 0) }
+            if clicks != 0 {
+                io.matrix.clicks[index] -= clicks.to_i64()*4
+                io.matrix.turn_at[index] = io.cycles
+            }
         }
         _ => {
             let .Some(line) = e.line() else { return }
             if e.kind == .Key && e.down {
                 let vel = std.num.clamp((e.value * 127.0).round(), 1.0, 127.0)
-                Native.action(1, vel.to_u8(), 0, 0)
+                io.matrix.velocity = vel.to_u32()
             }
-            if p.edge(line, e.down, Native.cycles()) is .Some(at) {
-                Native.action(0, line.to_u8(), if e.down { 1 } else { 0 }, at)
+            if p.edge(line, e.down, io.cycles) is .Some(at) {
+                io.matrix.change(Contact { id: line.to_u32(), down: e.down, time: at },io.cycles)
             }
         }
     }

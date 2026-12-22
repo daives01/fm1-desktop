@@ -1,0 +1,247 @@
+namespace fm1
+
+pub const NEVER: u64 = 0xffffffffffffffff
+pub const DAC_PERIOD: u64 = 5440
+pub const SYSTEM_TICK: u64 = 2400000
+pub const MIDI_INTERVAL: u64 = 76800
+priv const DIVIDER: [u64;16] = [1,4,16,64,2,8,32,128,256,1024,4096,16384,512,2048,8192,32768]
+priv const LINES_BY_PRIORITY: [u32;12] = [1,63,3,16,24,37,20,4,5,6,7,11]
+
+@derive(Copy)
+pub struct Timer {
+    next: u64 = NEVER
+    start: u64 = 0
+    done: u64 = 0
+    due: u64 = 0
+    control: u32 = 0
+    initial: u32 = 0
+    period: u32 = 0
+}
+
+priv fn Timer.interval(t: Timer) -> u64 { DIVIDER[(t.control>>4)&15]*10 }
+
+@overflow(wrap)
+pub fn Timer.count(t: Timer, now: u64) -> u32 {
+    if t.next == NEVER { return t.initial }
+    t.initial+((now-t.start)/t.interval()-t.done).to_u32()
+}
+
+pub fn Timer.arm(mut t: Timer, now: u64) {
+    if t.control&3 == 0 || t.period == 0 { t.next = NEVER; return }
+    t.start = now
+    t.done = 0
+    t.due = if t.initial >= t.period { 1 } else { (t.period-t.initial).to_u64() }
+    t.next = now+t.due*t.interval()
+}
+
+pub fn Timer.advance(mut t: Timer, now: u64) {
+    t.initial = 0
+    t.done = t.due
+    t.due += t.period.to_u64()
+    t.next = t.start+t.due*t.interval()
+    if t.next <= now { t.arm(now) }
+}
+
+pub struct Serial {
+    fifo: Vec<u8> = []
+    control: u32 = 0
+    start: u32 = 0
+    end: u32 = 0
+    limit: u32 = 0
+    timeout: u32 = 0
+    count: u32 = 0
+    head: u32 = 0
+    since: u32 = 0
+    next: u64 = NEVER
+    over: u64 = NEVER
+    dropped: u64 = 0
+}
+
+pub fn Serial.enqueue(mut u: Serial, b: u8, now: u64) {
+    if u.fifo.len() >= 3125 { u.dropped += 1; return }
+    if u.fifo.is_empty() { u.next = now+MIDI_INTERVAL }
+    u.fifo.push(b)
+}
+
+@overflow(wrap)
+priv fn Serial.receive(mut u: Serial, now: u64) -> Option<(u32,u8)> {
+    let byte = u.fifo.remove_copy(0) ?? 0
+    u.next = if u.fifo.is_empty() { NEVER } else { now+MIDI_INTERVAL }
+    let length = u.end-u.start
+    if u.control&0x41 != 0x41 || length == 0 || length > 65536 {
+        u.dropped += 1
+        return .None
+    }
+    let at = u.start+u.head%length
+    u.head = (u.head+1)%length
+    u.since += 1
+    if u.limit != 0 && u.since >= u.limit { u.control |= 0x4000 }
+    u.over = now+std.num.max(u.timeout.to_u64()*5,MIDI_INTERVAL)
+    .Some((at,byte))
+}
+
+pub struct Peripheral {
+    cycles: u64 = 0
+    next_due: u64 = 0
+    in_isr: bool = false
+    last_read: u64 = 0
+    streak: u32 = 0
+    aux_read: u64 = NEVER
+    aux_streak: u32 = 0
+    polling: bool = false
+    timers: [Timer;4] = [Timer {};4]
+    t4_control: u32 = 0
+    t4_start: u64 = 0
+    t5_control: u32 = 0
+    t5_period: u32 = 0
+    t5_next: u64 = NEVER
+    tick_control: u32 = 0
+    tick_period: u32 = 0
+    tick_start: u64 = 0
+    tick_next: u64 = NEVER
+    spi1_at: u64 = NEVER
+    spi2_at: u64 = NEVER
+    watchdog: u64 = NEVER
+    adc_control: u32 = 0
+    config: [u32;64] = [0;64]
+    latched: u32 = 0
+    pending: u64 = 0
+    dac_control: u32 = 0
+    channels: u32 = 0
+    dac_status: u32 = 0
+    dac_mode: u32 = 0
+    dac_addr: u32 = 0
+    dac_words: u32 = 0
+    dac_half: u32 = 0
+    dac_next: u64 = NEVER
+    audio: Vec<i16> = []
+    uart: Serial = Serial {}
+    matrix: Matrix = Matrix {}
+}
+
+pub fn Peripheral.irq(mut p: Peripheral, n: u32, active: bool) {
+    let bit: u64 = 1<<n.to_u64()
+    if active { p.pending |= bit } else { p.pending &= ~bit }
+}
+
+pub fn Peripheral.uart_irq(mut p: Peripheral) {
+    let c = p.uart.control
+    p.irq(20,c&0x4008 == 0x4008 || c&0x820 == 0x820 || c&0x8004 == 0x8004)
+}
+
+pub fn Peripheral.any(p: Peripheral) -> bool { p.pending != 0 || p.latched != 0 }
+
+pub fn Peripheral.priority(p: Peripheral, core: u32, n: u32) -> u32 {
+    (p.config[core*32+(n>>3)]>>((n&7)*4))&15
+}
+
+pub fn Peripheral.select_irq(p: Peripheral, core: u32) -> (u32,u32) {
+    let best: u32 = 0
+    let line: u32 = 0
+    for n in LINES_BY_PRIORITY {
+        if p.pending&(1<<n.to_u64()) == 0 { continue }
+        if n == 1 && core != 0 { continue }
+        if n == 11 && p.dac_control&0x800 == 0 { continue }
+        let pr = p.priority(core,n)
+        if pr&1 != 0 && pr > best { best = pr; line = n }
+    }
+    let mask = p.latched&255
+    while mask != 0 {
+        let n = 120+mask.trailing_zeros()
+        let pr = p.priority(core,n)
+        if pr&1 != 0 && pr > best { best = pr; line = n }
+        mask &= mask-1
+    }
+    (line,best>>1)
+}
+
+pub fn Peripheral.t5_duration(p: Peripheral) -> u64 { std.num.max(1,p.t5_period.to_u64())*40 }
+pub fn Peripheral.half_duration(p: Peripheral) -> u64 { std.num.max(1,p.dac_words.to_u64()/2)*DAC_PERIOD }
+
+priv fn Peripheral.deadline(p: Peripheral) -> u64 {
+    let t = std.num.min(p.t5_next,p.dac_next)
+    t = std.num.min(t,p.tick_next)
+    t = std.num.min(t,p.spi1_at)
+    t = std.num.min(t,p.spi2_at)
+    t = std.num.min(t,p.uart.next)
+    t = std.num.min(t,p.uart.over)
+    t = std.num.min(t,p.watchdog)
+    for i in 0..4 { t = std.num.min(t,p.timers[i].next) }
+    p.matrix.next(t)
+}
+
+pub fn Peripheral.idle(mut p: Peripheral) {
+    if p.any() { return }
+    let target = p.deadline()
+    if target != NEVER && target > p.cycles+1 { p.cycles = target-1; p.next_due = 0 }
+}
+
+pub fn Peripheral.counter(mut p: Peripheral, core: u32) -> u32 {
+    if p.t4_control&1 == 0 { return 0 }
+    if core == 1 {
+        p.aux_streak = if p.aux_read == p.cycles { p.aux_streak+1 } else { 0 }
+        p.aux_read = p.cycles
+        if p.aux_streak >= 2 { p.polling = true }
+    } else if !p.in_isr {
+        p.streak = if p.cycles-p.last_read < 64 { p.streak+1 } else { 0 }
+        if p.streak >= 2 {
+            let target = std.num.min(p.deadline(),p.cycles+4800)
+            if target > p.cycles+1 { p.cycles = target-1; p.next_due = 0 }
+        }
+        p.last_read = p.cycles
+    }
+    ((p.cycles-p.t4_start)/10).to_u32()
+}
+
+@derive(Copy)
+pub struct Transfers {
+    at: u32 = 0
+    count: u32 = 0
+    byte: Option<(u32,u8)> = .None
+    reset: bool = false
+}
+
+@overflow(wrap)
+pub fn Peripheral.advance(mut p: Peripheral) -> Transfers {
+    let due = Transfers {}
+    let now = p.cycles
+    if now >= p.t5_next {
+        p.irq(63,true)
+        p.t5_next += p.t5_duration()
+        if p.t5_next <= now { p.t5_next = now+p.t5_duration() }
+    }
+    if now >= p.spi1_at { p.irq(16,true); p.spi1_at = NEVER }
+    if now >= p.spi2_at { p.irq(37,true); p.spi2_at = NEVER }
+    for i in 0..4 {
+        if now >= p.timers[i].next {
+            p.irq(4+i.to_u32(),true)
+            p.timers[i].advance(now)
+        }
+    }
+    if now >= p.tick_next {
+        p.irq(3,true)
+        p.tick_start = p.tick_next
+        p.tick_next += SYSTEM_TICK
+        if p.tick_next <= now { p.tick_next = now+SYSTEM_TICK }
+    }
+    if now >= p.dac_next {
+        due.count = std.num.max(2,p.dac_words)
+        due.at = p.dac_addr+p.dac_half*due.count*4
+        p.dac_half ^= 1
+        for i in 0..4 {
+            if (p.channels>>(4*i.to_u32()))&15 != 0 { p.dac_status |= 16<<i.to_u32() }
+        }
+        p.dac_status |= 128
+        p.irq(11,true)
+        p.dac_next += p.half_duration()
+    }
+    if now >= p.uart.next { due.byte = p.uart.receive(now); p.uart_irq() }
+    if now >= p.watchdog { p.watchdog = NEVER; due.reset = true }
+    if now >= p.uart.over {
+        p.uart.over = NEVER
+        if p.uart.control&1 != 0 { p.uart.control |= 0x800; p.uart_irq() }
+    }
+    p.matrix.advance(now)
+    p.next_due = p.deadline()
+    due
+}

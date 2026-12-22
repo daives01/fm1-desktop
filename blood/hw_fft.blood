@@ -1,0 +1,119 @@
+namespace fm1
+
+@derive(Copy)
+priv struct FftBin {
+    re: f64 = 0.0
+    im: f64 = 0.0
+}
+
+priv fn fft_work(n: u64) -> u64 {
+    let m = n
+    let p: u64 = 2
+    let factors: u64 = 0
+    while m > 1 {
+        if m%p == 0 { factors += p; m /= p } else { p += 1 }
+    }
+    n*factors
+}
+
+priv fn fft_cycles(n: u64, real: bool) -> u64 {
+    match n {
+        20 => if real { 171 } else { 187 }
+        64 => if real { 470 } else { 620 }
+        120 => if real { 886 } else { 1682 }
+        128 => if real { 845 } else { 1628 }
+        240 => if real { 2091 } else { 3196 }
+        256 => if real { 2068 } else { 3114 }
+        512 => if real { 3980 } else { 7900 }
+        1024 => if real { 9620 } else { 15402 }
+        _ => {
+            let lg = 64-std.num.max(n,2).leading_zeros()
+            let per: u64 = if real { 9 } else { 15 }
+            std.num.max(n*lg*per/10,150)
+        }
+    }
+}
+
+priv fn fft_inputs(data: [f64], n: u64, real: bool, inverse: bool) -> Vec<FftBin> {
+    let bins: Vec<FftBin> = Vec.with_capacity(n)
+    let h = n/2
+    for k in 0..n {
+        if !real {
+            bins.push(FftBin { re: data[2*k], im: data[2*k+1] })
+        } else if !inverse {
+            bins.push(FftBin { re: data[k] })
+        } else if k == 0 {
+            bins.push(FftBin { re: data[0]-data[2*h+1] })
+        } else if k == h && n%2 == 0 {
+            bins.push(FftBin { re: data[2*h]-data[1] })
+        } else if k <= h {
+            bins.push(FftBin { re: data[2*k], im: data[2*k+1] })
+        } else {
+            bins.push(FftBin { re: data[2*(n-k)], im: -data[2*(n-k)+1] })
+        }
+    }
+    bins
+}
+
+priv fn fft_transform(input: [FftBin], first: u64, step: u64, n: u64, angle: f64,
+                      mut out: Vec<FftBin>, mut scratch: Vec<FftBin>, start: u64) {
+    if n == 1 { out[start] = input[first]; return }
+    let radix: u64 = 2
+    while n%radix != 0 { radix += 1 }
+    let m = n/radix
+    for r in 0..radix {
+        fft_transform(input,first+r*step,step*radix,m,angle,mut scratch,mut out,start+r*m)
+    }
+    for k in 0..n {
+        let sum = scratch[start+k%m]
+        for r in 1..radix {
+            let a = angle*(r*k).to_f64()/n.to_f64()
+            let (s,c) = a.sin_cos()
+            let t = scratch[start+r*m+k%m]
+            sum.re += t.re*c-t.im*s
+            sum.im += t.re*s+t.im*c
+        }
+        out[start+k] = sum
+    }
+}
+
+@overflow(wrap)
+priv fn fft_word(x: f64) -> u32 {
+    ((x.round().to_i64()+268435456)&536870911).to_u32()-268435456
+}
+
+@overflow(wrap)
+pub fn Board.hw_fft(mut b: Board, desc: u32, mut room: u64) -> u64 {
+    let con = b.load(desc,4)
+    let n = ((con>>16)&4095).to_u64()
+    let real = con&2 != 0
+    let inverse = con&4 != 0
+    let cost = fft_cycles(n,real)
+    let work = fft_work(n)
+    if work > std.num.min(room,1<<20) { return cost }
+    room -= work
+    let src = b.load(desc+4,4)
+    let dst = b.load(desc+8,4)
+    if con&1 != 0 { dst = src }
+    let words = if !real { 2*n } else if inverse { n+2 } else { n }
+    let data: Vec<f64> = Vec.with_capacity(words)
+    for j in 0..words { data.push(b.load(src+4*j.to_u32(),4).to_i32().to_f64()) }
+    if n == 0 { return cost }
+    let angle = if inverse { 2.0*std.f64.PI } else { -2.0*std.f64.PI }
+    let scale = if inverse { 1.0/(1u64<<(63-n.leading_zeros())).to_f64() } else { 1.0 }
+    let input = fft_inputs(data,n,real,inverse)
+    let out = Vec.filled(n,FftBin {})
+    let scratch = Vec.filled(n,FftBin {})
+    fft_transform(input,0,1,n,angle,mut out,mut scratch,0)
+    let count = if real && !inverse { n/2+1 } else { n }
+    let addr = dst
+    for j in 0..count {
+        b.store(addr,4,fft_word(out[j].re*scale))
+        addr += 4
+        if !real || !inverse {
+            b.store(addr,4,fft_word(out[j].im*scale))
+            addr += 4
+        }
+    }
+    cost
+}

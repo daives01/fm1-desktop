@@ -8,7 +8,7 @@ priv const REFERENCE: [u64;19] = [
     0x62f55738fdbb95a3,0xd4826d9dbd5bb883,0x6d2c20cdab67de32,0x86f1caac1f047016
 ]
 
-priv fn pinned() -> Vec<u8> needs { Native, std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
+priv fn pinned() -> Vec<u8> needs { std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
     let path = std.sys.Env.var("FM1_SLOOP_TEST") ?? "../target/test-firmware/sloop-2.8.5.fwsc"
     let data = read_firmware(path)?
     if sha256(data) != "b0446effb840740a3aa5c386ce004e79334e4f833d48d82a9eb5edbfde92ae67" {
@@ -23,7 +23,7 @@ priv struct Rig {
     clock: Simulation = Simulation { capture: true }
 }
 
-priv fn Rig.advance(mut r: Rig, millis: u64) needs { Native, std.sys.Fs } fails { Error, std.sys.IoError } {
+priv fn Rig.advance(mut r: Rig, millis: u64) needs { JitMemory, std.sys.Fs } fails { Error, std.sys.IoError } {
     let events = std.mem.take(mut r.ui.queued)
     for cmd in events {
         if cmd is .Input { event } { r.fw.input(event)? }
@@ -32,7 +32,7 @@ priv fn Rig.advance(mut r: Rig, millis: u64) needs { Native, std.sys.Fs } fails 
     r.ui.leds = r.fw.leds
 }
 
-priv fn Rig.boot(bytes: [u8], state: str) -> Rig needs { Native, std.sys.Fs } fails { Error, std.sys.IoError } {
+priv fn Rig.boot(bytes: [u8], state: str) -> Rig needs { JitMemory, std.sys.Fs } fails { Error, std.sys.IoError } {
     let ui = Desktop { home: "", running: true, headless: true }
     let r = Rig { ui: move ui, fw: Firmware.boot(bytes,state,48000)? }
     errdefer r.fw.close()
@@ -41,7 +41,7 @@ priv fn Rig.boot(bytes: [u8], state: str) -> Rig needs { Native, std.sys.Fs } fa
     r
 }
 
-priv fn Rig.tap(mut r: Rig, line: u64) needs { Native, std.sys.Fs } fails { Error, std.sys.IoError } {
+priv fn Rig.tap(mut r: Rig, line: u64) needs { JitMemory, std.sys.Fs } fails { Error, std.sys.IoError } {
     r.ui.edge(line,true,.Pointer)
     r.advance(100)?
     r.ui.edge(line,false,.Pointer)
@@ -49,7 +49,7 @@ priv fn Rig.tap(mut r: Rig, line: u64) needs { Native, std.sys.Fs } fails { Erro
 }
 
 test "SLOOP panel hits match all 19 recorded hardware pages" {
-    provide { Native, Window, std.sys.Host } {
+    provide { std.Unsafe } { provide { JitMemory, MacWindow, std.sys.Host } {
         let bytes = pinned()?
         let v = View {}
         let s = staged("fixture")?
@@ -79,7 +79,7 @@ test "SLOOP panel hits match all 19 recorded hardware pages" {
             let hash = frame_hash(r.fw.screen)
             std.r#test.assert_eq(key,hash,REFERENCE[i])
         }
-    }
+    } }
 }
 priv fn tone(samples: [f32]) -> f32 {
     let fit: [f32;1600] = [0.0;1600]
@@ -98,14 +98,14 @@ priv fn tone(samples: [f32]) -> f32 {
     0.0
 }
 
-priv fn Rig.type_key(mut r: Rig, key: str) needs { Native, std.sys.Fs, std.sys.Clock } fails { Error, std.sys.IoError } {
+priv fn Rig.type_key(mut r: Rig, key: str) needs { JitMemory, std.sys.Fs, std.sys.Clock } fails { Error, std.sys.IoError } {
     r.ui.keyboard(key,KeyStroke { down: true, command: false })?
     r.advance(100)?
     r.ui.keyboard(key,KeyStroke { down: false, command: false })?
     r.advance(200)?
 }
 
-priv fn Rig.pitch(mut r: Rig, key: str, expected: f32) needs { Native, std.sys.Fs, std.sys.Clock, std.r#test.Asserts } fails { Error, std.sys.IoError } {
+priv fn Rig.pitch(mut r: Rig, key: str, expected: f32) needs { JitMemory, std.sys.Fs, std.sys.Clock, std.r#test.Asserts } fails { Error, std.sys.IoError } {
     r.clock.heard.clear()
     r.ui.keyboard(key,KeyStroke { down: true, command: false })?
     r.advance(300)?
@@ -116,7 +116,7 @@ priv fn Rig.pitch(mut r: Rig, key: str, expected: f32) needs { Native, std.sys.F
 }
 
 test "SLOOP typing and octave buttons produce the measured note frequencies" {
-    provide { Native, std.sys.Host } {
+    provide { std.Unsafe } { provide { JitMemory, std.sys.Host } {
         let r = Rig.boot(pinned()?,"")?
         defer r.fw.close()
         r.pitch("a",65.41)?
@@ -130,10 +130,10 @@ test "SLOOP typing and octave buttons produce the measured note frequencies" {
         r.pitch("a",65.41)?
         r.tap(0)?
         r.pitch("a",32.705)?
-    }
+    } }
 }
 
-priv fn Rig.check_bar(mut r: Rig) needs { Native, std.sys.Fs, std.r#test.Asserts } fails { Error, std.sys.IoError } {
+priv fn Rig.check_bar(mut r: Rig) needs { JitMemory, std.sys.Fs, std.r#test.Asserts } fails { Error, std.sys.IoError } {
     r.clock.heard.clear()
     r.tap(12)?
     r.advance(2100)?
@@ -160,7 +160,7 @@ priv fn Rig.check_bar(mut r: Rig) needs { Native, std.sys.Fs, std.r#test.Asserts
 }
 
 test "SLOOP glows and held keys follow the panel and the programmed beat survives reopening" {
-    provide { std.sys.Host, Native } {
+    provide { std.Unsafe } { provide { std.sys.Host, JitMemory } {
         let dir = std.r#test.TempDir.with_prefix("fm1-blood-beat")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let data = pinned()?
@@ -193,5 +193,5 @@ test "SLOOP glows and held keys follow the panel and the programmed beat survive
         let reopened = Rig.boot(data,state)?
         defer reopened.fw.close()
         reopened.check_bar()?
-    }
+    } }
 }

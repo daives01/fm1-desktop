@@ -1,0 +1,425 @@
+namespace fm1
+
+@repr(C) @derive(Copy)
+pub struct ViewRect { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+@repr(C) @derive(Copy)
+pub struct ViewSize { pub width: f64, pub height: f64 }
+
+pub extern service ViewAPI {
+    fn dladdr(address: u64, @ptr mut info: [u64]) -> i32 = "dladdr"
+    fn length(path: u64) -> u64 = "strlen"
+    fn url(allocator: u64, bytes: u64, count: i64, directory: u8) -> u64 = "CFURLCreateFromFileSystemRepresentation"
+    fn main_thread() -> i32 = "pthread_main_np"
+    fn cls(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn subclass(base: u64, name: std.ffi.CStr, extra: u64) -> u64 = "objc_allocateClassPair"
+    fn register(cls: u64) = "objc_registerClassPair"
+    fn dispose(cls: u64) = "objc_disposeClassPair"
+    fn method(cls: u64, sel: u64, callback: u64, encoding: std.ffi.CStr) -> u8 = "class_addMethod"
+    fn conform(cls: u64, protocol: u64) -> u8 = "class_addProtocol"
+    fn protocol(name: std.ffi.CStr) -> u64 = "objc_getProtocol"
+    fn attach(object: u64, key: u64, value: u64, policy: u64) = "objc_setAssociatedObject"
+    fn attached(object: u64, key: u64) -> u64 = "objc_getAssociatedObject"
+    fn autorelease(object: u64) -> u64 = "objc_autorelease"
+    fn release(object: u64) = "objc_release"
+    fn string(allocator: u64, bytes: [u8], encoding: u32, external: u8) -> u64 = "CFStringCreateWithBytes"
+    fn get(unit: u64, id: u32, scope: u32, element: u32, @ptr mut data: [u64], @ptr mut size: [u32]) -> i32 = "AudioUnitGetProperty"
+    fn fill(move rect: ViewRect) = "NSRectFill"
+    @c_symbol("NSAppearanceNameDarkAqua") fn dark() -> std.ffi.Ptr<u64>
+    @c_symbol("NSDeviceRGBColorSpace") fn rgb() -> std.ffi.Ptr<u64>
+    @c_symbol("objc_msgSend") fn message() -> std.ffi.CFn<fn(u64,u64) -> u64>
+    @c_symbol("fm1_view_version") fn version() -> std.ffi.CFn<fn(u64,u64) -> u32>
+    @c_symbol("fm1_view_make") fn make() -> std.ffi.CFn<fn(u64,u64,u64,ViewSize) -> u64>
+    @c_symbol("fm1_view_draw") fn draw() -> std.ffi.CFn<fn(u64,u64,ViewRect) -> ()>
+    @c_symbol("fm1_view_moved") fn moved() -> std.ffi.CFn<fn(u64,u64) -> ()>
+    @c_symbol("fm1_view_tick") fn tick() -> std.ffi.CFn<fn(u64,u64,u64) -> ()>
+    @c_symbol("fm1_view_pick") fn pick() -> std.ffi.CFn<fn(u64,u64,u64) -> ()>
+    @c_symbol("fm1_view_open") fn open() -> std.ffi.CFn<fn(u64,u64,u64) -> ()>
+}
+
+pub extern service Messages {
+    @indirect fn get(fp: u64, obj: u64, sel: u64) -> u64
+    @indirect fn get1(fp: u64, obj: u64, sel: u64, value: u64) -> u64
+    @indirect fn get3(fp: u64, obj: u64, sel: u64, a: u64, b: u64, c: u64) -> u64
+    @indirect fn call(fp: u64, obj: u64, sel: u64)
+    @indirect fn set(fp: u64, obj: u64, sel: u64, value: u64)
+    @indirect fn flag(fp: u64, obj: u64, sel: u64, value: u8)
+    @indirect fn from_rect(fp: u64, obj: u64, sel: u64, move frame: ViewRect) -> u64
+    @indirect fn popup(fp: u64, obj: u64, sel: u64, move frame: ViewRect, pulls_down: u8) -> u64
+    @indirect fn frame(fp: u64, obj: u64, sel: u64, move r: ViewRect)
+    @indirect fn bounds(fp: u64, obj: u64, sel: u64) -> ViewRect
+    @indirect fn font(fp: u64, obj: u64, sel: u64, size: f64) -> u64
+    @indirect fn color(fp: u64, obj: u64, sel: u64, red: f64, green: f64, blue: f64, alpha: f64) -> u64
+    @indirect fn timer(fp: u64, obj: u64, sel: u64, interval: f64, target: u64, action: u64, info: u64, repeats: u8) -> u64
+    @indirect fn bitmap(fp: u64, obj: u64, sel: u64, planes: u64, w: i64, h: i64, depth: i64, channels: i64, alpha: u8,
+        planar: u8, space: u64, stride: i64, bits: i64) -> u64
+    @indirect fn image(fp: u64, obj: u64, sel: u64, move r: ViewRect) -> u8
+}
+
+priv fn bind_method(cls: u64, name: std.ffi.CStr, callback: u64, encoding: std.ffi.CStr) -> bool needs { ViewAPI } {
+    ViewAPI.method(cls,ViewAPI.sel(name),callback,encoding) != 0
+}
+
+priv fn view_class(factory: bool) -> u64 needs { ViewAPI } {
+    let name = if factory { c"FM1BloodAUFactory" } else { c"FM1BloodAUView" }
+    let existing = ViewAPI.cls(name)
+    if existing != 0 { return existing }
+    let parent = if factory { ViewAPI.cls(c"NSObject") } else { ViewAPI.cls(c"NSView") }
+    if parent == 0 { return 0 }
+    let cls = ViewAPI.subclass(parent,name,0)
+    if cls == 0 { return ViewAPI.cls(name) }
+    let ok = if factory {
+        let protocol = ViewAPI.protocol(c"AUCocoaUIBase")
+        if protocol != 0 { let _ = ViewAPI.conform(cls,protocol) }
+        bind_method(cls,c"interfaceVersion",ViewAPI.version().raw(),c"I@:") &&
+        bind_method(cls,c"uiViewForAudioUnit:withSize:",ViewAPI.make().raw(),c"@@:^v{CGSize=dd}")
+    } else {
+        bind_method(cls,c"drawRect:",ViewAPI.draw().raw(),c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}") &&
+        bind_method(cls,c"viewDidMoveToWindow",ViewAPI.moved().raw(),c"v@:") &&
+        bind_method(cls,c"refresh:",ViewAPI.tick().raw(),c"v@:@") &&
+        bind_method(cls,c"pick:",ViewAPI.pick().raw(),c"v@:@") &&
+        bind_method(cls,c"openApp:",ViewAPI.open().raw(),c"v@:@")
+    }
+    if !ok { ViewAPI.dispose(cls); return 0 }
+    ViewAPI.register(cls)
+    cls
+}
+
+pub fn cocoa_info(out: u64) -> i32 needs { AUMemory, SystemAU, Entry, ViewAPI } {
+    if view_class(false) == 0 || view_class(true) == 0 { return INVALID_PROPERTY }
+    let info: [u64;4] = [0;4]
+    if ViewAPI.dladdr(Entry.open().raw(),mut info) == 0 || info[0] == 0 { return INVALID_PROPERTY }
+    let n = ViewAPI.length(info[0])
+    for _ in 0..3 {
+        while n != 0 && AUMemory.load8(info[0]+n-1,0) != 47 { n -= 1 }
+        if n == 0 { return INVALID_PROPERTY }
+        n -= 1
+    }
+    let url = ViewAPI.url(0,info[0],n.to_i64(),1)
+    if url == 0 { return INVALID_PROPERTY }
+    let name = au_string(c"FM1BloodAUFactory")
+    if name == 0 { SystemAU.release(url); return INVALID_PROPERTY }
+    host_put64(out,url)
+    host_put64(out+8,name)
+    0
+}
+
+priv fn msg() -> u64 needs { ViewAPI } { ViewAPI.message().raw() }
+
+priv fn get(obj: u64, selector: std.ffi.CStr) -> u64 needs { ViewAPI, Messages } {
+    Messages.get(msg(),obj,ViewAPI.sel(selector))
+}
+
+priv fn get1(obj: u64, selector: std.ffi.CStr, value: u64) -> u64 needs { ViewAPI, Messages } {
+    Messages.get1(msg(),obj,ViewAPI.sel(selector),value)
+}
+
+priv fn set(obj: u64, selector: std.ffi.CStr, value: u64) needs { ViewAPI, Messages } {
+    Messages.set(msg(),obj,ViewAPI.sel(selector),value)
+}
+
+priv fn flag(obj: u64, selector: std.ffi.CStr, value: bool) needs { ViewAPI, Messages } {
+    Messages.flag(msg(),obj,ViewAPI.sel(selector),if value { 1 } else { 0 })
+}
+
+priv fn call(obj: u64, selector: std.ffi.CStr) needs { ViewAPI, Messages } {
+    Messages.call(msg(),obj,ViewAPI.sel(selector))
+}
+
+priv fn text(bytes: [u8]) -> u64 needs { ViewAPI } {
+    ViewAPI.autorelease(ViewAPI.string(0,bytes,0x08000100,0))
+}
+
+priv fn rect(x: f64, top: f64, w: f64, h: f64) -> ViewRect {
+    ViewRect { x, y: 300.0-top-h, width: w, height: h }
+}
+
+priv fn place(view: u64, move r: ViewRect) needs { ViewAPI, Messages } {
+    Messages.frame(msg(),view,ViewAPI.sel(c"setFrame:"),move r)
+}
+
+priv fn color(rgb: u32) -> u64 needs { ViewAPI, Messages } {
+    let red = ((rgb>>16) & 255).to_f64()/255.0
+    let green = ((rgb>>8) & 255).to_f64()/255.0
+    let blue = (rgb & 255).to_f64()/255.0
+    Messages.color(msg(),ViewAPI.cls(c"NSColor"),ViewAPI.sel(c"colorWithSRGBRed:green:blue:alpha:"),red,green,blue,1.0)
+}
+
+priv fn label(title: str, size: f64, bold: bool, tint: u32) -> u64 needs { ViewAPI, Messages } {
+    let field = get1(ViewAPI.cls(c"NSTextField"),c"labelWithString:",text(title))
+    let font = ViewAPI.sel(if bold { c"boldSystemFontOfSize:" } else { c"systemFontOfSize:" })
+    set(field,c"setFont:",Messages.font(msg(),ViewAPI.cls(c"NSFont"),font,size))
+    set(field,c"setTextColor:",color(tint))
+    set(field,c"setLineBreakMode:",4)
+    field
+}
+
+priv const VIEW_TOKEN: u64 = 0
+priv const VIEW_NAME: u64 = 8
+priv const VIEW_STATUS: u64 = 16
+priv const VIEW_MENU: u64 = 24
+priv const VIEW_BUTTON: u64 = 32
+priv const VIEW_REP: u64 = 40
+priv const VIEW_TIMER: u64 = 48
+priv const VIEW_MAP: u64 = 56
+priv const VIEW_LAST: u64 = 64
+priv const VIEW_SEEN: u64 = 72
+priv const VIEW_LIBRARY: u64 = 80
+priv const VIEW_CURRENT: u64 = 84
+priv const VIEW_SEQUENCE: u64 = 88
+priv const VIEW_DISPLAY: u64 = 92
+priv const VIEW_LINK: u64 = 96
+
+priv fn state(view: u64) -> AUMap needs { ViewAPI, Messages } {
+    let data = ViewAPI.attached(view,ViewAPI.sel(c"fm1BloodState"))
+    AUMap { raw: get(data,c"mutableBytes") }
+}
+
+priv fn bitmap(view: u64) -> u64 needs { ViewAPI, Messages, AUMemory } {
+    let selector = ViewAPI.sel(c"initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:")
+    let rep = Messages.bitmap(msg(),get(ViewAPI.cls(c"NSBitmapImageRep"),c"alloc"),selector,
+        0,240,240,8,4,1,0,AUMemory.load64(ViewAPI.rgb().raw(),0),960,32)
+    if rep != 0 {
+        ViewAPI.attach(view,ViewAPI.sel(c"fm1BloodBitmap"),rep,1)
+        ViewAPI.release(rep)
+    }
+    rep
+}
+
+@c_fn("fm1_view_version")
+pub fn view_version(_self: u64, _sel: u64) -> u32 { 0 }
+
+@c_fn("fm1_view_make")
+pub fn view_make(_self: u64, _sel: u64, unit: u64, move _size: ViewSize) -> u64 {
+    provide { std.Unsafe } {
+        provide { ViewAPI, Messages, AUMemory } {
+            if ViewAPI.main_thread() == 0 { return 0 }
+            let cls = view_class(false)
+            let view = Messages.from_rect(msg(),get(cls,c"alloc"),ViewAPI.sel(c"initWithFrame:"),rect(0.0,0.0,520.0,300.0))
+            if view == 0 { return 0 }
+            let state_data = get1(ViewAPI.cls(c"NSMutableData"),c"dataWithLength:",128)
+            ViewAPI.attach(view,ViewAPI.sel(c"fm1BloodState"),state_data,1)
+            let s = state(view)
+            if s.raw == 0 { ViewAPI.release(view); return 0 }
+            let token: [u64;1] = [0]
+            let size: [u32;1] = [8]
+            if unit != 0 && ViewAPI.get(unit,TOKEN_PROPERTY,0,0,mut token,mut size) == 0 { s.put64(VIEW_TOKEN,token[0]) }
+            let dark = get1(ViewAPI.cls(c"NSAppearance"),c"appearanceNamed:",AUMemory.load64(ViewAPI.dark().raw(),0))
+            set(view,c"setAppearance:",dark)
+            let caption = label("FIRMWARE",10.0,true,0x8a847f)
+            let name = label("FM-1 Desktop",18.0,true,0xcfc9c4)
+            let status = label("Connecting…",12.0,false,0xcfc9c4)
+            let popup = Messages.popup(msg(),get(ViewAPI.cls(c"NSPopUpButton"),c"alloc"),ViewAPI.sel(c"initWithFrame:pullsDown:"),rect(246.0,72.0,260.0,26.0),0)
+            let button = Messages.get3(msg(),ViewAPI.cls(c"NSButton"),ViewAPI.sel(c"buttonWithTitle:target:action:"),text("Open FM-1 Desktop"),view,ViewAPI.sel(c"openApp:"))
+            set(popup,c"setTarget:",view)
+            set(popup,c"setAction:",ViewAPI.sel(c"pick:"))
+            flag(popup,c"setEnabled:",false)
+            flag(button,c"setHidden:",true)
+            place(caption,rect(248.0,16.0,256.0,14.0))
+            place(name,rect(248.0,34.0,256.0,24.0))
+            place(status,rect(16.0,250.0,310.0,18.0))
+            place(button,rect(344.0,244.0,160.0,28.0))
+            for item in [caption,name,status,popup,button] { set(view,c"addSubview:",item) }
+            ViewAPI.release(popup)
+            s.put64(VIEW_NAME,name)
+            s.put64(VIEW_STATUS,status)
+            s.put64(VIEW_MENU,popup)
+            s.put64(VIEW_BUTTON,button)
+            s.put64(VIEW_REP,bitmap(view))
+            s.put32(VIEW_LINK,std.u32.MAX)
+            ViewAPI.autorelease(view)
+        }
+    }
+}
+
+@c_fn("fm1_view_draw")
+pub fn view_draw(view: u64, _sel: u64, move _dirty: ViewRect) {
+    provide { std.Unsafe } {
+        provide { ViewAPI, Messages, AUMemory } {
+            call(color(0x1d1d1f),c"set")
+            ViewAPI.fill(Messages.bounds(msg(),view,ViewAPI.sel(c"bounds")))
+            call(color(0x2b2b2e),c"set")
+            ViewAPI.fill(rect(15.0,15.0,218.0,218.0))
+            call(color(0),c"set")
+            ViewAPI.fill(rect(16.0,16.0,216.0,216.0))
+            let s = state(view)
+            if s.raw == 0 || s.get32(VIEW_DISPLAY) == 0 || s.get32(VIEW_LINK) == 2 { return }
+            let context = get(ViewAPI.cls(c"NSGraphicsContext"),c"currentContext")
+            set(context,c"setImageInterpolation:",1)
+            let _ = Messages.image(msg(),s.get64(VIEW_REP),ViewAPI.sel(c"drawInRect:"),rect(16.0,16.0,216.0,216.0))
+        }
+    }
+}
+
+@c_fn("fm1_view_pick")
+pub fn view_pick(view: u64, _sel: u64, sender: u64) {
+    provide { std.Unsafe } {
+        provide { ViewAPI, Messages, AUMemory } {
+            let s = state(view)
+            if s.raw == 0 { return }
+            let b = AUMap { raw: s.get64(VIEW_MAP) }
+            let index = get(sender,c"indexOfSelectedItem")
+            if b.raw != 0 && index < 512 {
+                b.put32(AU_SELECT,index.to_u32())
+                let _ = AUMemory.add32(b.raw + AU_SELECT_SEQ,1,3)
+            }
+        }
+    }
+}
+
+@c_fn("fm1_view_open")
+pub fn view_open(_view: u64, _sel: u64, _sender: u64) needs { SystemAU, AUMemory } { launch_app(true) }
+
+priv fn library_names(b: AUMap, count: u64) -> Vec<str> needs { AUMemory } {
+    let names: Vec<str> = []
+    for i in 0..count {
+        let bytes: [u8;64] = [0;64]
+        for j in 0..16 {
+            let word = AUMemory.load32(b.raw + AU_NAMES + i*64 + j*4,0)
+            for k in 0..4 { bytes[j*4+k] = ((word >> (k*8).to_u32()) & 255).to_u8() }
+        }
+        let end = std.bytes.find_byte(bytes,0,64,0)
+        names.push(std.text.from_utf8_lossy(bytes[0..end]))
+    }
+    names
+}
+
+priv fn refresh_library(s: AUMap, b: AUMap) needs { ViewAPI, Messages, AUMemory } {
+    let seq = b.get32(AU_LIBRARY_SEQ)
+    let current = b.get32(AU_CURRENT)
+    if (seq & 1) != 0 { return }
+    if seq == s.get32(VIEW_LIBRARY) && current == s.get32(VIEW_CURRENT) { return }
+    let count = std.num.min(b.get32(AU_COUNT).to_u64(),512)
+    let names = library_names(b,count)
+    if b.get32(AU_LIBRARY_SEQ) != seq { return }
+    let popup = s.get64(VIEW_MENU)
+    if seq != s.get32(VIEW_LIBRARY) {
+        call(popup,c"removeAllItems")
+        let menu = get(popup,c"menu")
+        for name in names {
+            let item = Messages.get3(msg(),get(ViewAPI.cls(c"NSMenuItem"),c"alloc"),ViewAPI.sel(c"initWithTitle:action:keyEquivalent:"),text(name),0,text(""))
+            set(menu,c"addItem:",item)
+            ViewAPI.release(item)
+        }
+        s.put32(VIEW_LIBRARY,seq)
+    }
+    s.put32(VIEW_CURRENT,current)
+    if current.to_u64() < count {
+        set(popup,c"selectItemAtIndex:",current.to_u64())
+        set(s.get64(VIEW_NAME),c"setStringValue:",text(names[current.to_u64()]))
+    } else {
+        set(popup,c"selectItemAtIndex:",std.u64.MAX)
+        set(s.get64(VIEW_NAME),c"setStringValue:",text("No firmware"))
+    }
+    flag(popup,c"setEnabled:",count > 0)
+}
+
+priv fn rgba(pixel: u32) -> u32 {
+    let r = (pixel >> 11) & 31
+    let g = (pixel >> 5) & 63
+    let b = pixel & 31
+    0xff000000 | ((r << 3) | (r >> 2)) | (((g << 2) | (g >> 4)) << 8) | (((b << 3) | (b >> 2)) << 16)
+}
+
+priv fn refresh_pixels(view: u64, s: AUMap, b: AUMap) needs { ViewAPI, Messages, AUMemory } {
+    let seq = b.get32(AU_SCREEN_SEQ)
+    if seq == s.get32(VIEW_SEQUENCE) || (seq & 1) != 0 { return }
+    let addr = get(s.get64(VIEW_REP),c"bitmapData")
+    if addr == 0 { return }
+    for i in 0..28800 {
+        let pair = AUMemory.load32(b.raw + AU_SCREEN + i*4,0)
+        AUMemory.store32(addr+i*8, rgba(pair),0)
+        AUMemory.store32(addr+i*8+4, rgba(pair >> 16),0)
+    }
+    if b.get32(AU_SCREEN_SEQ) != seq { return }
+    s.put32(VIEW_SEQUENCE,seq)
+    s.put32(VIEW_DISPLAY,1)
+    Messages.frame(msg(),view,ViewAPI.sel(c"setNeedsDisplayInRect:"),rect(16.0,16.0,216.0,216.0))
+}
+
+priv fn view_status(view: u64, s: AUMap, link: u32) needs { ViewAPI, Messages, AUMemory } {
+    if link == s.get32(VIEW_LINK) { return }
+    let title = match link {
+        0 => "Connecting…"
+        1 => "Playing through FM-1 Desktop"
+        2 => "FM-1 Desktop isn't running"
+        _ => "Another FM-1 Desktop instance is playing"
+    }
+    let tint: u32 = if link == 1 { 0xcfc9c4 } else if link == 0 { 0x8a847f } else { 0xff6a3d }
+    let status = s.get64(VIEW_STATUS)
+    set(status,c"setStringValue:",text(title))
+    set(status,c"setTextColor:",color(tint))
+    flag(s.get64(VIEW_BUTTON),c"setHidden:",link != 2)
+    if link == 2 {
+        flag(s.get64(VIEW_MENU),c"setEnabled:",false)
+        set(s.get64(VIEW_NAME),c"setStringValue:",text("FM-1 Desktop"))
+        s.put32(VIEW_LIBRARY,std.u32.MAX)
+    }
+    s.put32(VIEW_LINK,link)
+    flag(view,c"setNeedsDisplay:",true)
+}
+
+priv fn refresh_view(view: u64, s: AUMap) needs { ViewAPI, Messages, AUMemory, SystemAU } {
+    let now = AUMemory.time(8)
+    let b = AUMap { raw: s.get64(VIEW_MAP) }
+    if b.raw == 0 {
+        b = open_bridge()
+        if b.raw == 0 { view_status(view,s,2); return }
+        s.put64(VIEW_MAP,b.raw)
+        s.put64(VIEW_SEEN,now)
+        s.put64(VIEW_LAST,b.get64(AU_APP_BEAT))
+        s.put32(VIEW_LIBRARY,std.u32.MAX)
+        s.put32(VIEW_SEQUENCE,std.u32.MAX)
+    }
+    let _ = AUMemory.add64(b.raw + AU_VIEW_BEAT,1,3)
+    let beat = b.get64(AU_APP_BEAT)
+    if beat != s.get64(VIEW_LAST) {
+        s.put64(VIEW_LAST,beat)
+        s.put64(VIEW_SEEN,now)
+    }
+    if now - s.get64(VIEW_SEEN) >= AU_STALE {
+        view_status(view,s,2)
+        return
+    }
+    let owner = b.get64(AU_OWNER)
+    let token = s.get64(VIEW_TOKEN)
+    view_status(view,s,if owner == 0 { 0 } else if token == 0 || token == owner { 1 } else { 3 })
+    refresh_library(s,b)
+    refresh_pixels(view,s,b)
+}
+
+@c_fn("fm1_view_tick")
+pub fn view_tick(view: u64, _sel: u64, _timer: u64) {
+    provide { std.Unsafe } {
+        provide { ViewAPI, Messages, AUMemory, SystemAU } {
+            let s = state(view)
+            if s.raw != 0 { refresh_view(view,s) }
+        }
+    }
+}
+
+@c_fn("fm1_view_moved")
+pub fn view_moved(view: u64, _sel: u64) {
+    provide { std.Unsafe } {
+        provide { ViewAPI, Messages, AUMemory, SystemAU } {
+            let s = state(view)
+            if s.raw == 0 { return }
+            let previous = s.get64(VIEW_TIMER)
+            if previous != 0 {
+                s.put64(VIEW_TIMER,0)
+                call(previous,c"invalidate")
+            }
+            if get(view,c"window") == 0 {
+                let b = AUMap { raw: s.get64(VIEW_MAP) }
+                s.put64(VIEW_MAP,0)
+                b.close()
+                return
+            }
+            let schedule = ViewAPI.sel(c"scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:")
+            let timer = Messages.timer(msg(),ViewAPI.cls(c"NSTimer"),schedule,1.0/30.0,view,ViewAPI.sel(c"refresh:"),0,1)
+            s.put64(VIEW_TIMER,timer)
+            refresh_view(view,s)
+        }
+    }
+}

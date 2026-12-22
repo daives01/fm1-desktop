@@ -1,0 +1,226 @@
+namespace fm1
+
+@repr(C) @derive(Copy)
+priv struct MacTransform { a: f64 = 1.0, b: f64 = 0.0, c: f64 = 0.0, d: f64 = 1.0, tx: f64 = 0.0, ty: f64 = 0.0 }
+
+pub extern service Quartz {
+    @c_symbol("kCGColorSpaceSRGB") fn srgb() -> std.ffi.Ptr<u64>
+    fn space(name: u64) -> u64 = "CGColorSpaceCreateWithName"
+    fn release_space(space: u64) = "CGColorSpaceRelease"
+    fn bitmap(data: u64, width: u64, height: u64, bits: u64, row: u64, space: u64, flags: u32) -> u64 = "CGBitmapContextCreate"
+    fn snapshot(ctx: u64) -> u64 = "CGBitmapContextCreateImage"
+    fn release_context(ctx: u64) = "CGContextRelease"
+    fn save(ctx: u64) = "CGContextSaveGState"
+    fn restore(ctx: u64) = "CGContextRestoreGState"
+    fn translate(ctx: u64, x: f64, y: f64) = "CGContextTranslateCTM"
+    fn scale(ctx: u64, x: f64, y: f64) = "CGContextScaleCTM"
+    fn interpolation(ctx: u64, quality: i32) = "CGContextSetInterpolationQuality"
+    fn image(ctx: u64, move r: Rect, image: u64) = "CGContextDrawImage"
+    fn release_image(image: u64) = "CGImageRelease"
+    fn fill_rgb(ctx: u64, r: f64, g: f64, b: f64, a: f64) = "CGContextSetRGBFillColor"
+    fn stroke_rgb(ctx: u64, r: f64, g: f64, b: f64, a: f64) = "CGContextSetRGBStrokeColor"
+    fn fill_rect(ctx: u64, move r: Rect) = "CGContextFillRect"
+    fn clip_rect(ctx: u64, move r: Rect) = "CGContextClipToRect"
+    fn clip(ctx: u64) = "CGContextClip"
+    fn round_rect(move r: Rect, rx: f64, ry: f64, matrix: u64) -> u64 = "CGPathCreateWithRoundedRect"
+    fn path_rect(move r: Rect, matrix: u64) -> u64 = "CGPathCreateWithRect"
+    fn add_path(ctx: u64, path: u64) = "CGContextAddPath"
+    fn release_path(path: u64) = "CGPathRelease"
+    fn fill(ctx: u64) = "CGContextFillPath"
+    fn stroke(ctx: u64) = "CGContextStrokePath"
+    fn width(ctx: u64, width: f64) = "CGContextSetLineWidth"
+    fn cap(ctx: u64, cap: i32) = "CGContextSetLineCap"
+    fn start(ctx: u64, x: f64, y: f64) = "CGContextMoveToPoint"
+    fn line(ctx: u64, x: f64, y: f64) = "CGContextAddLineToPoint"
+    fn gradient(space: u64, @ptr colors: [f64], stops: u64, n: u64) -> u64 = "CGGradientCreateWithColorComponents"
+    fn linear(ctx: u64, gradient: u64, move a: MacPoint, move b: MacPoint, flags: u32) = "CGContextDrawLinearGradient"
+    fn release_gradient(gradient: u64) = "CGGradientRelease"
+    fn color(r: f64, g: f64, b: f64, a: f64) -> u64 = "CGColorCreateGenericRGB"
+    fn shadow(ctx: u64, move offset: MacPoint, blur: f64, color: u64) = "CGContextSetShadowWithColor"
+    fn release_color(color: u64) = "CGColorRelease"
+    fn bytes(allocator: u64, bytes: [u8]) -> u64 = "CFDataCreate"
+    fn provider(data: u64) -> u64 = "CGDataProviderCreateWithCFData"
+    fn release_provider(provider: u64) = "CGDataProviderRelease"
+    fn make_image(w: u64, h: u64, bits: u64, pixel: u64, row: u64, space: u64, info: u32, data: u64,
+        decode: u64, interpolate: u8, intent: i32) -> u64 = "CGImageCreate"
+    fn destination(url: u64, kind: u64, count: u64, options: u64) -> u64 = "CGImageDestinationCreateWithURL"
+    fn add_image(sink: u64, image: u64, props: u64) = "CGImageDestinationAddImage"
+    fn finish(sink: u64) -> u8 = "CGImageDestinationFinalize"
+
+    @c_symbol("kCTFontWeightTrait") fn weight_key() -> std.ffi.Ptr<u64>
+    @c_symbol("kCTFontTraitsAttribute") fn traits_key() -> std.ffi.Ptr<u64>
+    @c_symbol("kCTFontAttributeName") fn font_key() -> std.ffi.Ptr<u64>
+    @c_symbol("kCTForegroundColorFromContextAttributeName") fn foreground_key() -> std.ffi.Ptr<u64>
+    fn system_font(kind: u32, size: f64, language: u64) -> u64 = "CTFontCreateUIFontForLanguage"
+    fn descriptor(style: u64) -> u64 = "CTFontDescriptorCreateWithAttributes"
+    fn styled_font(font: u64, size: f64, matrix: u64, attrs: u64) -> u64 = "CTFontCreateCopyWithAttributes"
+    fn matrix(ctx: u64, move t: MacTransform) = "CGContextSetTextMatrix"
+    fn text_at(ctx: u64, x: f64, y: f64) = "CGContextSetTextPosition"
+    fn attributed(allocator: u64, text: u64, attrs: u64) -> u64 = "CFAttributedStringCreate"
+    fn text_line(text: u64) -> u64 = "CTLineCreateWithAttributedString"
+    fn truncate(line: u64, width: f64, mode: u32, token: u64) -> u64 = "CTLineCreateTruncatedLine"
+    fn bounds(line: u64, mut ascent: f64, mut descent: f64, leading: u64) -> f64 = "CTLineGetTypographicBounds"
+    fn draw_line(line: u64, ctx: u64) = "CTLineDraw"
+    fn framesetter(text: u64) -> u64 = "CTFramesetterCreateWithAttributedString"
+    fn frame(setter: u64, location: i64, count: i64, path: u64, attrs: u64) -> u64 = "CTFramesetterCreateFrame"
+    fn draw_frame(frame: u64, ctx: u64) = "CTFrameDraw"
+}
+
+priv fn draw_image(ctx: u64, image: u64, rect: Rect) needs { Quartz } {
+    if ctx == 0 || image == 0 || rect.w <= 0.0 || rect.h <= 0.0 { return }
+    Quartz.save(ctx)
+    Quartz.translate(ctx,rect.x,rect.y+rect.h)
+    Quartz.scale(ctx,1.0,-1.0)
+    Quartz.interpolation(ctx,1)
+    let r = box_at(0.0,0.0,rect.w,rect.h)
+    Quartz.image(ctx,move r,image)
+    Quartz.restore(ctx)
+}
+
+pub fn MacState.prepare_space(mut s: MacState) needs { Quartz, std.Unsafe } {
+    if s.space == 0 { s.space = Quartz.space(Quartz.srgb().read()) }
+}
+
+pub fn MacState.begin_canvas(mut s: MacState, w: f64, h: f64, density: f64) -> i32 needs { Cocoa, Quartz, std.Unsafe } {
+    if w <= 0.0 || h <= 0.0 || w > 8192.0 || h > 8192.0 || s.canvas != 0 { return 0 }
+    let pool = Cocoa.pool()
+    defer Cocoa.drain(pool)
+    s.scale = if s.window == 0 { density } else { Cocoa.real(objc(),s.window,Cocoa.sel(c"backingScaleFactor")) }
+    if !(s.scale > 0.0 && s.scale <= 8.0) { return 0 }
+    s.prepare_space()
+    if s.space == 0 { return 0 }
+    let width = (w*s.scale).ceil().to_u64()
+    let height = (h*s.scale).ceil().to_u64()
+    if width*height > 67108864 { return 0 }
+    s.canvas = Quartz.bitmap(0,width,height,8,0,s.space,1)
+    if s.canvas == 0 { return 0 }
+    Quartz.translate(s.canvas,0.0,h*s.scale)
+    Quartz.scale(s.canvas,s.scale,-s.scale)
+    s.frame.display = box_at(0.0,0.0,0.0,0.0)
+    if s.fonts == 0 { s.fonts = ns_new(c"NSMutableDictionary") }
+    if s.view != 0 {
+        Cocoa.release(s.accessible)
+        s.accessible = ns_new(c"NSMutableArray")
+    }
+    1
+}
+
+priv fn mac_color(rgb: u32, alpha: f64) -> [f64;4] {
+    [((rgb >> 16) & 255).to_f64()/255.0,((rgb >> 8) & 255).to_f64()/255.0,(rgb & 255).to_f64()/255.0,alpha]
+}
+
+pub fn MacState.rectangle(s: MacState, r: Rect, radius: f64, top: u32, bottom: u32, alpha: f64, stroke: f64) needs { Quartz } {
+    if s.canvas == 0 || r.w <= 0.0 || r.h <= 0.0 { return }
+    let corner = std.num.min(radius,std.num.min(r.w,r.h)*0.5)
+    let rect = r
+    let path = Quartz.round_rect(move rect,corner,corner,0)
+    if path == 0 { return }
+    defer Quartz.release_path(path)
+    let ctx = s.canvas
+    Quartz.save(ctx)
+    defer Quartz.restore(ctx)
+    Quartz.add_path(ctx,path)
+    let a = mac_color(top,alpha)
+    if stroke > 0.0 {
+        Quartz.stroke_rgb(ctx,a[0],a[1],a[2],alpha)
+        Quartz.width(ctx,stroke)
+        Quartz.stroke(ctx)
+    } else if top == bottom {
+        Quartz.fill_rgb(ctx,a[0],a[1],a[2],alpha)
+        Quartz.fill(ctx)
+    } else {
+        let b = mac_color(bottom,alpha)
+        let colors: [f64;8] = [a[0],a[1],a[2],alpha,b[0],b[1],b[2],alpha]
+        let gradient = Quartz.gradient(s.space,colors,0,2)
+        if gradient == 0 { return }
+        Quartz.clip(ctx)
+        let start = MacPoint { x: r.x, y: r.y }
+        let end = MacPoint { x: r.x+r.w*0.13, y: r.y+r.h }
+        Quartz.linear(ctx,gradient,move start,move end,3)
+        Quartz.release_gradient(gradient)
+    }
+}
+
+pub fn MacState.draw_shadow(s: MacState, x: f64, y: f64, blur: f64, opacity: f64) needs { Quartz } {
+    if s.canvas == 0 { return }
+    if opacity <= 0.0 {
+        let zero = MacPoint { x: 0.0, y: 0.0 }
+        Quartz.shadow(s.canvas,move zero,0.0,0)
+        return
+    }
+    let color = Quartz.color(0.0,0.0,0.0,opacity)
+    let offset = MacPoint { x: x*s.scale, y: -y*s.scale }
+    Quartz.shadow(s.canvas,move offset,blur*s.scale,color)
+    Quartz.release_color(color)
+}
+
+pub fn MacState.draw_line(s: MacState, x: f64, y: f64, x2: f64, y2: f64, width: f64, rgb: u32, alpha: f64) needs { Quartz } {
+    if s.canvas == 0 { return }
+    let c = mac_color(rgb,alpha)
+    Quartz.stroke_rgb(s.canvas,c[0],c[1],c[2],alpha)
+    Quartz.width(s.canvas,width)
+    Quartz.cap(s.canvas,1)
+    Quartz.start(s.canvas,x,y)
+    Quartz.line(s.canvas,x2,y2)
+    Quartz.stroke(s.canvas)
+}
+
+priv fn mac_frames(view: u64) -> std.ffi.MutPtr<MacFrame> needs { Cocoa } {
+    let storage = Cocoa.associated(view,Cocoa.sel(c"fm1Frame"))
+    Cocoa.frame(objc(),storage,Cocoa.sel(c"mutableBytes"))
+}
+
+pub fn MacState.present(s: MacState, all: bool) needs { Cocoa, std.Unsafe } {
+    if s.view == 0 { return }
+    let storage = mac_frames(s.view)
+    if storage.is_null() { return }
+    storage.write(s.frame)
+    if all {
+        Cocoa.set(objc(),s.view,Cocoa.sel(c"setAccessibilityChildren:"),s.accessible)
+        Cocoa.flag(objc(),s.view,Cocoa.sel(c"setNeedsDisplay:"),1)
+    } else {
+        let dirty = s.frame.display
+        Cocoa.put_rect(objc(),s.view,Cocoa.sel(c"setNeedsDisplayInRect:"),move dirty)
+    }
+    Cocoa.call(objc(),s.view,Cocoa.sel(c"displayIfNeeded"))
+}
+
+pub fn MacState.update_pixels(mut s: MacState, rgb: [u8]) needs { Cocoa, Quartz, std.Unsafe } {
+    let pool = Cocoa.pool()
+    defer Cocoa.drain(pool)
+    let previous = s.frame.lcd
+    defer { if previous != 0 { Quartz.release_image(previous) } }
+    s.frame.lcd = 0
+    if rgb.len() == 240*240*3 {
+        s.prepare_space()
+        let data = Quartz.bytes(0,rgb)
+        let provider = Quartz.provider(data)
+        s.frame.lcd = Quartz.make_image(240,240,8,24,720,s.space,0,provider,0,0,0)
+        Quartz.release_provider(provider)
+        Cocoa.release_cf(data)
+    }
+    s.present(false)
+}
+
+pub fn MacState.end_canvas(mut s: MacState, dest: [u8]) -> i32 needs { Cocoa, Quartz, std.Unsafe } {
+    if s.canvas == 0 { return 0 }
+    let pool = Cocoa.pool()
+    defer Cocoa.drain(pool)
+    if !dest.is_empty() { draw_image(s.canvas,s.frame.lcd,s.frame.display) }
+    let previous = s.frame.face
+    s.frame.face = Quartz.snapshot(s.canvas)
+    Quartz.release_context(s.canvas)
+    s.canvas = 0
+    if s.frame.face == 0 { s.frame.face = previous; return 0 }
+    defer { if previous != 0 { Quartz.release_image(previous) } }
+    if !dest.is_empty() {
+        let url = ns1(Cocoa.cls(c"NSURL"),c"fileURLWithPath:",ns_text(dest))
+        let sink = Quartz.destination(url,ns_text("public.png"),1,0)
+        if sink == 0 { return 0 }
+        defer Cocoa.release_cf(sink)
+        Quartz.add_image(sink,s.frame.face,0)
+        return Quartz.finish(sink).to_i32()
+    }
+    s.present(true)
+    1
+}

@@ -1,0 +1,79 @@
+namespace fm1
+
+test "CoreAudio callback primes silently, reads ring wrap and counts a short buffer" {
+    provide { MacAudio } {
+        let d = AUMap { raw: AUMemory.calloc(1, AU_SIZE) }
+        defer AUMemory.free(d.raw)
+        let list = AUMemory.calloc(1, 128)
+        defer AUMemory.free(list)
+        AUMemory.store32(list, 1, 0)
+        AUMemory.store32(list + 8, 2, 0)
+        AUMemory.store32(list + 12, 24, 0)
+        AUMemory.store64(list + 16, list + 64, 0)
+        let _ = AUMemory.zero(list + 64, 255, 24)
+        assert output_render(d.raw, 0, 0, 0, 3, list) == 0
+        assert AUMemory.load64(list + 64, 0) == 0
+        assert d.get64(24) == 0
+        d.put64(AU_AUDIO_READ, AU_CAPACITY - 1)
+        d.put64(AU_AUDIO_WRITE, AU_CAPACITY - 1)
+        assert d.push_audio([0.5,-0.25,-0.4,0.75], 4096) == 2
+        d.put32(8, 1)
+        assert output_render(d.raw, 0, 0, 0, 3, list) == 0
+        assert d.get64(16) == 2 && d.get64(24) == 1
+        assert std.f32.from_bits(AUMemory.load32(list + 64, 0)) == 0.5
+        assert std.f32.from_bits(AUMemory.load32(list + 76, 0)) == 0.75
+        assert AUMemory.load64(list + 80, 0) == 0
+        assert d.queued() == 0
+        assert Audio.beat() == 0
+    }
+}
+
+test "An AU handoff drops the old queue without handing its slots back to the producer early" {
+    provide { AUMemory } {
+        let b = AUMap { raw: AUMemory.calloc(1, AU_SIZE) }
+        defer AUMemory.free(b.raw)
+        let list = AUMemory.calloc(1,128)
+        defer AUMemory.free(list)
+        AUMemory.store32(list,1,0)
+        AUMemory.store32(list+8,2,0)
+        AUMemory.store32(list+12,16,0)
+        AUMemory.store64(list+16,list+64,0)
+        b.put64(AU_AUDIO_READ,AU_CAPACITY-1)
+        b.put64(AU_AUDIO_WRITE,AU_CAPACITY-1)
+        assert b.push_audio([0.8,-0.9,0.7,-0.6],2) == 2
+        b.discard_audio()
+        assert b.push_audio([0.3,-0.4],2) == 0
+        assert b.push_audio([0.3,-0.4],3) == 1
+        assert b.deliver(list,2) == 1 && b.queued() == 0
+        assert AUMemory.load32(list+64,0) == std.f32.to_bits(0.3)
+        assert AUMemory.load32(list+68,0) == std.f32.to_bits(-0.4)
+        assert AUMemory.load64(list+72,0) == 0
+        assert b.push_audio([0.5,-0.25],2) == 1
+        b.discard_audio()
+        assert b.deliver(list,2) == 0 && b.queued() == 0
+        assert AUMemory.load64(list+64,0) == 0
+    }
+}
+
+test "CoreAudio primes a full device slice even when the callback exceeds twenty milliseconds" {
+    provide { MacAudio } {
+        let d = AUMap { raw: AUMemory.calloc(1, AU_SIZE) }
+        defer AUMemory.free(d.raw)
+        let list = AUMemory.calloc(1, 64+1024*8)
+        defer AUMemory.free(list)
+        AUMemory.store32(list,1,0)
+        AUMemory.store32(list+8,2,0)
+        AUMemory.store32(list+12,1024*8,0)
+        AUMemory.store64(list+16,list+64,0)
+        let batch: [f32;1024] = [0.25;1024]
+        assert d.push_audio(batch,AU_CAPACITY) == 512
+        assert output_render(d.raw,0,0,0,1024,list) == 0
+        assert d.queued() == 512 && AUMemory.load64(list+64,0) == 0
+        let slice = d.get32(DEVICE_SLICE).to_u64()
+        assert slice == 1024 && device_ahead(48000,slice) == 1280
+        assert d.push_audio(batch,AU_CAPACITY) == 512
+        assert output_render(d.raw,0,0,0,1024,list) == 0
+        assert d.get64(16) == 1024 && d.get64(24) == 0 && d.queued() == 0
+        assert AUMemory.load32(list+64+1024*8-4,0) == std.f32.to_bits(0.25)
+    }
+}

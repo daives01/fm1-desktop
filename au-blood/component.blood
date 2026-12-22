@@ -1,0 +1,174 @@
+namespace fm1
+
+pub const UNIT_INSTANCE: u64 = 32
+pub const UNIT_TOKEN: u64 = 40
+pub const UNIT_BRIDGE: u64 = 48
+pub const UNIT_LIVE: u64 = 56
+pub const UNIT_LIMIT: u64 = 60
+pub const UNIT_RATE: u64 = 64
+pub const UNIT_FLAGS: u64 = 72
+pub const UNIT_ALLOC_IN: u64 = 76
+pub const UNIT_ALLOC_OUT: u64 = 80
+pub const UNIT_OBSERVERS: u64 = 84
+pub const UNIT_RENDERING: u64 = 88
+pub const UNIT_STOP: u64 = 92
+pub const UNIT_THREAD: u64 = 96
+pub const UNIT_BEAT: u64 = 104
+pub const UNIT_SEEN: u64 = 112
+pub const UNIT_FLOW: u64 = 120
+pub const UNIT_HOST: u64 = 128
+pub const UNIT_PRESET: u64 = 176
+pub const UNIT_LOCK: u64 = 192
+pub const UNIT_CALLS: u64 = 196
+pub const UNIT_MIDI_BUSY: u64 = 200
+pub const UNIT_LISTENERS: u64 = 256
+pub const UNIT_NOTIFIES: u64 = UNIT_LISTENERS + 128*32
+pub const UNIT_SCRATCH: u64 = 8192
+pub const UNIT_SIZE: u64 = UNIT_SCRATCH + 2*AU_CAPACITY*8
+
+pub const PARAM_ERR: i32 = -50
+pub const INVALID_PROPERTY: i32 = -10879
+pub const INVALID_PARAMETER: i32 = -10878
+pub const INVALID_ELEMENT: i32 = -10877
+pub const TOO_MANY_FRAMES: i32 = -10874
+pub const FORMAT_NOT_SUPPORTED: i32 = -10868
+pub const UNINITIALIZED: i32 = -10867
+pub const INVALID_SCOPE: i32 = -10866
+pub const BUSY: i32 = -10863
+pub const NOT_WRITABLE: i32 = -10865
+pub const INVALID_VALUE: i32 = -10851
+pub const INITIALIZED: i32 = -10849
+
+pub extern service Entry {
+    @c_symbol("fm1_au_open")
+    fn open() -> std.ffi.CFn<fn(u64,u64) -> i32>
+    @c_symbol("fm1_au_close")
+    fn close() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("fm1_au_lookup")
+    fn lookup() -> std.ffi.CFn<fn(i16) -> u64>
+    @c_symbol("fm1_au_initialize")
+    fn initialize() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("fm1_au_uninitialize")
+    fn uninitialize() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("fm1_au_property_info")
+    fn property_info() -> std.ffi.CFn<fn(u64,u32,u32,u32,u64,u64) -> i32>
+    @c_symbol("fm1_au_get_property")
+    fn get_property() -> std.ffi.CFn<fn(u64,u32,u32,u32,u64,u64) -> i32>
+    @c_symbol("fm1_au_set_property")
+    fn set_property() -> std.ffi.CFn<fn(u64,u32,u32,u32,u64,u32) -> i32>
+    @c_symbol("fm1_au_get_parameter")
+    fn get_parameter() -> std.ffi.CFn<fn(u64,u32,u32,u32,u64) -> i32>
+    @c_symbol("fm1_au_set_parameter")
+    fn set_parameter() -> std.ffi.CFn<fn(u64,u32,u32,u32,f32,u32) -> i32>
+    @c_symbol("fm1_au_reset")
+    fn reset() -> std.ffi.CFn<fn(u64,u32,u32) -> i32>
+    @c_symbol("fm1_au_add_listener")
+    fn add_listener() -> std.ffi.CFn<fn(u64,u32,u64,u64) -> i32>
+    @c_symbol("fm1_au_remove_listener")
+    fn remove_listener() -> std.ffi.CFn<fn(u64,u32,u64) -> i32>
+    @c_symbol("fm1_au_remove_listener_data")
+    fn remove_listener_data() -> std.ffi.CFn<fn(u64,u32,u64,u64) -> i32>
+    @c_symbol("fm1_au_add_notify")
+    fn add_notify() -> std.ffi.CFn<fn(u64,u64,u64) -> i32>
+    @c_symbol("fm1_au_remove_notify")
+    fn remove_notify() -> std.ffi.CFn<fn(u64,u64,u64) -> i32>
+    @c_symbol("fm1_au_render")
+    fn render() -> std.ffi.CFn<fn(u64,u64,u64,u32,u32,u64) -> i32>
+    @c_symbol("fm1_au_midi_event")
+    fn midi_event() -> std.ffi.CFn<fn(u64,u32,u32,u32,u32) -> i32>
+    @c_symbol("fm1_au_sysex")
+    fn sysex() -> std.ffi.CFn<fn(u64,u64,u32) -> i32>
+    @c_symbol("fm1_au_start_note")
+    fn start_note() -> std.ffi.CFn<fn(u64,u32,u32,u64,u32,u64) -> i32>
+    @c_symbol("fm1_au_stop_note")
+    fn stop_note() -> std.ffi.CFn<fn(u64,u32,u32,u32) -> i32>
+    @c_symbol("fm1_supervise")
+    fn supervise() -> std.ffi.CFn<fn(u64) -> u64>
+}
+
+@export("Fm1DesktopFactory")
+pub fn component(_description: u64) -> u64 needs { AUMemory, Entry, SystemAU } {
+    let p = AUMap { raw: AUMemory.calloc(1, UNIT_SIZE) }
+    if p.raw == 0 { return 0 }
+    p.put64(0, Entry.open().raw())
+    p.put64(8, Entry.close().raw())
+    p.put64(16, Entry.lookup().raw())
+    p.put64(UNIT_TOKEN, (SystemAU.pid().to_u64() << 32) | SystemAU.random().to_u64())
+    p.put32(UNIT_LIMIT, 1156)
+    p.put64(UNIT_RATE, std.f64.to_bits(44100.0))
+    p.put32(UNIT_FLAGS, 41)
+    p.put32(UNIT_ALLOC_IN, 1)
+    p.put32(UNIT_ALLOC_OUT, 1)
+    p.put64(UNIT_PRESET + 8, au_string(c"Default"))
+    p.raw
+}
+
+@c_fn("fm1_au_open")
+pub fn au_open(pointer: u64, instance: u64) -> i32 needs { AUMemory } {
+    if pointer == 0 { return PARAM_ERR }
+    AUMemory.store64(pointer + UNIT_INSTANCE, instance, 3)
+    0
+}
+
+@c_fn("fm1_au_close")
+pub fn au_close(pointer: u64) -> i32 needs { AUMemory, SystemAU } {
+    if pointer == 0 { return PARAM_ERR }
+    let p = AUMap { raw: pointer }
+    let _ = uninitialize(pointer)
+    let deadline = AUMemory.time(8) + 500000000
+    while true {
+        let idle: [u32;1] = [0]
+        if AUMemory.cas32(pointer+UNIT_CALLS,mut idle,std.u32.MAX,4,2) != 0 { break }
+        if AUMemory.time(8) >= deadline { return BUSY }
+        let _ = SystemAU.sleep(100)
+    }
+    let b = AUMap { raw: p.get64(UNIT_BRIDGE) }
+    b.close()
+    let preset = p.get64(UNIT_PRESET + 8)
+    if preset != 0 { SystemAU.release(preset) }
+    AUMemory.free(pointer)
+    0
+}
+
+@c_fn("fm1_au_lookup")
+pub fn au_lookup(selector: i16) -> u64 needs { Entry } {
+    match selector {
+        1 => Entry.initialize().raw()
+        2 => Entry.uninitialize().raw()
+        3 => Entry.property_info().raw()
+        4 => Entry.get_property().raw()
+        5 => Entry.set_property().raw()
+        6 => Entry.get_parameter().raw()
+        7 => Entry.set_parameter().raw()
+        9 => Entry.reset().raw()
+        10 => Entry.add_listener().raw()
+        11 => Entry.remove_listener().raw()
+        14 => Entry.render().raw()
+        15 => Entry.add_notify().raw()
+        16 => Entry.remove_notify().raw()
+        18 => Entry.remove_listener_data().raw()
+        257 => Entry.midi_event().raw()
+        258 => Entry.sysex().raw()
+        261 => Entry.start_note().raw()
+        262 => Entry.stop_note().raw()
+        _ => 0
+    }
+}
+
+@c_fn("fm1_au_get_parameter", signal_safe: true)
+pub fn get_parameter(_unit: u64, _id: u32, _scope: u32, _element: u32, _value: u64) -> i32 { INVALID_PARAMETER }
+
+@c_fn("fm1_au_set_parameter", signal_safe: true)
+pub fn set_parameter(_unit: u64, _id: u32, _scope: u32, _element: u32, _value: f32, _offset: u32) -> i32 { INVALID_PARAMETER }
+
+@c_fn("fm1_au_reset", signal_safe: true)
+pub fn reset(_unit: u64, _scope: u32, _element: u32) -> i32 { 0 }
+
+@c_fn("fm1_au_sysex", signal_safe: true)
+pub fn sysex(_unit: u64, _bytes: u64, _size: u32) -> i32 { 0 }
+
+@c_fn("fm1_au_start_note", signal_safe: true)
+pub fn start_note(_unit: u64, _id: u32, _group: u32, _out: u64, _at: u32, _params: u64) -> i32 { INVALID_PROPERTY }
+
+@c_fn("fm1_au_stop_note", signal_safe: true)
+pub fn stop_note(_unit: u64, _group: u32, _note: u32, _offset: u32) -> i32 { INVALID_PROPERTY }

@@ -57,7 +57,7 @@ priv fn update_info(home: str, jobs: std.sync.Channel<Job>) -> Response
 }
 
 priv fn obtain(home: str, op: str, dev: bool, jobs: std.sync.Channel<Job>) -> Response
-    needs { Native, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
     if op == ":release" { return update_info(home,jobs)? }
     let items = load_catalog(home)
     if op == ":refresh" || items.is_empty() || (op == ":starter" && stale(hub_path(home,"catalog.json"))) {
@@ -79,7 +79,7 @@ priv fn obtain(home: str, op: str, dev: bool, jobs: std.sync.Channel<Job>) -> Re
 }
 
 pub fn background(home: str, jobs: std.sync.Channel<Job>, replies: std.sync.Channel<Response>)
-    needs { Native, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     while !jobs.is_closed() {
         let .Ok(job) = try jobs.recv() else { break }
         if jobs.is_closed() { break }

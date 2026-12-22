@@ -182,7 +182,7 @@ priv fn save_index(home: str, all: Map<str, Installed>) needs { std.sys.Fs } fai
     std.sys.Fs.write_atomic(hub_path(home, "installed.json"), std.json.encode(all))?
 }
 
-pub fn install(home: str, item: Item, data: [u8]) needs { Native, std.sys.Fs } fails { Error, std.sys.IoError } {
+pub fn install(home: str, item: Item, data: [u8]) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     if !safe_id(item.id) || data.len() > LIMIT || data.len() != item.size || sha256(data) != item.sha256 {
         fail Error { message: "${item.id}: package size or SHA-256 mismatch" }
     }
@@ -198,7 +198,7 @@ pub fn install(home: str, item: Item, data: [u8]) needs { Native, std.sys.Fs } f
 }
 
 pub fn download(home: str, item: Item, trace: bool, cancelled: || -> bool)
-    needs { Native, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
     if !trace { get_with(home,item,cancelled)?; return }
     let began = now()
     let problem = try {
@@ -214,7 +214,7 @@ pub fn download(home: str, item: Item, trace: bool, cancelled: || -> bool)
     if !problem.is_empty() { fail Error { message: move problem } }
 }
 
-priv fn get_with(home: str, item: Item, cancelled: || -> bool) needs { Native, std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
+priv fn get_with(home: str, item: Item, cancelled: || -> bool) needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
     if !safe_pkg(item.pkg) { fail Error { message: "Invalid package URL" } }
     let url = if item.pkg.starts_with("https://") { item.pkg.clone() } else { "$HUB/${item.pkg}" }
     let data = fetch_with(url, LIMIT, cancelled)?
@@ -241,7 +241,7 @@ pub fn print_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("$s\n")?
 }
 
-pub fn hub_command(home: str, args: [str]) needs { Native, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Error, std.sys.IoError } {
+pub fn hub_command(home: str, args: [str]) needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Error, std.sys.IoError } {
     if args.is_empty() { fail Error { message: HUB_USAGE } }
     let op = args[0].clone()
     let dev = (std.sys.Env.var("FM1_DEV") ?? "0") != "0"
