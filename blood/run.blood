@@ -1,0 +1,196 @@
+namespace fm1
+
+pub const RUN_USAGE: str = "Usage: fm1-desktop run FIRMWARE.fwsc [--for SECONDS] [--script FILE.json] [--out DIR] [--events FILE.ndjson|-] [--screen-at T,T,...|end] [--wav FILE.wav] [--state DIR] [--realtime] [--timeout SECONDS]"
+
+pub struct Options {
+    path: str = ""
+    duration: u64 = 2000000000
+    timeout: u64 = 120000000000
+    realtime: bool = false
+    script: Vec<Timed> = []
+    screens: Vec<u64> = []
+    out: str = ""
+    events: str = ""
+    wav: str = ""
+    state: str = ""
+}
+
+pub fn seconds(value: str) -> u64 fails { Error } {
+    let n = std.num.parse_f64(value.trim()) ?? -1.0
+    nanos(n)?
+}
+
+pub fn options(args: [str]) -> Options needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let opts = Options {}
+    let screens = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i].clone()
+        i += 1
+        if !flag.starts_with("--") {
+            if !opts.path.is_empty() { fail Error { message: "Unexpected argument $flag" } }
+            opts.path = move flag
+            continue
+        }
+        if flag == "--realtime" { opts.realtime = true; continue }
+        if i >= args.len() { fail Error { message: "$flag needs a value" } }
+        let value = args[i].clone()
+        i += 1
+        match flag {
+            "--for" => opts.duration = seconds(value)?
+            "--timeout" => opts.timeout = seconds(value)?
+            "--out" => opts.out = move value
+            "--events" => opts.events = move value
+            "--wav" => opts.wav = move value
+            "--state" => opts.state = move value
+            "--screen-at" => screens = move value
+            "--script" => {
+                let src = std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded(value,16777216)?)
+                opts.script = parse_script(src)?
+            }
+            _ => fail Error { message: "Unknown option $flag" }
+        }
+    }
+    if opts.path.is_empty() { fail Error { message: RUN_USAGE } }
+    if opts.duration == 0 || opts.duration > 3600000000000 { fail Error { message: "--for is 0 to 3600 seconds" } }
+    if opts.timeout == 0 { fail Error { message: "--timeout is positive" } }
+    if !opts.out.is_empty() {
+        if opts.events.is_empty() { opts.events = std.path.join(opts.out, "events.ndjson") }
+        if opts.wav.is_empty() { opts.wav = std.path.join(opts.out, "audio.wav") }
+        if screens.is_empty() { screens = "end" }
+    } else if !screens.is_empty() { fail Error { message: "--screen-at needs --out DIR for the PNGs" } }
+    if opts.events.is_empty() { opts.events = "-" }
+    if !screens.is_empty() {
+        for part in screens.split(",") {
+            let at = if part.trim() == "end" { opts.duration } else { seconds(part)? }
+            if at > opts.duration { fail Error { message: "--screen-at times fall within --for" } }
+            opts.screens.push(at)
+        }
+        opts.screens.sort()
+    }
+    opts
+}
+
+pub fn rgb(screen: [u16]) -> Vec<u8> {
+    let pixels = Vec.zeroed_u8(screen.len() * 3)
+    for i in 0..screen.len() {
+        let p = screen[i]
+        let r = (p >> 11).to_u8()
+        let g = ((p >> 5) & 63).to_u8()
+        let b = (p & 31).to_u8()
+        pixels[i*3] = (r << 3) | (r >> 2)
+        pixels[i*3+1] = (g << 2) | (g >> 4)
+        pixels[i*3+2] = (b << 3) | (b >> 2)
+    }
+    pixels
+}
+
+priv fn capture(dir: str, t: Trace, screen: [u16]) needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error, std.sys.IoError } {
+    let path = std.path.join(dir, "screen-${secs(t.time)}.png")
+    check(Native.png(path, rgb(screen), 240, 240))?
+    let hash = std.text.fmt_hex_u64(frame_hash(screen), 16)
+    t.emit("screen", "\"path\":${quote(path)},\"hash\":\"$hash\"")?
+}
+
+pub const DRAW_NS: u64 = 16667000
+pub const SAVE_NS: u64 = 2000000000
+
+pub fn tick(rate: u32) -> u64 { (128000000000 + rate.to_u64()/2) / rate.to_u64() }
+
+priv fn play(opts: Options, mut t: Trace, mut fw: Firmware, mut wav: Recorder, boot: u64)
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error, std.sys.IoError } {
+    let start = now()
+    let pos: u64 = 0
+    let shot: u64 = 0
+    let audio: u64 = 0
+    let draw: u64 = 0
+    let save = SAVE_NS
+    let out: [f32; 256] = [0.0; 256]
+    loop {
+        let at = std.num.min(opts.duration, std.num.min(audio, std.num.min(draw, save)))
+        if pos < opts.script.len() { at = std.num.min(at, opts.script[pos].at) }
+        if shot < opts.screens.len() { at = std.num.min(at, opts.screens[shot]) }
+        let elapsed = now() - start
+        if elapsed > opts.timeout { fail Error { message: "Run exceeded ${secs(opts.timeout)} s of wall time" } }
+        if opts.realtime && elapsed < at { std.sys.Clock.sleep(std.time.nanos(at-elapsed)) }
+        t.time = at
+        let step = at == audio || at == draw || at == save
+        if at == audio {
+            t.render(mut fw, mut out)?
+            if wav.feed(out)? { fail Error { message: "WAV size limit reached" } }
+            audio += tick(fw.rate)
+        }
+        if at == draw {
+            let changed = fw.draw()
+            t.draw(fw, changed)?
+            if draw == 0 {
+                t.emit("boot", "\"phase\":\"first_frame\",\"ms\":${ms(now()-boot)}")?
+                t.emit("status", "\"text\":\"Firmware loaded\",\"tone\":\"running\"")?
+            }
+            draw += DRAW_NS
+        }
+        if at == save { fw.save()?; save += SAVE_NS }
+        if step { t.report(0, false)? }
+        while pos < opts.script.len() && opts.script[pos].at <= at {
+            let e = opts.script[pos].input
+            t.input(e)?
+            fw.input(e)?
+            pos += 1
+        }
+        while shot < opts.screens.len() && opts.screens[shot] <= at {
+            capture(opts.out, t, fw.screen)?
+            shot += 1
+        }
+        if at == opts.duration { break }
+    }
+    fw.save()?
+    wav.finish()?
+}
+
+priv fn offline(opts: Options, mut t: Trace)
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error, std.sys.IoError } {
+    let began = now()
+    let data = read_firmware(opts.path)?
+    if !opts.out.is_empty() { std.sys.Fs.make_dir_all(opts.out)? }
+    t.emit("boot", "\"phase\":\"load\",\"ms\":${ms(now()-began)}")?
+    let boot = now()
+    let fw = Firmware.boot(data, opts.state, 48000)?
+    defer fw.close()
+    t.info(fw, data, boot)?
+    let wav = Recorder.new()
+    defer Recorder.close(move wav)
+    wav.arm(opts.wav, fw.rate, .Pcm16, false)?
+    errdefer {
+        wav.finish() catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("$path: ${kind.message()}") }
+    }
+    play(opts, mut t, mut fw, mut wav, boot)?
+}
+
+pub fn io_message(e: std.sys.IoError) -> str { "${e.path}: ${e.kind.message()}" }
+
+pub fn run(args: [str]) needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error, std.sys.IoError } {
+    let opts = options(args)?
+    let t = Trace.open(opts.events)?
+    defer Trace.close(move t)
+    t.begin(opts.path)?
+    let why = try {
+        if opts.state.is_empty() { offline(opts, mut t)? }
+        else {
+            std.sys.Fs.make_dir_all(opts.state)?
+            std.sys.Fs.with_lock(std.path.join(opts.state, ".lock"), .ExclusiveNonBlocking) {
+                offline(opts, mut t)?
+            }?
+        }
+        ""
+    } catch {
+        Error { message } => message.clone()
+        std.sys.IoError { kind, path } => "$path: ${kind.message()}"
+    }
+    t.report(0, true)?
+    if !why.is_empty() {
+        t.exit(if why.starts_with("Run exceeded") { "timeout" } else { "error" }, why)?
+        fail Error { message: why.clone() }
+    }
+    t.exit("done", "")?
+    std.sys.Stdio.eprintln("ok ${secs(t.time)} s · ${t.blocks} blocks · peak ${std.text.fmt_f32_fixed(t.peak, 3)} · ${t.frames} frames · ${t.logs} logs · ${t.inputs} inputs")
+}

@@ -1,0 +1,112 @@
+namespace fm1
+
+pub extern service Window {
+    fn install_au(folder: [u8]) -> i32 = "fm1_install_au"
+    fn open(w: f64, h: f64) = "fm1_window"
+    fn event(mut values: [f64], mut data: [u8], wait: f64) -> i32 = "fm1_event"
+    fn picker(folder: u8) = "fm1_picker"
+    fn reveal(path: [u8], link: u8) = "fm1_reveal"
+    fn access(x: f64, y: f64, w: f64, h: f64, label: [u8], index: i32) = "fm1_access"
+    fn begin(w: f64, h: f64, scale: f64) -> i32 = "fm1_begin"
+    fn rect(x: f64, y: f64, w: f64, h: f64, radius: f64, top: u32, bottom: u32, alpha: f64, stroke: f64) = "fm1_rect"
+    fn shadow(x: f64, y: f64, blur: f64, opacity: f64) = "fm1_shadow"
+    fn line(x: f64, y: f64, x2: f64, y2: f64, width: f64, color: u32, alpha: f64) = "fm1_line"
+    fn label(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, weight: f64, color: u32, align: u8, mono: u8) = "fm1_label"
+    fn paragraph(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, color: u32) = "fm1_paragraph"
+    fn flatten() = "fm1_flatten"
+    fn lcd(x: f64, y: f64, w: f64, h: f64) = "fm1_lcd"
+    fn pixels(rgb: [u8]) = "fm1_pixels"
+    fn end(dest: [u8]) -> i32 = "fm1_end"
+}
+
+@derive(Copy, std.Json)
+pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+pub fn box_at(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y, w, h } }
+
+pub fn Rect.offset(r: Rect, dx: f64, dy: f64) -> Rect { box_at(r.x+dx, r.y+dy, r.w, r.h) }
+pub fn Rect.inset(r: Rect, d: f64) -> Rect { box_at(r.x+d, r.y+d, r.w-2.0*d, r.h-2.0*d) }
+
+pub fn Rect.contains(r: Rect, x: f64, y: f64) -> bool {
+    x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h
+}
+
+pub fn Rect.fill(r: Rect, radius: f64, color: u32) needs { Window } {
+    Window.rect(r.x, r.y, r.w, r.h, radius, color, color, 1.0, 0.0)
+}
+
+pub fn Rect.tint(r: Rect, radius: f64, color: u32, alpha: f64) needs { Window } {
+    Window.rect(r.x, r.y, r.w, r.h, radius, color, color, alpha, 0.0)
+}
+
+pub fn Rect.edge(r: Rect, radius: f64, color: u32, opacity: f64, width: f64) needs { Window } {
+    Window.rect(r.x, r.y, r.w, r.h, radius, color, color, opacity, width)
+}
+
+pub fn Rect.gradient(r: Rect, radius: f64, top: u32, bottom: u32) needs { Window } {
+    Window.rect(r.x, r.y, r.w, r.h, radius, top, bottom, 1.0, 0.0)
+}
+
+pub fn Rect.text(r: Rect, label: str, size: f64, weight: f64, color: u32, align: u8) needs { Window } {
+    Window.label(r.x, r.y, r.w, r.h, label, size, weight, color, align, 0)
+}
+
+pub fn Rect.mono(r: Rect, label: str, size: f64, weight: f64, color: u32) needs { Window } {
+    Window.label(r.x, r.y, r.w, r.h, label, size, weight, color, 1, 1)
+}
+
+pub fn no_shadow() needs { Window } { Window.shadow(0.0, 0.0, 0.0, 0.0) }
+
+pub fn mix(a: u32, b: u32, t: f64) -> u32 {
+    let result: u32 = 0
+    for i in 0..3 {
+        let shift = i.to_u32()*8
+        let x = ((a >> shift) & 255).to_f64()
+        let y = ((b >> shift) & 255).to_f64()
+        result = result | ((x + (y-x)*t).round().to_u32() << shift)
+    }
+    result
+}
+
+pub const LOUD: u32 = 0xeeeae6
+pub const MUTED: u32 = 0xaaa5a0
+pub const GREEN: u32 = 0x65ff99
+pub const FAULT: u32 = 0xff8376
+pub const AMBER: u32 = 0xffbf57
+pub const SOFT: u32 = 0x343337
+pub const PANEL: u32 = 0x1b1a1d
+
+@derive(std.Json)
+pub struct Hit {
+    pub rect: Rect
+    pub key: str
+    pub label: str
+    pub index: i32
+}
+
+pub struct View {
+    pub w: f64 = 1280.0
+    pub h: f64 = 800.0
+    pub hover: str = ""
+    pub targets: Vec<Hit> = []
+}
+
+pub fn View.hit(mut v: View, r: Rect, key: str, label: str, index: i32) needs { Window } {
+    Window.access(r.x, r.y, r.w, r.h, label, v.targets.len().to_i32())
+    v.targets.push(Hit { rect: r, key: key.clone(), label: label.clone(), index })
+}
+
+pub fn View.pick(v: View, x: f64, y: f64) -> Option<Hit> {
+    let i = v.targets.len()
+    while i > 0 {
+        i -= 1
+        if v.targets[i].rect.contains(x,y) { return .Some(v.targets[i].clone()) }
+    }
+    .None
+}
+
+pub fn View.button(mut v: View, r: Rect, key: str, text: str, index: i32, color: u32) needs { Window } {
+    r.fill(7.0, if v.hover == key { 0x414045 } else { 0x2b2a2d })
+    r.text(text, 13.0, 0.26, color, 1)
+    v.hit(r, key, text, index)
+}

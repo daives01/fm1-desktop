@@ -1,0 +1,54 @@
+namespace fm1
+
+test "live worker finishes a take and saves dirty firmware across a hot switch without devices" {
+    provide { Native, Audio, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("fm1-blood-live")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path().clone()
+        let path = dir.join("synth.fwsc")?
+        let other = dir.join("checker.fwsc")?
+        let take = dir.join("take.wav")?
+        std.sys.write_text(path, SYNTH)?
+        std.sys.write_text(other, CHECKER)?
+        let commands = std.sync.Channel.new<Command>(512)
+        let bus = Mutex.new(Updates {})
+        defer std.sync.Channel.release(move commands)
+        defer { let _ = Mutex.into_inner(move bus) }
+        let success = scope {
+            let task = fork { worker(commands, bus, home, Mode.Silent, false, "") }
+            post(commands, bus, .Load(path.clone()))
+            post(commands, bus, .Trace(true))
+            post(commands, bus, .Input(press(13, true)))
+            post(commands, bus, .Record { path: take.clone(), format: .Pcm24, wait: true })
+            let until = now() + 3000000000
+            while now() < until && bus.with({ mut u => u.record_ms }) < 40 {
+                std.sys.Clock.sleep(std.time.nanos(2000000))
+            }
+            post(commands, bus, .Load(other.clone()))
+            let loaded = false
+            while now() < until {
+                loaded = bus.with { mut u => u.saved == take && !u.screen.is_empty() && u.screen[0] == 0x2945 }
+                if loaded { break }
+                std.sys.Clock.sleep(std.time.nanos(2000000))
+            }
+            commands.close()
+            std.tasks.Task.join_ok(move task)
+            loaded
+        }
+        assert success
+        assert std.sys.Fs.read_text(std.path.join(state_path(home, path, SYNTH), "preset"))? == "sound"
+        let log = std.sys.Fs.read_text(dir.join("Dev/events.ndjson")?)?
+        let sessions: Vec<str> = []
+        let operations: Vec<str> = []
+        for line in log.trim().split("\n") {
+            let event = std.json.Cursor.new(line)
+            let kind = event.field("kind")?.as_str()?
+            if kind == "session" { sessions.push(event.field("firmware")?.as_str()?) }
+            if kind == "record" { operations.push(event.field("op")?.as_str()?) }
+        }
+        assert sessions.len() == 2 && sessions[0] == path && sessions[1] == other
+        assert operations.len() == 2 && operations[0] == "start" && operations[1] == "stop"
+        let wav = std.sys.Fs.read(take)?
+        assert wav.len() > 44 && (wav.len()-44)%6 == 0 && wav[34] == 24
+    }
+}

@@ -1,0 +1,129 @@
+namespace fm1
+
+pub fn user_home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "." }
+
+pub fn home_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("FM1_HOME") ?? std.path.join(user_home(), "Library/Application Support/FM-1 Desktop")
+}
+
+pub fn stem(path: str) -> str {
+    let p = std.path.OsPath.from_str(path)
+    let .Some(name) = p.file_stem() else { return "" }
+    std.text.from_utf8_lossy(name)
+}
+
+pub fn title(path: str) -> str {
+    let name = stem(path)
+    if name.len() <= 13 || name.byte(name.len()-13) != '-' { return name }
+    for i in name.len()-12..name.len() {
+        if !std.text.is_ascii_hexdigit(name.byte(i)) { return name }
+    }
+    name[0..name.len()-13].clone()
+}
+
+pub fn state_path(home: str, path: str, bytes: [u8]) -> str needs { Native } {
+    let id = stem(path)
+    let key = if (std.path.parent(path) ?? "") == std.path.join(home, "Hub") && safe_id(id) {
+        "hub-$id"
+    } else { sha256(bytes) }
+    std.path.join(std.path.join(home, "State"), key)
+}
+
+pub fn import_file(home: str, path: str) -> str needs { std.sys.Fs, Native } fails { Error, std.sys.IoError } {
+    let data = read_firmware(path)?
+    validate(data)?
+    let name = stem(path)
+    if name.is_empty() { fail Error { message: "Missing firmware name" } }
+    let end: u64 = 0
+    for _ in 0..70 {
+        if end == name.len() { break }
+        end = std.text.next_grapheme(name, end)
+    }
+    let hash = sha256(data)
+    let leaf = "${name[0..end]}-${hash[0..12]}.fwsc"
+    let dest = std.path.join(std.path.join(home, "Firmware"), leaf)
+    if !std.sys.Fs.exists(dest)? {
+        make_parent(dest)?
+        std.sys.Fs.write_atomic(dest, data)?
+    }
+    dest
+}
+
+pub fn favorites(home: str) -> Vec<str> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_text(std.path.join(home, "Favorites.json")) ?? "[]"
+    std.json.decode<Vec<str>>(data) ?? []
+}
+
+pub fn save_stars(home: str, stars: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.write_atomic(std.path.join(home, "Favorites.json"), std.json.encode(stars))?
+}
+
+pub fn forget(home: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stars = favorites(home)
+    if stars.contains(id) {
+        stars.retain { key => key != id }
+        save_stars(home, stars)?
+    }
+}
+
+pub struct Entry {
+    pub path: str
+    pub name: str
+    pub key: str
+    pub hub: bool = false
+    pub favorite: bool = false
+    pub update: bool = false
+}
+
+pub fn library(home: str, items: [Item], all: Map<str, Installed>, stars: Vec<str>) -> Vec<Entry> needs { std.sys.Fs } {
+    let entries: Vec<Entry> = []
+    let dir = std.path.join(home, "Firmware")
+    let files = std.sys.Fs.list(dir) ?? []
+    for file in files {
+        if file.kind is .File && std.text.ascii_lower_str(file.name).ends_with(".fwsc") {
+            entries.push(Entry { path: std.path.join(dir, file.name), name: title(file.name), key: file.name.clone(), favorite: stars.contains(file.name) })
+        }
+    }
+    for id in all.keys_view() {
+        if !safe_id(id) { continue }
+        let path = hub_file(home, id)
+        if !(std.sys.Fs.exists(path) ?? false) { continue }
+        let index = find_item(items, id) ?? items.len()
+        let name = if index < items.len() { items[index].name.clone() } else { id.clone() }
+        let update = index < items.len() && items[index].status(all) == "update"
+        entries.push(Entry { path: move path, name: move name, key: id.clone(), hub: true, favorite: stars.contains(id), update })
+    }
+    entries.sort_by { a, b =>
+        if a.favorite != b.favorite { if a.favorite { .Less } else { .Greater } }
+        else if a.hub != b.hub { if a.hub { .Greater } else { .Less } }
+        else { std.Ord.cmp(a.key, b.key) }
+    }
+    entries
+}
+
+pub fn remove_entry(home: str, entry: Entry) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if entry.hub { remove_hub(home, entry.key)? }
+    else { std.sys.Fs.remove(entry.path)? }
+    forget(home, entry.key)?
+}
+
+test "library imports are content-addressed, favorites sort first and deletion preserves saves" {
+    provide { std.sys.MemFs, Native } {
+        std.sys.write_text("Demo.fwsc", SYNTH)?
+        let first = import_file("home", "Demo.fwsc")?
+        assert first == import_file("home", "Demo.fwsc")?
+        std.sys.write_text("Demo.fwsc", CHECKER)?
+        let next = import_file("home", "Demo.fwsc")?
+        assert next != first && title(next) == "Demo"
+        let stars: Vec<str> = [std.path.file_name(next)?]
+        save_stars("home", stars)?
+        let entries = library("home", [], Map.new(), favorites("home"))
+        assert entries.len() == 2 && entries[0].path == next && entries[0].favorite
+        let state = state_path("home", next, CHECKER)
+        std.sys.Fs.make_dir_all(state)?
+        remove_entry("home", entries[0])?
+        assert std.sys.Fs.exists(state)? && favorites("home").is_empty()
+        assert state_path("home", "home/Hub/amb.fwsc", CHECKER) == "home/State/hub-amb"
+    }
+}

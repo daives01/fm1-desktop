@@ -1,0 +1,144 @@
+namespace fm1
+
+pub const SORT_NAMES: [str; 3] = ["Popular", "Newest", "A–Z"]
+
+pub fn Desktop.reindex(mut s: Desktop) {
+    s.kinds = [""]
+    for item in s.items {
+        if !s.kinds.contains(item.kind) { s.kinds.push(item.kind.clone()) }
+    }
+    s.kinds.sort_by { a,b => std.Ord.cmp(a,b) }
+    if !s.kinds.contains(s.kind) { s.kind = "" }
+    s.kind_scroll = 0
+    s.scroll = 0
+    s.dirty = true
+}
+
+pub fn Desktop.visible(s: Desktop) -> Vec<u64> {
+    let query = std.text.lower(s.query.trim())
+    let rows: Vec<u64> = []
+    if !s.hub {
+        for i in 0..s.entries.len() {
+            let e = s.entries[i]
+            if query.is_empty() || std.text.lower("${e.name} ${e.key}").contains(query) { rows.push(i) }
+        }
+        return rows
+    }
+    for i in 0..s.items.len() {
+        let item = s.items[i]
+        if (s.kind.is_empty() || s.kind == item.kind) && item.search.contains(query) { rows.push(i) }
+    }
+    rows.sort_by { a,b =>
+        let x = s.items[a]
+        let y = s.items[b]
+        let star = std.Ord.cmp(s.stars.contains(y.id),s.stars.contains(x.id))
+        if !(star is .Equal) { star }
+        else if s.sort == 1 { std.Ord.cmp(y.added,x.added) }
+        else if s.sort == 2 { std.Ord.cmp(std.text.lower(x.name),std.text.lower(y.name)) }
+        else { std.Ord.cmp(a,b) }
+    }
+    rows
+}
+
+pub fn Desktop.browse(mut s: Desktop, opened: bool) {
+    s.hub = opened
+    s.prefs.library = true
+    s.searching = false
+    s.search("")
+    s.confirm = ""
+    s.menu = .Closed
+}
+
+pub fn Desktop.update_count(s: Desktop) -> u64 {
+    let count: u64 = 0
+    for item in s.items { if item.status(s.installed) == "update" { count += 1 } }
+    count
+}
+
+pub fn Desktop.enqueue(mut s: Desktop, op: str) needs { std.sys.Clock } {
+    if !s.busy.is_empty() { s.notice_for("Wait for the current download to finish"); return }
+    s.busy = op.clone()
+    s.request = op.clone()
+    s.error = ""
+    s.dirty = true
+}
+
+priv fn hub_row(s: Desktop, mut v: View, i: u64, y: f64, expanded: bool) needs { Window } {
+    let item = s.items[i]
+    let status = item.status(s.installed)
+    let row = box_at(12.0,y,312.0,if expanded { 168.0 } else { 62.0 })
+    let key = "details-$i"
+    if expanded || v.hover == key { row.fill(8.0,0x2d2c30) }
+    v.hit(row,key,item.name,i.to_i32())
+    let star = box_at(15.0,y+6.0,26.0,26.0)
+    let fav = s.stars.contains(item.id)
+    star.text(if fav { "★" } else { "☆" },16.0,0.1,if fav { AMBER } else { MUTED },1)
+    v.hit(star,"favorite-$i","Favorite ${item.name}",i.to_i32())
+    box_at(44.0,y+5.0,192.0,20.0).text(item.name,14.0,0.36,LOUD,0)
+    box_at(44.0,y+25.0,194.0,17.0).text("${item.author}  ·  ${item.kind}",12.0,0.1,MUTED,0)
+    let count = if item.installs >= 1000 { "${std.text.fmt_f64_fixed(item.installs.to_f64()/1000.0,1)}k" } else { "${item.installs}" }
+    let beta = if item.beta { " beta" } else { "" }
+    box_at(44.0,y+42.0,196.0,16.0).text("v${item.version}$beta   ↓ $count",11.0,0.12,0x99969c,0)
+    let getting = s.busy == item.id || (s.busy == ":update" && status == "update")
+    let label = if getting { "Getting…" } else if status == "installed" { "Play" } else if status == "update" { "Update" } else { "Get" }
+    v.button(box_at(241.0,y+15.0,76.0,30.0),"get-$i",label,i.to_i32(),if status == "installed" { GREEN } else { LOUD })
+    if expanded {
+        Window.paragraph(24.0,y+68.0,286.0,59.0,item.what,12.0,0xc7c4c0)
+        let date = if item.added.is_empty() { "" } else { "  ·  ${item.added}" }
+        box_at(24.0,y+133.0,150.0,24.0).text("${(item.size+1023)/1024} KB$date",11.0,0.1,MUTED,0)
+        if item.link.starts_with("https://") { v.button(box_at(219.0,y+130.0,94.0,28.0),"source-$i","Source ↗",i.to_i32(),LOUD) }
+    }
+    Window.line(22.0,y+row.h+1.0,314.0,y+row.h+1.0,1.0,0xffffff,0.055)
+}
+
+pub fn draw_browser(s: Desktop, mut v: View) needs { Window } {
+    let rows = s.visible()
+    let heading = box_at(85.0,9.0,192.0,30.0)
+    heading.text("The Firmware Hub ↗",14.0,0.35,LOUD,1)
+    v.hit(heading,"hub-site","The Firmware Hub, thefirmwarehub.com",-1)
+    v.button(box_at(12.0,88.0,136.0,28.0),"hub-kind",if s.kind.is_empty() { "All types  ▾" } else { "${s.kind}  ▾" },-1,LOUD)
+    v.button(box_at(155.0,88.0,106.0,28.0),"hub-sort","${SORT_NAMES[s.sort.to_u64()]}  ⇅",-1,LOUD)
+    box_at(264.0,88.0,54.0,28.0).text("${rows.len()}",12.0,0.14,MUTED,2)
+    let y: f64 = 125.0
+    let skip = s.scroll
+    for i in rows {
+        if skip > 0 { skip -= 1; continue }
+        let expanded = s.expanded == s.items[i].id
+        let height: f64 = if expanded { 170.0 } else { 64.0 }
+        if y+height > v.h-82.0 { break }
+        hub_row(s,mut v,i,y,expanded)
+        y += height
+    }
+    if rows.is_empty() {
+        let label = if !s.busy.is_empty() { "Loading firmware…" } else if s.items.is_empty() { "Catalog unavailable" } else { "No matches" }
+        box_at(20.0,148.0,296.0,40.0).text(label,14.0,0.25,MUTED,1)
+        if s.items.is_empty() && s.busy.is_empty() { v.button(box_at(100.0,196.0,136.0,30.0),"hub-retry","Try again",-1,LOUD) }
+    }
+    Window.line(0.0,v.h-79.0,336.0,v.h-79.0,1.0,0xffffff,0.09)
+    let credit = box_at(12.0,v.h-76.0,230.0,23.0)
+    credit.text("thefirmwarehub.com  ↗",11.0,0.15,MUTED,1)
+    let reload = box_at(246.0,v.h-76.0,78.0,23.0)
+    reload.text("↻ Refresh",11.0,0.18,MUTED,1)
+    v.hit(reload,"hub-retry","Refresh catalog",-1)
+    v.hit(credit,"hub-credit","thefirmwarehub.com",-1)
+    v.button(box_at(12.0,v.h-43.0,126.0,31.0),"back","‹  Library",-1,LOUD)
+    let updates = s.update_count()
+    let label = if !s.busy.is_empty() { "Working…" } else if updates == 0 { "Up to date" } else { "Update all ($updates)" }
+    v.button(box_at(146.0,v.h-43.0,178.0,31.0),"update-all",label,-1,if updates == 0 { MUTED } else { LOUD })
+}
+
+pub fn kinds_menu(s: Desktop, mut v: View) needs { Window } {
+    let count = std.num.min(s.kinds.len(),((v.h-160.0)/27.0).floor().to_u64())
+    let r = box_at(12.0,119.0,207.0,12.0+count.to_f64()*27.0)
+    popover(r)
+    let y = r.y+6.0
+    for i in s.kind_scroll.to_u64()..std.num.min(s.kinds.len(),s.kind_scroll.to_u64()+count) {
+        let name = if i == 0 { "All types" } else { s.kinds[i].clone() }
+        let key = "kind-$i"
+        let row = box_at(18.0,y,195.0,27.0)
+        if v.hover == key { row.fill(6.0,0x434247) }
+        row.inset(5.0).text(name,13.0,0.2,if s.kind == s.kinds[i] { AMBER } else { LOUD },0)
+        v.hit(row,key,name,i.to_i32())
+        y += 27.0
+    }
+}

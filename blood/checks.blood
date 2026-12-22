@@ -1,0 +1,61 @@
+namespace fm1
+
+priv fn check_device(commands: std.sync.Channel<Command>, bus: Mutex<Updates>, path: str) needs { std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    let began = now()
+    post(commands, bus, .Load(path.clone()))
+    while !bus.with({ mut u => u.active || !u.error.is_empty() }) && now()-began < 45000000000 {
+        std.sys.Clock.sleep(std.time.nanos(5000000))
+    }
+    let (ready, text, error) = bus.with { mut u => (u.active, u.status.clone(), u.error.clone()) }
+    if !ready || !error.is_empty() || text.starts_with("Silent") {
+        fail Error { message: "CoreAudio could not start: $text $error" }
+    }
+    let first = now()-began
+    post(commands, bus, .Input(press(12, true)))
+    post(commands, bus, .Input(press(12, false)))
+    post(commands, bus, .Input(Input { kind: .Key, id: 12, value: 0.85 }))
+    std.sys.Clock.sleep(std.time.nanos(500000000))
+    post(commands, bus, .Input(press(26, false)))
+    std.sys.Clock.sleep(std.time.nanos(500000000))
+    let (played, cuts, blocks) = bus.with { mut u => (u.played, u.cuts, u.blocks) }
+    print_line("$path: CoreAudio first frame ${ms(first)} ms, $blocks blocks, $played samples/channel delivered, $cuts underrun callbacks")?
+    if played <= 22050 || cuts != 0 { fail Error { message: "CoreAudio stopped or underrun" } }
+}
+
+priv fn check_bridge(commands: std.sync.Channel<Command>, bus: Mutex<Updates>, path: str, duration: u64)
+    needs { std.sys.Clock } fails { Error } {
+    post(commands, bus, .Library { names: stem(path), current: 0 })
+    post(commands, bus, .Load(path.clone()))
+    let start = now()
+    while duration == 0 || now() - start < duration {
+        let error = bus.with { mut u => u.error.clone() }
+        if !error.is_empty() { fail Error { message: error.clone() } }
+        std.sys.Clock.sleep(std.time.nanos(20000000))
+    }
+}
+
+pub fn serve(path: str, mode: Mode, duration: u64)
+    needs { std.tasks.Tasks, Native, Audio, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { Error, std.sys.IoError } {
+    let home = home_dir()
+    let mapping = std.sys.Env.var("FM1_TEST_BRIDGE") ?? ""
+    if !mapping.is_empty() && !mapping.starts_with("/fm1-test-") { fail Error { message: "Invalid test bridge name" } }
+    let commands = std.sync.Channel.new<Command>(512)
+    defer std.sync.Channel.release(move commands)
+    let bus = Mutex.new(Updates {})
+    defer { let _ = Mutex.into_inner(move bus) }
+    scope {
+        let task = fork { worker(commands, bus, home, mode, false, mapping) }
+        defer std.tasks.Task.join_ok(move task)
+        defer commands.close()
+        if mode == .Device { check_device(commands, bus, path)? }
+        else { check_bridge(commands, bus, path, duration)? }
+    }
+}
+
+pub fn bridge(args: [str]) needs { std.tasks.Tasks, Native, Audio, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { Error, std.sys.IoError } {
+    if args.len() == 1 { serve(args[0], .Bridge, 0)? }
+    else if args.len() == 3 && args[1] == "--for" {
+        let duration = seconds(args[2])?
+        if duration > 0 { serve(args[0], .Bridge, duration)? }
+    } else { fail Error { message: "Usage: fm1-desktop bridge FIRMWARE [--for SECONDS]" } }
+}

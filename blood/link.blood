@@ -1,0 +1,200 @@
+namespace fm1
+
+priv const NEVER: u64 = std.u64.MAX
+priv const SECOND: u64 = 1000000000
+priv const SEQUENCES: u64 = 16384
+
+priv struct Flight {
+    seq: u64
+    bytes: u64
+    start: u64
+    pixels: Vec<u16>
+    sent: u64
+}
+
+@derive(Copy)
+priv struct Pending { seq: u64, at: u64 }
+
+pub struct Link {
+    pub streaming: bool = false
+    pub version: u8 = 0
+    pub shown: u64 = 0
+    pub latency: u64 = 0
+    pub bytes: u64 = 0
+    pub resyncs: u64 = 0
+    pub stats: [u32; 10] = [0; 10]
+    pub reports: u64 = 0
+    token: u64 = NEVER
+    tries: u64 = 0
+    hello_at: u64 = 0
+    capacity: u64 = 0
+    acked: u64 = 0
+    flights: Vec<Flight> = []
+    waiting: Vec<Pending> = []
+    model: Vec<u32> = Vec.filled(PIXELS, UNKNOWN)
+    confirmed: Vec<u32> = Vec.filled(PIXELS, UNKNOWN)
+    cursor: u64 = 0
+    target: Vec<u16> = []
+    next: Vec<u16> = []
+    since: u64 = NEVER
+    changed: u64 = NEVER
+    began: u64 = NEVER
+    last_send: u64 = NEVER
+    last_show: u64 = NEVER
+    lights: [u8; 41] = [255; 41]
+    sent: [u8; 41] = [255; 41]
+}
+
+pub fn Link.reconnect(mut l: Link) {
+    l.streaming = false
+    l.tries = 0
+    l.hello_at = 0
+}
+
+pub fn Link.frame(mut l: Link, screen: Vec<u16>, at: u64) {
+    if screen.len() != PIXELS { return }
+    if l.next.is_empty() {
+        if l.target == screen { return }
+        l.since = at
+    } else if l.next == screen { return }
+    l.next = screen.clone()
+}
+
+pub fn Link.leds(mut l: Link, lights: [u8; 41]) { l.lights = lights }
+
+priv fn Link.adopt(mut l: Link) {
+    if !l.next.is_empty() {
+        l.target = std.mem.take(mut l.next)
+        l.changed = l.since
+    }
+    l.cursor = 0
+    l.began = NEVER
+}
+
+priv fn distance(base: u64, seq: u64) -> u64 { (seq + SEQUENCES - base) % SEQUENCES }
+
+priv fn confirm(mut confirmed: [u32], flight: Flight) {
+    for i in 0..flight.pixels.len() { confirmed[flight.start+i] = flight.pixels[i].to_u32() }
+}
+
+pub fn Link.welcome(mut l: Link, version: u8, capacity: u64, token: u64, seq: u64, at: u64) {
+    if l.token == token {
+        let reached = distance(l.acked, seq)
+        for flight in l.flights {
+            if distance(l.acked, flight.seq) <= reached { confirm(mut l.confirmed, flight) }
+        }
+    } else { l.confirmed = Vec.filled(PIXELS, UNKNOWN) }
+    l.flights.clear()
+    l.waiting.clear()
+    l.model = l.confirmed.clone()
+    l.token = token
+    l.version = version
+    l.capacity = std.num.min(capacity, 8192)
+    l.acked = seq
+    l.sent = [255; 41]
+    l.streaming = true
+    l.adopt()
+    if !l.target.is_empty() { l.changed = at }
+}
+
+pub fn Link.ack(mut l: Link, seq: u64, refused: bool) {
+    if !l.streaming { return }
+    if refused {
+        l.resyncs += 1
+        l.reconnect()
+        return
+    }
+    if l.flights.is_empty() || l.flights[0].seq != seq { return }
+    if l.flights.try_remove(0) is .Some(flight) {
+        confirm(mut l.confirmed, flight)
+        l.acked = seq
+    }
+}
+
+pub fn Link.present(mut l: Link, seq: u64, at: u64) {
+    let latest = NEVER
+    while !l.waiting.is_empty() && distance(l.waiting[0].seq, seq) < SEQUENCES/2 {
+        latest = l.waiting[0].at
+        let _ = l.waiting.try_remove(0)
+    }
+    if latest != NEVER {
+        l.shown += 1
+        l.latency = at - std.num.min(at, latest)
+    }
+}
+
+pub fn Link.receive(mut l: Link, bytes: [u8], at: u64) {
+    if !valid_wire(bytes) { return }
+    match bytes[4] {
+        WELCOME if bytes.len() == 15 && bytes[5] > 0 => l.welcome(bytes[5], number(bytes[6..9]), number(bytes[9..12]), number(bytes[12..14]), at)
+        ACK if bytes.len() == 9 => l.ack(number(bytes[5..7]), bytes[7] != 0)
+        SHOWN if bytes.len() == 8 => l.present(number(bytes[5..7]), at)
+        STATS if bytes.len() == 56 => {
+            for i in 0..10 { l.stats[i] = (number(bytes[5+i*5..10+i*5]) & 0xffffffff).to_u32() }
+            l.reports += 1
+        }
+        _ => {}
+    }
+}
+
+priv fn Link.budget(l: Link) -> u64 {
+    let used: u64 = 0
+    for f in l.flights { used += f.bytes }
+    if used >= l.capacity { return 0 }
+    let room = std.num.min(l.capacity - used, 680)
+    let size: u64 = 680
+    while size >= 16 {
+        if wire_size(size) <= room { return size }
+        size -= 16
+    }
+    0
+}
+
+pub fn Link.poll(mut l: Link, at: u64) -> Option<Vec<u8>> {
+    if l.streaming && !l.flights.is_empty() && at >= l.flights[0].sent + 400000000 {
+        l.resyncs += 1
+        l.reconnect()
+    }
+    if !l.streaming {
+        if at < l.hello_at { return .None }
+        l.tries += 1
+        l.hello_at = at + if l.tries >= 4 { SECOND } else { SECOND/4 }
+        return .Some(message(HELLO, []))
+    }
+    if l.version >= 3 && l.lights[0] != 255 && l.lights != l.sent {
+        l.sent = l.lights
+        return .Some(message(LIGHTS, l.lights))
+    }
+    if !l.next.is_empty() && (l.target.is_empty() || difference(l.model, l.target, 0) == PIXELS) { l.adopt() }
+    if l.target.is_empty() { return .None }
+    if l.changed == NEVER && l.next.is_empty() && (!l.flights.is_empty() || (l.last_send != NEVER && at < l.last_send + SECOND)) { return .None }
+    let budget = l.budget()
+    let start = difference(l.model, l.target, l.cursor)
+    let patch = if start == PIXELS {
+        if !l.flights.is_empty() || (l.last_send != NEVER && at < l.last_send + SECOND) { return .None }
+        Patch { start, end: start, data: std.bytes.Bytes.new() }
+    } else {
+        if budget < 96 { return .None }
+        if l.began == NEVER { l.began = at }
+        compress(mut l.model, l.target, start, budget)
+    }
+    let complete = start != PIXELS && difference(l.model, l.target, 0) == PIXELS
+    let overdue = l.began != NEVER && at >= l.began + 100000000
+    let show = complete || (overdue && (l.last_show == NEVER || at >= l.last_show + 100000000))
+    let seq = (l.acked + l.flights.len() + 1) % SEQUENCES
+    let bytes = packet(seq, show, patch)
+    if show { l.last_show = at }
+    if complete {
+        l.began = NEVER
+        if l.changed != NEVER {
+            if l.waiting.len() == 256 { let _ = l.waiting.try_remove(0) }
+            l.waiting.push(Pending { seq, at: l.changed })
+            l.changed = NEVER
+        }
+    }
+    l.cursor = patch.end % PIXELS
+    l.flights.push(Flight { seq, bytes: bytes.len(), start, pixels: l.target.slice(start, patch.end), sent: at })
+    l.last_send = at
+    l.bytes += bytes.len()
+    .Some(move bytes)
+}

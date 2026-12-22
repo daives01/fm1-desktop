@@ -1,0 +1,295 @@
+namespace fm1
+
+pub const HUB: str = "https://thefirmwarehub.com"
+pub const HUB_USAGE: str = "Usage: fm1-desktop hub list [QUERY] | get ID... | remove ID... | update | refresh"
+priv const CATALOG_LIMIT: u64 = 16777216
+
+pub struct Item {
+    pub id: str
+    pub name: str
+    pub author: str
+    pub kind: str
+    pub version: str
+    pub pkg: str
+    pub sha256: str
+    pub size: u64
+    pub added: str = ""
+    pub installs: u64
+    pub beta: bool
+    pub what: str
+    pub link: str
+    pub search: str
+}
+
+@derive(std.Json)
+pub struct Installed { pub version: str, pub sha256: str }
+
+pub fn safe_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 70 { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return false }
+    }
+    true
+}
+
+priv fn safe_pkg(pkg: str) -> bool {
+    if !pkg.ends_with(".fwsc") { return false }
+    let secure = pkg.starts_with("https://")
+    if !secure && !pkg.starts_with("fw/") { return false }
+    let path = if secure { pkg[8..pkg.len()].clone() } else { pkg.clone() }
+    for part in path.split("/") {
+        if part.is_empty() || part == ".." || part == "." { return false }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if !std.text.is_ascii_alnum(b) && b != '.' && b != '-' && b != '_' && b != '+' { return false }
+        }
+    }
+    true
+}
+
+priv fn item_from(c: std.json.Cursor) -> Option<Item> fails { std.json.Bad } {
+    let devices = c.field("devices")?
+    let fm = false
+    while devices.next_elem()? is .Some(d) {
+        if (d.as_str() ?? "") == "m-vave-fm-1" { fm = true }
+    }
+    if !fm { return .None }
+    let id = c.field("id")?.as_str()?
+    let pkg = c.field("pkg")?.as_str()?
+    let size = c.field("size")?.as_u64()?
+    let digest = std.text.ascii_lower_str(c.field("sha256")?.as_str()?)
+    if !safe_id(id) || !safe_pkg(pkg) || size > LIMIT || digest.len() != 64 || !std.enc.is_lower_hex(digest) {
+        return .None
+    }
+    let name = c.field("name")?.as_str()?
+    let author = c.str_or("author", "") ?? ""
+    let what = c.str_or("what", "") ?? ""
+    let kind = c.str_or("kind", "") ?? (c.field("kind")?.index(0)?.as_str() ?? "")
+    let link = c.str_or("source", "") ?? ""
+    if !link.starts_with("https://") { link = c.str_or("site", "") ?? "" }
+    if !link.starts_with("https://") {
+        let repo = c.str_or("repo", "") ?? ""
+        link = if repo.is_empty() { "" } else { "https://github.com/$repo" }
+    }
+    let search = std.text.lower("$name $author $kind $id $what")
+    .Some(Item {
+        id: move id, name: move name, author: move author, kind: move kind, pkg: move pkg,
+        version: c.field("version")?.as_str()?, sha256: move digest, size,
+        added: c.str_or("added", "") ?? "",
+        installs: c.u64_or("installs", 0) ?? 0, beta: c.bool_or("beta", false) ?? false,
+        what: move what, link: move link, search: move search
+    })
+}
+
+pub fn catalog(data: [u8]) -> Vec<Item> fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(data)
+    let entries = doc.field("firmwares")?
+    let items: Vec<Item> = []
+    while entries.next_elem()? is .Some(entry) {
+        if (item_from(entry) ?? .None) is .Some(item) { items.push(move item) }
+    }
+    items.sort_by { a, b =>
+        if a.installs != b.installs { std.Ord.cmp(b.installs, a.installs) }
+        else {
+            let cmp = std.Ord.cmp(std.text.lower(a.name), std.text.lower(b.name))
+            if cmp is .Equal { std.Ord.cmp(a.id, b.id) } else { cmp }
+        }
+    }
+    let seen = Set.new<str>()
+    items.retain { item => seen.insert(std.text.ascii_lower_str(item.id)) }
+    items
+}
+
+pub fn hub_path(home: str, name: str) -> str { std.path.join(std.path.join(home, "Hub"), name) }
+
+pub fn hub_file(home: str, id: str) -> str { hub_path(home, "$id.fwsc") }
+
+priv fn checked_index(home: str) -> Map<str, Installed> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let index = hub_path(home, "installed.json")
+    if !std.sys.Fs.exists(index)? { return Map.new() }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(index, CATALOG_LIMIT)?
+    let parsed = try std.json.decode<Map<str, Installed>>(data.to_str() ?? "")
+    let .Ok(all) = move parsed else { fail Error { message: "Invalid Hub/installed.json. Existing files were left alone." } }
+    all
+}
+
+pub fn installed(home: str) -> Map<str, Installed> needs { std.sys.Fs } {
+    checked_index(home) ?? Map.new()
+}
+
+pub fn load_catalog(home: str) -> Vec<Item> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded(hub_path(home, "catalog.json"), CATALOG_LIMIT) ?? std.bytes.Bytes.new()
+    catalog(data) ?? []
+}
+
+pub fn stale(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let result = try std.sys.Fs.stat(path)
+    let .Ok(stat) = result else { return true }
+    let time = std.sys.Clock.wall().ns
+    stat.modified.ns > time || stat.modified.ns < time - 86400000000000
+}
+
+pub fn Item.status(item: Item, all: Map<str, Installed>) -> str {
+    let .Some(found) = all.get_view(item.id) else { return "" }
+    if item.version != found.version || item.sha256 != found.sha256 { "update" } else { "installed" }
+}
+
+pub fn fetch_with(url: str, limit: u64, cancelled: || -> bool) -> Vec<u8>
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    cmd.args = ["-q", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
+        "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "120", "--retry", "2",
+        "--user-agent", "fm1-desktop", "--max-filesize", "$limit", "--", url.clone()]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true
+    })?
+    let output = std.bytes.Bytes.new()
+    let status = try {
+        while !cancelled() {
+            let n = child.read_stdout_within(mut output,100000000) catch {
+                std.sys.IoError { kind: .TimedOut, .. } => continue
+                std.sys.IoError { kind, path } => fail Error { message: "$path: ${kind.message()}" }
+            }
+            if output.len() > limit { fail Error { message: "Download exceeds $limit bytes" } }
+            if n == 0 { break }
+        }
+        if cancelled() { fail Error { message: "Download cancelled" } }
+    }
+    if status is .Err(e) { std.sys.IoChild.abort(move child); fail e }
+    let result = std.sys.IoChild.close(move child)?
+    if result.status != .Code(0) {
+        fail Error { message: "Download failed: ${result.stderr.trim()}" }
+    }
+    std.bytes.Bytes.into_vec(move output)
+}
+
+pub fn refresh(home: str) -> Vec<Item> needs { std.sys.Process, std.sys.Fs } fails { Error, std.sys.IoError } {
+    refresh_with(home, { => false })?
+}
+
+pub fn refresh_with(home: str, cancelled: || -> bool) -> Vec<Item> needs { std.sys.Process, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let data = fetch_with("$HUB/catalog.json", CATALOG_LIMIT, cancelled)?
+    let parsed = try catalog(data)
+    let .Ok(items) = move parsed else { fail Error { message: "Invalid Firmware Hub catalog" } }
+    let path = hub_path(home, "catalog.json")
+    make_parent(path)?
+    std.sys.Fs.write_atomic(path, data)?
+    items
+}
+
+priv fn save_index(home: str, all: Map<str, Installed>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(hub_path(home, "installed.json"), std.json.encode(all))?
+}
+
+pub fn install(home: str, item: Item, data: [u8]) needs { Native, std.sys.Fs } fails { Error, std.sys.IoError } {
+    if !safe_id(item.id) || data.len() > LIMIT || data.len() != item.size || sha256(data) != item.sha256 {
+        fail Error { message: "${item.id}: package size or SHA-256 mismatch" }
+    }
+    validate(data)?
+    let path = hub_file(home, item.id)
+    make_parent(path)?
+    std.sys.Fs.with_lock(hub_path(home, ".lock"), .Exclusive) {
+        let all = checked_index(home)?
+        all.insert(item.id.clone(), Installed { version: item.version.clone(), sha256: item.sha256.clone() })
+        std.sys.Fs.write_atomic(path, data)?
+        save_index(home, all)?
+    }?
+}
+
+pub fn download(home: str, item: Item, trace: bool, cancelled: || -> bool)
+    needs { Native, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    if !trace { get_with(home,item,cancelled)?; return }
+    let began = now()
+    let problem = try {
+        get_with(home,item,cancelled)?
+        ""
+    } catch {
+        Error { message } => message.clone()
+        std.sys.IoError { kind, path } => "$path: ${kind.message()}"
+    }
+    let meta = "\"id\":${quote(item.id)},\"version\":${quote(item.version)},\"bytes\":${item.size}"
+    let error = if problem.is_empty() { "null" } else { quote(problem) }
+    app_event(home,"hub","$meta,\"ms\":${ms(now()-began)},\"ok\":${problem.is_empty()},\"error\":$error")
+    if !problem.is_empty() { fail Error { message: move problem } }
+}
+
+priv fn get_with(home: str, item: Item, cancelled: || -> bool) needs { Native, std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
+    if !safe_pkg(item.pkg) { fail Error { message: "Invalid package URL" } }
+    let url = if item.pkg.starts_with("https://") { item.pkg.clone() } else { "$HUB/${item.pkg}" }
+    let data = fetch_with(url, LIMIT, cancelled)?
+    install(home, item, data)?
+}
+
+pub fn remove_hub(home: str, id: str) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if !safe_id(id) { fail Error { message: "$id is not a firmware ID" } }
+    let path = hub_file(home, id)
+    make_parent(path)?
+    std.sys.Fs.with_lock(hub_path(home, ".lock"), .Exclusive) {
+        let all = checked_index(home)?
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+        if all.remove(id).is_some() { save_index(home, all)? }
+    }?
+}
+
+pub fn find_item(items: [Item], id: str) -> u64 fails { Error } {
+    for i in 0..items.len() { if items[i].id == id { return i } }
+    fail Error { message: "No firmware $id in the Hub" }
+}
+
+pub fn print_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$s\n")?
+}
+
+pub fn hub_command(home: str, args: [str]) needs { Native, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    if args.is_empty() { fail Error { message: HUB_USAGE } }
+    let op = args[0].clone()
+    let dev = (std.sys.Env.var("FM1_DEV") ?? "0") != "0"
+    if op == "get" || op == "remove" {
+        if args.len() < 2 { fail Error { message: HUB_USAGE } }
+        if op == "remove" {
+            for i in 1..args.len() {
+                remove_hub(home, args[i])?
+                forget(home, args[i])?
+            }
+            return
+        }
+    }
+    let items = load_catalog(home)
+    if op == "refresh" || items.is_empty() { items = refresh(home)? }
+    else if stale(hub_path(home, "catalog.json")) {
+        let fresh: Option<Vec<Item>> = try refresh(home)
+        if move fresh is .Some(value) { items = move value }
+        else { std.sys.Stdio.eprintln("Using the cached catalog") }
+    }
+    let all = installed(home)
+    match op {
+        "refresh" => print_line("${items.len()} firmware")?
+        "list" => {
+            let words: Vec<str> = []
+            for i in 1..args.len() { words.push(args[i].clone()) }
+            let query = std.text.lower(std.text.join(words, " "))
+            for item in items {
+                if item.search.contains(query) {
+                    print_line("${item.id}\t${item.version}\t${item.installs}\t${item.kind}\t${item.author}\t${item.status(all)}\t${item.name}")?
+                }
+            }
+        }
+        "update" => {
+            for item in items {
+                if item.status(all) == "update" {
+                    print_line("${item.id} ${item.version}")?
+                    download(home,item,dev,{ => false })?
+                }
+            }
+        }
+        "get" => {
+            for i in 1..args.len() {
+                let index = find_item(items, args[i])?
+                download(home,items[index],dev,{ => false })?
+                print_line(hub_file(home, args[i]))?
+            }
+        }
+        _ => fail Error { message: HUB_USAGE }
+    }
+}

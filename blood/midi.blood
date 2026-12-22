@@ -1,0 +1,91 @@
+namespace fm1
+
+priv fn midi_input(data: [u8], from_link: bool, hosted: bool) -> Option<Input> {
+    if data.is_empty() { return .None }
+    if data[0] == 240 {
+        if from_link { return panel_input(data) }
+        return .None
+    }
+    if hosted || midi_len(data[0]) == 0 { return .None }
+    let bytes: [u8; 3] = [0; 3]
+    for i in 0..std.num.min(data.len(), 3) { bytes[i] = data[i] }
+    .Some(Input { kind: .Midi, midi: bytes })
+}
+
+pub fn midi_worker(commands: std.sync.Channel<Command>, bus: Mutex<Updates>) needs { Native, Ports, std.sys.Clock } {
+    let opened = try check(Ports.open())
+    if opened is .Err(e) { fault(bus, e.message); return }
+    defer Ports.close()
+    let link = Link {}
+    let connected: u64 = 0
+    let scan: u64 = 0
+    let sending = false
+    let name: [u8; 256] = [0; 256]
+    let buffer: [u8; 64] = [0; 64]
+    while !commands.is_closed() {
+        let at = now()
+        let (enabled, hosted, frame, lights) = bus.with { mut u =>
+            let enabled = u.mirror.enabled && u.mirror.running
+            (enabled, u.mirror.hosted, std.mem.take(mut u.mirror.screen), u.mirror.leds)
+        }
+        if !frame.is_empty() { link.frame(frame, at) }
+        link.leds(lights)
+        if at >= scan || enabled != sending {
+            sending = enabled
+            scan = at + 600000000
+            name = [0; 256]
+            let generation = Ports.scan(if sending { 1 } else { 0 }, "", mut name)
+            if generation != connected {
+                connected = generation
+                link.reconnect()
+                let end = std.bytes.find_byte(name, 0, 256, 0)
+                let title = std.text.from_utf8_lossy(name[0..end])
+                bus.with { mut u => u.port = title.clone(); u.protocol = 0 }
+            }
+        }
+        for _ in 0..128 {
+            let read = Ports.read(mut buffer)
+            if read == 0 { break }
+            if read < 0 {
+                post(commands, bus, .Panic)
+                bus.with { mut u => u.reset = true }
+                break
+            }
+            let data = buffer[0..(read & 255).to_u64()]
+            let from_link = (read & 256) != 0
+            if from_link && data[0] == 240 { link.receive(data, at) }
+            if midi_input(data, from_link, hosted) is .Some(event) {
+                post(commands, bus, .Input(event))
+                if event.kind != .Midi {
+                    bus.with { mut u =>
+                        if u.echoes.len() < 512 { u.echoes.push(event) } else { u.reset = true }
+                    }
+                }
+            }
+        }
+        if connected != 0 {
+            while link.poll(at) is .Some(bytes) {
+                if Ports.send(bytes) == 0 { scan = 0; break }
+            }
+            bus.with { mut u =>
+                u.protocol = if link.streaming { link.version } else { 0 }
+                u.latency = link.latency
+                u.receiver = link.stats
+                u.shown = link.shown
+                u.sent = link.bytes
+                u.resyncs = link.resyncs
+            }
+        }
+        std.sys.Clock.sleep(std.time.nanos(if connected == 0 { 2000000 } else { 500000 }))
+    }
+}
+
+test "hosting mutes external channel messages but keeps the connected FM-1 panel" {
+    let note: [u8; 3] = [144, 60, 100]
+    assert midi_input(note, false, false).is_some()
+    assert midi_input(note, false, true).is_none()
+    let down = message(16, [14, 1])
+    assert midi_input(down, false, false).is_none()
+    let .Some(key) = midi_input(down, true, true) else { fail Error { message: "Missing panel input" } }
+    assert key.kind == .Key && key.down && key.id == 0
+}

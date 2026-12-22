@@ -1,0 +1,119 @@
+namespace fm1
+
+pub fn popover(r: Rect) needs { Window } {
+    Window.shadow(1.0,9.0,26.0,0.54)
+    r.fill(14.0,0x242327)
+    no_shadow()
+    r.edge(14.0,0xffffff,0.13,1.0)
+}
+
+priv fn toggle_label(on: bool) -> str { if on { "On" } else { "Off" } }
+
+priv fn option(mut v: View, y: f64, key: str, name: str, note: str) needs { Window } {
+    let row = box_at(v.w-275.0,y,254.0,31.0)
+    if v.hover == key { row.fill(6.0,0x3c3b40) }
+    box_at(row.x+10.0,y,164.0,31.0).text(name,13.0,0.17,LOUD,0)
+    box_at(row.x+152.0,y,92.0,31.0).text(note,12.0,0.2,if note == "On" { GREEN } else { MUTED },2)
+    v.hit(row,key,"$name $note",-1)
+}
+
+priv fn group(mut v: View, y: f64, name: str) needs { Window } {
+    box_at(v.w-265.0,y,235.0,24.0).text(name,11.0,0.4,MUTED,0)
+}
+
+priv fn draw_options(s: Desktop, mut v: View) needs { Window } {
+    let extra: f64 = if s.latest.is_empty() { 0.0 } else { 31.0 }
+    let r = box_at(v.w-282.0,44.0,268.0,425.0+extra)
+    popover(r)
+    v.hit(r,"popover","Options",-1)
+    group(mut v,52.0,"INSTRUMENT")
+    option(mut v,76.0,"mirror","Mirror to FM-1",toggle_label(s.prefs.mirror))
+    option(mut v,107.0,"finishes","Finish","${s.prefs.finish}  ›")
+    option(mut v,138.0,"motion","Reduce motion",toggle_label(s.prefs.reduceMotion))
+    option(mut v,169.0,"eject","Eject cartridge","⏏")
+    group(mut v,209.0,"RECORDING")
+    option(mut v,233.0,"format","WAV format",if s.prefs.recordFloat { "32-bit float" } else { "24-bit PCM" })
+    option(mut v,264.0,"wait","Wait for sound",toggle_label(s.prefs.recordWaitForSound))
+    let folder = std.path.file_name(s.prefs.recordFolder) ?? "Choose…"
+    option(mut v,295.0,"folder","Save recordings to",folder)
+    group(mut v,335.0,"FM-1 DESKTOP")
+    option(mut v,359.0,"developer","Developer mode",toggle_label(s.dev))
+    option(mut v,390.0,"data","Show app data","↗")
+    option(mut v,421.0,"help","Keyboard shortcuts","↗")
+    if extra > 0.0 { option(mut v,452.0,"release","New version available",s.latest) }
+}
+
+priv fn finishes(s: Desktop, mut v: View) needs { Window } {
+    let r = box_at(v.w-282.0,44.0,268.0,315.0)
+    popover(r)
+    v.hit(r,"popover","Finishes",-1)
+    option(mut v,52.0,"options-back","‹   Finish","")
+    for i in 0..6 {
+        let y = 89.0+i.to_f64()*43.0
+        let row = box_at(v.w-275.0,y,254.0,41.0)
+        let key = "finish-$i"
+        if v.hover == key || s.finish() == i { row.fill(7.0,0x38373b) }
+        let c = PALETTE[i]
+        let base = box_at(row.x+10.0,y+8.0,42.0,25.0)
+        base.gradient(5.0,mix(c.shell,0xffffff,0.16),c.shell)
+        base.edge(5.0,0xffffff,0.1,1.0)
+        box_at(base.x+4.0,y+21.0,34.0,8.0).fill(2.0,c.rubber)
+        box_at(base.x+10.0,y+11.0,9.0,8.0).fill(1.0,0x141417)
+        box_at(row.x+64.0,y,150.0,41.0).text(FINISHES[i],13.0,0.21,LOUD,0)
+        if s.finish() == i { box_at(row.x+218.0,y,26.0,41.0).text("✓",15.0,0.3,GREEN,1) }
+        v.hit(row,key,FINISHES[i],i.to_i32())
+    }
+}
+
+pub fn draw_overlays(s: Desktop, mut v: View) needs { Window } {
+    if s.grab >= 0 && s.grab.to_u64() < s.entries.len() && ((s.pointer_x-s.grab_x).abs()+(s.pointer_y-s.grab_y).abs() > 4.0) {
+        let entry = s.entries[s.grab.to_u64()]
+        let block = box_at(s.pointer_x-82.0,s.pointer_y-39.0,164.0,78.0)
+        popover(block)
+        block.inset(6.0).fill(8.0,0xeee7d8)
+        box_at(block.x+6.0,block.y+6.0,152.0,12.0).fill(5.0,stripe(entry.name))
+        block.inset(12.0).text(entry.name,14.0,0.35,0x262429,1)
+        if s.over_slot { block.edge(14.0,GREEN,1.0,2.0) }
+    }
+    if s.menu == .Closed { return }
+    let all = box_at(0.0,0.0,v.w,v.h)
+    v.hit(all,"dismiss","Close",-1)
+    match s.menu {
+        .Options => draw_options(s,mut v)
+        .Finishes => finishes(s,mut v)
+        .Kinds => kinds_menu(s,mut v)
+        .Metrics => { Window.flatten(); metrics(s,mut v) }
+        .Screen => {
+            Window.flatten()
+            all.tint(0.0,0x060608,0.8)
+            let size = std.num.min(720.0,std.num.min(v.w,v.h)-126.0)
+            let lcd = box_at((v.w-size)/2.0,(v.h-size)/2.0,size,size)
+            popover(lcd.inset(-18.0))
+            lcd.fill(0.0,0x101012)
+            Window.lcd(lcd.x,lcd.y,size,size)
+            v.hit(lcd,"close-screen","Close enlarged display",-1)
+            box_at(lcd.x,lcd.y+size+25.0,size,24.0).text("Click anywhere or press Esc to close",12.0,0.15,MUTED,1)
+        }
+        .Closed => {}
+    }
+}
+priv fn metrics(s: Desktop, mut v: View) needs { Window } {
+    let r = box_at(v.w-324.0,46.0,310.0,334.0)
+    popover(r)
+    v.hit(r,"popover","Diagnostics",-1)
+    let out = if !s.running { "Stopped" } else if s.hosted { "Audio Unit" } else { s.status.clone() }
+    let delay = if s.protocol > 0 { "${ms(s.latency)} ms" } else { "—" }
+    let name = if s.port.is_empty() { "Disconnected" } else { s.port.clone() }
+    let speed = if s.p95.is_empty() { "—" } else { "${s.p95} ms" }
+    let labels: [str;9] = ["Output","Sample rate","Blocks","Underruns","Peak","Block p95","FM-1 Link","Frame latency","Wire"]
+    let values: [str;9] = [out,"${s.rate} Hz","${s.blocks}","${s.cuts}",std.text.fmt_f32_fixed(s.peak,3),speed,name,delay,"${s.sent/1000} KB   ·   ${s.resyncs} resyncs"]
+    box_at(r.x+15.0,r.y+10.0,280.0,28.0).text("Diagnostics",15.0,0.36,LOUD,0)
+    for n in 0..9 {
+        let y = r.y+45.0+26.0*n.to_f64()
+        box_at(r.x+15.0,y,105.0,24.0).text(labels[n],12.0,0.19,MUTED,0)
+        let color = if n == 3 && s.cuts != 0 { FAULT } else { LOUD }
+        box_at(r.x+123.0,y,172.0,24.0).text(values[n],12.0,0.21,color,2)
+    }
+    v.button(box_at(r.x+14.0,r.y+290.0,204.0,30.0),"show-log","Show events.ndjson ↗",-1,LOUD)
+    v.button(box_at(r.x+225.0,r.y+290.0,71.0,30.0),"dismiss","Done",-1,LOUD)
+}

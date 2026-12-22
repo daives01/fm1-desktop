@@ -1,0 +1,65 @@
+namespace fm1
+
+pub struct Simulation {
+    pub time: u64 = 0
+    pub blocks: u64 = 0
+    pub capture: bool = false
+    pub heard: Vec<f32> = []
+    audio: u64 = 0
+    draw: u64 = 0
+    save: u64 = SAVE_NS
+}
+
+pub fn Simulation.advance(mut clock: Simulation, mut fw: Firmware, amount: u64)
+    needs { Native, std.sys.Fs } fails { Error, std.sys.IoError } {
+    clock.time += amount
+    let block: [f32;256] = [0.0;256]
+    while std.num.min(clock.audio,std.num.min(clock.draw,clock.save)) <= clock.time {
+        let t = std.num.min(clock.audio,std.num.min(clock.draw,clock.save))
+        if clock.audio == t {
+            fw.audio(mut block)?
+            if clock.capture {
+                for i in 0..BLOCK { clock.heard.push((block[i*2]+block[i*2+1])/2.0) }
+            }
+            clock.blocks += 1
+            clock.audio += tick(fw.rate)
+        }
+        if clock.draw == t { let _ = fw.draw(); clock.draw += DRAW_NS }
+        if clock.save == t { fw.save()?; clock.save += SAVE_NS }
+    }
+}
+
+pub fn Desktop.advance_scene(mut s: Desktop, mut fw: Firmware, mut clock: Simulation, delta: u64)
+    needs { Native, Window, std.sys.Fs } fails { Error, std.sys.IoError } {
+    if delta > 3600000000000 { fail Error { message: "Scene time exceeds one hour" } }
+    if s.clear_lcd { Window.pixels([]); s.clear_lcd = false }
+    let queued = std.mem.take(mut s.queued)
+    for cmd in queued {
+        match cmd {
+            .Load { path } => {
+                fw.close()
+                clock = Simulation {}
+                if path == SYNTH || path == CHECKER { fw = Firmware.boot(path,"",48000)? }
+                else {
+                    fw = Firmware.boot(read_firmware(path)?,"",48000)?
+                    clock.advance(mut fw,3000000000)?
+                }
+                s.status = "Firmware loaded"
+                s.pending = ""
+            }
+            .Input { event } => fw.input(event)?
+            .Panic => fw.release_all()?
+            .Finish => { s.recording = false; s.recorded = 0 }
+            _ => {}
+        }
+    }
+    if !s.running { return }
+    if fw.fixture {
+        if fw.draw() { Window.pixels(rgb(fw.screen)) }
+    } else {
+        clock.advance(mut fw,delta)?
+        s.blocks = clock.blocks
+        s.leds = fw.leds
+        Window.pixels(rgb(fw.screen))
+    }
+}

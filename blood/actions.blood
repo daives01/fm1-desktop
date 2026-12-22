@@ -1,0 +1,197 @@
+namespace fm1
+
+pub fn Desktop.favorite(mut s: Desktop, key: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if s.stars.contains(key) { s.stars.retain { k => k != key } }
+    else { s.stars.push(key.clone()) }
+    if !s.headless { save_stars(s.home,s.stars)?; s.reload() }
+    else {
+        for i in 0..s.entries.len() {
+            if s.entries[i].key == key { s.entries[i].favorite = s.stars.contains(key) }
+        }
+    }
+}
+
+pub fn Desktop.open_file(mut s: Desktop, path: str) needs { std.sys.Fs, Native } fails { Error, std.sys.IoError } {
+    if s.headless { return }
+    let file = import_file(s.home,path)?
+    s.browse(false)
+    s.reload()
+    s.select_key(std.path.file_name(file) ?? "")
+}
+
+priv fn Desktop.link(mut s: Desktop, url: str) needs { Window } {
+    if !s.headless && url.starts_with("https://") { Window.reveal(url,1) }
+}
+
+pub fn Desktop.trigger(mut s: Desktop, hit: Hit, time: u64)
+    needs { Window, std.sys.Fs, std.sys.Clock } fails { Error, std.sys.IoError } {
+    let key = hit.key
+    let i = std.num.max(hit.index,0).to_u64()
+    s.searching = key == "search" || key == "clear"
+    s.dirty = true
+    if !key.starts_with("yes-") { s.confirm = "" }
+    if key.starts_with("note-") || key.starts_with("panel-") { s.strike(i,time); return }
+    if key.starts_with("encoder-") || key == "master" {
+        s.focused = hit.index
+        s.turn(hit.index,1.0)
+        return
+    }
+    if key.starts_with("finish-") && i < FINISHES.len() {
+        s.prefs.finish = FINISHES[i].clone()
+        s.persist = true
+        s.menu = .Closed
+        return
+    }
+    if key.starts_with("kind-") && i < s.kinds.len() {
+        s.kind = s.kinds[i].clone()
+        s.menu = .Closed
+        s.scroll = 0
+        return
+    }
+    if i < s.entries.len() {
+        let id = s.entries[i].key.clone()
+        if key.starts_with("firmware-") { s.start(i); return }
+        if key.starts_with("star-") { s.favorite(id)?; return }
+        if key.starts_with("delete-") { s.confirm = id.clone(); return }
+        if key.starts_with("yes-") && s.confirm == id {
+            if s.selected == id { s.halt(true) }
+            if s.headless { s.entries.retain { e => e.key != id } }
+            else { remove_entry(s.home,s.entries[i])?; s.reload() }
+            s.confirm = ""
+            s.scroll = 0
+            return
+        }
+    }
+    if i < s.items.len() {
+        let id = s.items[i].id.clone()
+        if key.starts_with("favorite-") { s.favorite(id)?; s.scroll = 0; return }
+        if key.starts_with("source-") { let url = s.items[i].link.clone(); s.link(url); return }
+        if key.starts_with("details-") {
+            if s.expanded == id { s.expanded = "" }
+            else {
+                s.expanded = id.clone()
+                let rows = s.visible()
+                for n in 0..rows.len() {
+                    if rows[n] == i { s.scroll = std.num.max(s.scroll,n.to_i32()-2); break }
+                }
+            }
+            return
+        }
+        if key.starts_with("get-") {
+            if s.items[i].status(s.installed) == "installed" {
+                s.browse(false)
+                s.select_key(id)
+            } else { s.enqueue(id) }
+            return
+        }
+    }
+    match key {
+        "clear" => s.search("")
+        "library-toggle" => { s.prefs.library = !s.prefs.library; s.persist = true }
+        "import" => { if !s.headless { Window.picker(0) } }
+        "folder" => { s.menu = .Closed; if !s.headless { Window.picker(1) } }
+        "hub" | "more" => {
+            s.browse(true)
+            if s.busy.is_empty() && s.items.is_empty() { s.enqueue(":refresh") }
+        }
+        "hub-site" | "hub-credit" => s.link(HUB)
+        "back" => s.browse(false)
+        "hub-kind" => s.menu = .Kinds
+        "hub-sort" => { s.sort = (s.sort+1)%3; s.scroll = 0 }
+        "hub-retry" => s.enqueue(":refresh")
+        "update-all" => { if s.update_count() != 0 { s.enqueue(":update") } }
+        "stop-session" => s.halt(false)
+        "cartridge" | "eject" => s.halt(true)
+        "restart" => { if s.chosen() is .Some(n) { s.start(n) } }
+        "record" => s.toggle_record()?
+        "saved" => { if !s.headless { Window.reveal(s.saved,0) } }
+        "display" => s.menu = .Screen
+        "dismiss" | "close-screen" => s.menu = .Closed
+        "options" | "options-back" => s.menu = .Options
+        "finishes" => s.menu = .Finishes
+        "mirror" => { s.prefs.mirror = !s.prefs.mirror; s.persist = true }
+        "motion" => { s.prefs.reduceMotion = !s.prefs.reduceMotion; s.persist = true }
+        "format" => { s.prefs.recordFloat = !s.prefs.recordFloat; s.persist = true }
+        "wait" => { s.prefs.recordWaitForSound = !s.prefs.recordWaitForSound; s.persist = true }
+        "metrics" => s.menu = .Metrics
+        "developer" => { s.dev = !s.dev; s.queued.push(.Trace(s.dev)) }
+        "show-log" => { if !s.headless { Window.reveal(std.path.join(s.home,"Dev/events.ndjson"),0) } }
+        "data" => { if !s.headless { Window.reveal(s.home,0) } }
+        "help" => s.link("https://github.com/daives01/fm1-desktop#readme")
+        "release" => { let url = s.release_link.clone(); s.link(url) }
+        _ => {}
+    }
+}
+
+priv fn Desktop.mouse_line(mut s: Desktop, line: i32) {
+    if s.mouse == line { return }
+    if s.mouse >= 0 { s.edge(s.mouse.to_u64(),false,.Pointer) }
+    s.mouse = line
+    if line >= 0 { s.edge(line.to_u64(),true,.Pointer) }
+}
+
+priv fn Desktop.scroll_list(mut s: Desktop, v: View, delta: f64) {
+    let kinds = s.menu == .Kinds
+    let height: f64 = if kinds { 27.0 } else if s.hub { 64.0 } else { 31.0 }
+    s.scrolling -= delta/height
+    let n = s.scrolling.trunc().to_i32_sat()
+    s.scrolling -= n.to_f64()
+    if n == 0 { return }
+    if kinds {
+        let count = ((v.h-160.0)/height).floor().to_i32()
+        s.kind_scroll = std.num.clamp(s.kind_scroll+n,0,std.num.max(0,s.kinds.len().to_i32()-count))
+    } else {
+        let available = v.h - if s.hub { if s.expanded.is_empty() { 207.0 } else { 313.0 } } else { 186.0 }
+        let max = std.num.max(0,s.visible().len().to_i32()-(available/height).floor().to_i32())
+        s.scroll = std.num.clamp(s.scroll+n,0,max)
+    }
+    s.dirty = true
+}
+
+pub fn Desktop.pointer(mut s: Desktop, mut v: View, kind: i32, x: f64, y: f64, delta: f64, time: u64)
+    needs { Window, std.sys.Fs, std.sys.Clock } fails { Error, std.sys.IoError } {
+    let hit = v.pick(x,y) ?? Hit { key: "", label: "", index: -1, rect: box_at(x,y,0.0,0.0) }
+    let key = hit.key
+    s.pointer_x = x
+    s.pointer_y = y
+    if v.hover != key { v.hover = key.clone(); s.dirty = true }
+    let knob = key.starts_with("encoder-") || key == "master"
+    let pad = key.starts_with("note-") || key.starts_with("panel-")
+    if kind == 5 {
+        if knob { s.turn(hit.index,delta/8.0) }
+        else if x < s.sidebar() && (s.menu == .Closed || s.menu == .Kinds) { s.scroll_list(v,delta) }
+        return
+    }
+    if kind == 3 {
+        if s.grab >= 0 {
+            let index = s.grab.to_u64()
+            if s.over_slot || key == "firmware-$index" { s.start(index) }
+            s.dirty = true
+        }
+        s.grab = -1
+        s.over_slot = false
+        s.dragged = -1
+        s.mouse_line(-1)
+        return
+    }
+    if kind == 4 {
+        if s.dragged >= 0 {
+            s.turn(s.dragged,(s.drag_y-y)/if s.dragged == 7 { 1.5 } else { 4.0 })
+            s.drag_y = y
+        } else if s.mouse >= 14 {
+            if key.starts_with("note-") { s.mouse_line(hit.index) }
+            else if s.mouse < 41 { s.mouse_line(41) }
+        } else if s.grab >= 0 {
+            s.over_slot = x > s.sidebar()+36.0 && y > 36.0 && y < v.h-48.0
+            s.dirty = true
+        }
+        return
+    }
+    s.focused = -1
+    s.searching = false
+    s.dirty = true
+    if pad { s.mouse_line(hit.index) }
+    else if knob { s.focused = hit.index; s.dragged = hit.index; s.drag_y = y }
+    else if key.starts_with("firmware-") { s.grab = hit.index; s.grab_x = x; s.grab_y = y }
+    else { s.trigger(hit,time)? }
+}

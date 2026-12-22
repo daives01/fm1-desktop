@@ -1,0 +1,197 @@
+namespace fm1
+
+priv const REFERENCE: [u64;19] = [
+    0x1473855925589876,0x79028ab2f9979c28,0x736a2610e57c3467,0x325424e73511ad16,
+    0xd2008c07f0d5f9e9,0xf5a6fd994dc8cef1,0x1ecd80531b50b991,
+    0xdfa718cade0cee86,0xa65c9993197429da,0x134193acc9c1791c,0x942f8a0cd39fb936,
+    0x5b62c91715c187ab,0x2e16d690ae84cc54,0x0199ff38fedbfaf3,0xf9fe1aeb33ae5de3,
+    0x62f55738fdbb95a3,0xd4826d9dbd5bb883,0x6d2c20cdab67de32,0x86f1caac1f047016
+]
+
+priv fn pinned() -> Vec<u8> needs { Native, std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
+    let path = std.sys.Env.var("FM1_SLOOP_TEST") ?? "../target/test-firmware/sloop-2.8.5.fwsc"
+    let data = read_firmware(path)?
+    if sha256(data) != "b0446effb840740a3aa5c386ce004e79334e4f833d48d82a9eb5edbfde92ae67" {
+        fail Error { message: "Expected SLOOP 2.8.5" }
+    }
+    data
+}
+
+priv struct Rig {
+    ui: Desktop
+    fw: Firmware
+    clock: Simulation = Simulation { capture: true }
+}
+
+priv fn Rig.advance(mut r: Rig, millis: u64) needs { Native, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let events = std.mem.take(mut r.ui.queued)
+    for cmd in events {
+        if cmd is .Input { event } { r.fw.input(event)? }
+    }
+    r.clock.advance(mut r.fw,millis*1000000)?
+    r.ui.leds = r.fw.leds
+}
+
+priv fn Rig.boot(bytes: [u8], state: str) -> Rig needs { Native, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let ui = Desktop { home: "", running: true, headless: true }
+    let r = Rig { ui: move ui, fw: Firmware.boot(bytes,state,48000)? }
+    errdefer r.fw.close()
+    r.advance(3000)?
+    r.clock.heard.clear()
+    r
+}
+
+priv fn Rig.tap(mut r: Rig, line: u64) needs { Native, std.sys.Fs } fails { Error, std.sys.IoError } {
+    r.ui.edge(line,true,.Pointer)
+    r.advance(100)?
+    r.ui.edge(line,false,.Pointer)
+    r.advance(if line < 14 { 200 } else { 100 })?
+}
+
+test "SLOOP panel hits match all 19 recorded hardware pages" {
+    provide { Native, Window, std.sys.Host } {
+        let bytes = pinned()?
+        let v = View {}
+        let s = staged("fixture")?
+        paint(s,mut v,"",1.0)?
+        for i in 0..REFERENCE.len() {
+            let r = Rig.boot(bytes,"")?
+            defer r.fw.close()
+            assert frame_hash(r.fw.screen) == 0x03624dd2db216549
+            let key = if i < 7 { "encoder-$i" } else { "panel-${BUTTONS[i-5]}" }
+            let found = false
+            for target in v.targets {
+                if target.key != key { continue }
+                let x = target.rect.x+target.rect.w/2.0
+                let y = target.rect.y+target.rect.h/2.0
+                let hit = v.pick(x,y)
+                let .Some(actual) = hit else { fail Error { message: "Missing control $key" } }
+                assert actual.key == key
+                found = true
+            }
+            assert found
+            r.ui.drive(mut v,Gesture { at: 0, op: if i < 7 { "scroll" } else { "down" },key: key.clone(),text: "",delta: 8.0,cmd: false },r.clock.time)?
+            if i >= 7 {
+                r.advance(100)?
+                r.ui.drive(mut v,Gesture { at: 0, op: "up", key: key.clone(), text: "",delta: 0.0, cmd: false },r.clock.time)?
+                r.advance(500)?
+            } else { r.advance(700)? }
+            let hash = frame_hash(r.fw.screen)
+            std.r#test.assert_eq(key,hash,REFERENCE[i])
+        }
+    }
+}
+priv fn tone(samples: [f32]) -> f32 {
+    let fit: [f32;1600] = [0.0;1600]
+    let best: f32 = 0.0
+    for lag in 24..1600 {
+        let total: f32 = 0.0
+        for i in samples.len()/3..samples.len()-1600 { total += samples[i]*samples[i+lag] }
+        fit[lag] = total
+        best = std.num.max(best,total)
+    }
+    if best > 0.0 {
+        for i in 25..1599 {
+            if fit[i] >= best*0.9 && fit[i] >= fit[i-1] && fit[i] >= fit[i+1] { return 48000.0/i.to_f32() }
+        }
+    }
+    0.0
+}
+
+priv fn Rig.type_key(mut r: Rig, key: str) needs { Native, std.sys.Fs, std.sys.Clock } fails { Error, std.sys.IoError } {
+    r.ui.keyboard(key,KeyStroke { down: true, command: false })?
+    r.advance(100)?
+    r.ui.keyboard(key,KeyStroke { down: false, command: false })?
+    r.advance(200)?
+}
+
+priv fn Rig.pitch(mut r: Rig, key: str, expected: f32) needs { Native, std.sys.Fs, std.sys.Clock, std.r#test.Asserts } fails { Error, std.sys.IoError } {
+    r.clock.heard.clear()
+    r.ui.keyboard(key,KeyStroke { down: true, command: false })?
+    r.advance(300)?
+    let hz = tone(r.clock.heard)
+    assert (hz/expected - 1.0).abs() < 0.03
+    r.ui.keyboard(key,KeyStroke { down: false, command: false })?
+    r.advance(300)?
+}
+
+test "SLOOP typing and octave buttons produce the measured note frequencies" {
+    provide { Native, std.sys.Host } {
+        let r = Rig.boot(pinned()?,"")?
+        defer r.fw.close()
+        r.pitch("a",65.41)?
+        r.pitch("'",174.61)?
+        r.tap(1)?
+        r.pitch("a",130.82)?
+        r.type_key("x")?
+        r.pitch("a",261.64)?
+        r.type_key("z")?
+        r.type_key("z")?
+        r.pitch("a",65.41)?
+        r.tap(0)?
+        r.pitch("a",32.705)?
+    }
+}
+
+priv fn Rig.check_bar(mut r: Rig) needs { Native, std.sys.Fs, std.r#test.Asserts } fails { Error, std.sys.IoError } {
+    r.clock.heard.clear()
+    r.tap(12)?
+    r.advance(2100)?
+    let peaks: Vec<f32> = []
+    let loudest: f32 = 0.0
+    for i in 0..r.clock.heard.len()/240 {
+        let peak: f32 = 0.0
+        for n in 0..240 { peak = std.num.max(peak,r.clock.heard[i*240+n].abs()) }
+        peaks.push(peak)
+        loudest = std.num.max(loudest,peak)
+    }
+    let quiet = true
+    let kicks: Vec<f32> = []
+    for i in 0..peaks.len() {
+        if quiet && peaks[i] > loudest/2.0 { kicks.push(i.to_f32()*0.005); quiet = false }
+        else if peaks[i] < loudest/5.0 { quiet = true }
+    }
+    assert kicks.len() == 4
+    if kicks.len() == 4 {
+        assert kicks[0] < 0.1
+        for i in 1..4 { assert (kicks[i]-kicks[i-1]-2.0/3.0).abs() < 0.02 }
+    }
+    r.tap(12)?
+}
+
+test "SLOOP glows and held keys follow the panel and the programmed beat survives reopening" {
+    provide { std.sys.Host, Native } {
+        let dir = std.r#test.TempDir.with_prefix("fm1-blood-beat")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let data = pinned()?
+        let state = dir.path().clone()
+        {
+            let r = Rig.boot(data,state)?
+            defer r.fw.close()
+            assert r.ui.leds[8] == 2
+            for i in 14..41 { assert r.ui.leds[i] != 1 }
+            r.ui.turn(5,3.0)
+            r.advance(400)?
+            for k in 0..27 { assert (r.ui.leds[14+k] == 1) == (k%7 == 0) }
+            r.ui.edge(17,true,.Pointer)
+            r.advance(200)?
+            assert r.ui.leds[17] == 2
+            r.ui.edge(17,false,.Pointer)
+            r.advance(300)?
+            assert r.ui.leds[17] != 2
+            r.tap(14)?
+            r.ui.edge(11,true,.Pointer)
+            r.advance(200)?
+            for i in 0..4 { r.tap(14+i*7)? }
+            r.ui.edge(11,false,.Pointer)
+            r.advance(200)?
+            r.check_bar()?
+            r.advance(22000-r.clock.time/1000000)?
+            r.fw.save()?
+        }
+        assert std.sys.Fs.exists(dir.join("flash.sectors")?)?
+        let reopened = Rig.boot(data,state)?
+        defer reopened.fw.close()
+        reopened.check_bar()?
+    }
+}

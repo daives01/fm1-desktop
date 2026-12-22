@@ -1,0 +1,303 @@
+namespace fm1
+
+@derive(Copy, Eq)
+pub enum Mode { Desktop, Bridge, Silent, Device }
+
+pub struct Player {
+    pub home: str
+    pub mode: Mode
+    pub next: str = ""
+    pub dev: bool = false
+    pub current: str = ""
+    pub due: u64 = 0
+    pub hosted: u32 = 0
+    pub device: bool = false
+    clock: u64 = 0
+    draw: u64 = 0
+    save: u64 = 0
+    blocks: u64 = 0
+}
+
+pub fn Player.beat(mut p: Player, bus: Mutex<Updates>, at: u64) needs { Audio } {
+    if at < p.due { return }
+    p.due = at + 100000000
+    let rate = Audio.beat()
+    p.hosted = if rate >= 8000 && rate <= 384000 { rate } else { 0 }
+    let picked = Audio.selected()
+    if picked >= 0 { bus.with { mut u => u.selection = picked } }
+}
+
+priv fn Player.route(mut p: Player, bus: Mutex<Updates>) -> u32 needs { Audio, Native } {
+    if p.device { Audio.close(); p.device = false }
+    let rate: u32 = 48000
+    if p.hosted > 0 {
+        rate = p.hosted
+        status(bus, "Playing through FM-1 Desktop AU")
+    } else if p.mode == .Desktop || p.mode == .Device {
+        let result = Audio.open()
+        if result > 0 {
+            p.device = true
+            rate = result.to_u32()
+            status(bus, "${std.text.fmt_f64_fixed(rate.to_f64()/1000.0, 1)} kHz")
+        } else {
+            let buf: [u8; 512] = [0; 512]
+            let n = Native.error(mut buf)
+            status(bus, "Silent · ${std.text.from_utf8_lossy(buf[0..n])}")
+        }
+    } else if p.mode == .Bridge { status(bus, "Waiting for the FM-1 Desktop AU") }
+    else { status(bus, "Firmware loaded") }
+    bus.with { mut u => u.mirror.hosted = p.hosted > 0 }
+    bus.with { mut u => u.hosted = p.hosted > 0; u.rate = rate }
+    rate
+}
+
+priv fn stop_take(bus: Mutex<Updates>, mut r: Recorder, t: Trace) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if !r.active() { return }
+    let path = r.path.clone()
+    let started = r.file.is_some()
+    let result = try r.finish()
+    if started && result.is_ok() { t.record("stop",path,r.frames,r.rate) }
+    bus.with { mut u =>
+        u.record_done = true
+        u.record_ms = 0
+        if result is .Err(e) { u.error = io_message(e) }
+        else if r.frames != 0 { u.saved = path.clone() }
+    }
+}
+
+priv fn record_error(bus: Mutex<Updates>, mut r: Recorder, error: std.sys.IoError, t: Trace) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    stop_take(bus, mut r,t)
+    bus.with { mut u => u.record_done = true; u.error = io_message(error) }
+}
+
+priv fn Player.control(mut p: Player, bus: Mutex<Updates>, move cmd: Command, mut fw: Firmware, mut wav: Recorder, mut t: Trace) -> bool
+    needs { Native, Audio, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    match move cmd {
+        .Load { path } => { p.next = move path; return false }
+        .Stop => return false
+        .Panic => { t.emit("panic", "")?; fw.release_all()? }
+        .Input { event } => { t.input(event)?; fw.input(event)? }
+        .Record { path, format, wait } => {
+            let opened = try wav.arm(path, fw.rate, format, wait)
+            if opened is .Err(e) { record_error(bus, mut wav, e,t) }
+            else if !wait { t.record("start",wav.path,0,wav.rate) }
+        }
+        .Finish => stop_take(bus, mut wav,t)
+        .Library { names, current } => Audio.library(names, current)
+        .Trace { enabled } => {
+            if enabled && !t.enabled {
+                let opened = try t.switch_on()
+                if opened is .Err(e) { fault(bus,io_message(e)) }
+                else { t.begin(p.current)?; t.output(p,fw.rate,false)? }
+            } else if !enabled { t.switch_off()? }
+            p.dev = t.enabled
+        }
+    }
+    true
+}
+
+priv fn Player.render(mut p: Player, bus: Mutex<Updates>, mut fw: Firmware, mut wav: Recorder, mut t: Trace, at: u64)
+    needs { Native, Audio, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    let old = p.hosted
+    p.beat(bus, at)
+    if p.hosted != old {
+        let rate = p.route(bus)
+        if rate != fw.rate { stop_take(bus, mut wav,t); fw.rate = rate }
+        p.clock = at
+        fw.release_all()?
+        t.output(p,rate,true)?
+    }
+    let bytes: [u8; 3] = [0; 3]
+    for _ in 0..64 {
+        bytes = [0; 3]
+        let n = Audio.midi(mut bytes)
+        if n == 0 { break }
+        if n < 0 { fw.release_all()?; break }
+        if p.hosted > 0 {
+            let event = Input { kind: .Midi, midi: bytes }
+            t.input(event)?
+            fw.input(event)?
+        }
+    }
+    let stats: [u64; 4] = [0; 4]
+    let ahead: u64 = 0
+    if p.hosted > 0 {
+        Audio.au_stats(mut stats)
+        ahead = ((stats[1]+127)/128)*128
+        stats[1] = 0
+    } else if p.device {
+        Audio.stats(mut stats)
+        if stats[3] != 0 {
+            stop_take(bus, mut wav,t)
+            Audio.close()
+            p.device = false
+            p.clock = at
+            fault(bus, "Silent · audio device disconnected. Restart firmware to reopen it.")
+        } else { ahead = std.num.min(fw.rate.to_u64()/50, 2048) }
+    }
+    let out: [f32; 256] = [0.0; 256]
+    let batch: [f32;1024] = [0.0;1024]
+    let samples: u64 = 0
+    for _ in 0..4 {
+        if ahead == 0 {
+            if at < p.clock { break }
+            p.clock += tick(fw.rate)
+            if at > p.clock + 24000000 { p.clock = at }
+        } else if stats[0] + BLOCK > ahead { break }
+        t.render(mut fw, mut out)?
+        if wav.active() {
+            let waiting = wav.file.is_none()
+            let result = try wav.feed(out)
+            if waiting && wav.file.is_some() { t.record("start",wav.path,0,wav.rate) }
+            match result {
+                .Err(e) => record_error(bus, mut wav, e,t)
+                .Ok(full) => { if full { stop_take(bus, mut wav,t) } }
+            }
+        }
+        if ahead > 0 {
+            for i in 0..out.len() { batch[samples+i] = out[i] }
+            samples += out.len()
+            stats[0] += BLOCK
+        }
+        p.blocks += 1
+    }
+    if samples != 0 {
+        let _ = Audio.push(if p.hosted > 0 { 1 } else { 0 },batch[0..samples])
+    }
+    if at >= p.draw {
+        if t.enabled && t.meter.draws == 0 && t.draws == 0 && t.frames == 0 { t.emit("status", "\"text\":\"Firmware loaded\",\"tone\":\"running\"")? }
+        p.draw = at + DRAW_NS
+        let changed = fw.draw()
+        t.draw(fw, changed)?
+        publish(bus, fw, changed)
+        bus.with { mut u =>
+            u.active = true
+            u.cuts = stats[2]
+            u.played = stats[1]
+            u.blocks = p.blocks
+            if wav.active() { u.record_ms = wav.frames*1000 / fw.rate.to_u64() }
+        }
+    }
+    if at >= p.save { p.save = at + SAVE_NS; fw.save()? }
+    if t.enabled && t.time >= t.meter.since+1000000000 {
+        t.link(bus)?
+        t.meter.timings.sort()
+        let p95 = t.meter.quantile(95)
+        bus.with { mut u => u.peak = t.meter.peak; u.p95 = p95.clone() }
+    }
+    t.report(stats[2], false)?
+}
+
+priv fn Player.session(mut p: Player, commands: std.sync.Channel<Command>, bus: Mutex<Updates>, path: str, data: [u8], state: str, mut t: Trace)
+    needs { Native, Audio, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    let boot = now()
+    p.beat(bus, boot)
+    let rate = p.route(bus)
+    defer Audio.close()
+    let fw = Firmware.boot(data, state, rate)?
+    defer fw.close()
+    errdefer {
+        fw.save() catch {
+            Error { message } => std.sys.Stdio.eprintln(message)
+            std.sys.IoError { kind, path: dest } => std.sys.Stdio.eprintln("$dest: ${kind.message()}")
+        }
+    }
+    let wav = Recorder.new()
+    defer Recorder.close(move wav)
+    defer stop_take(bus, mut wav,t)
+    t.info(fw, data, boot)?
+    t.output(p,rate,false)?
+    Audio.status(stem(path))
+    p.clock = now()
+    p.draw = p.clock
+    p.save = p.clock + SAVE_NS
+    p.blocks = 0
+    let origin = p.clock
+    let active = true
+    while active && !commands.is_closed() {
+        let at = now()
+        t.time = at - origin
+        if bus.with({ mut u => std.mem.replace(mut u.panic, false) }) {
+            fw.release_all()?
+            t.emit("panic", "")?
+        }
+        for _ in 0..64 {
+            let .Ok(cmd) = commands.try_recv() else { break }
+            if !p.control(bus, move cmd, mut fw, mut wav, mut t)? { active = false; break }
+        }
+        if !active { break }
+        p.render(bus, mut fw, mut wav, mut t, at)?
+        let elapsed = now() - at
+        if elapsed < 700000 {
+            if commands.recv_timeout(700000-elapsed) is .Ok(cmd) {
+                active = p.control(bus, move cmd, mut fw, mut wav, mut t)?
+            }
+        }
+    }
+    stop_take(bus, mut wav,t)
+    fw.save()?
+    t.report(0, true)?
+    if t.enabled { t.emit("status", "\"text\":\"Stopped\",\"tone\":\"idle\"")? }
+    t.switch_off()?
+}
+
+priv fn Player.load(mut p: Player, commands: std.sync.Channel<Command>, bus: Mutex<Updates>, path: str) needs { Native, Audio, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    let data = read_firmware(path)?
+    let state = state_path(p.home, path, data)
+    std.sys.Fs.make_dir_all(state)?
+    p.current = path.clone()
+    let t = Trace.live(p.home,p.dev) catch {
+        std.sys.IoError { kind, path: dest } => {
+            fault(bus,"Developer log unavailable at $dest: ${kind.message()}")
+            p.dev = false
+            Trace.live(p.home,false)?
+        }
+    }
+    defer Trace.close(move t)
+    t.begin(path)?
+    if t.enabled { t.emit("status", "\"text\":\"Loading firmware\",\"tone\":\"busy\"")? }
+    std.sys.Fs.with_lock(std.path.join(state, ".lock"), .ExclusiveNonBlocking) {
+        p.session(commands, bus, path, data, state, mut t)?
+    }?
+}
+
+pub fn worker(commands: std.sync.Channel<Command>, bus: Mutex<Updates>, home: str, mode: Mode, dev: bool, mapping: str)
+    needs { Native, Audio, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let p = Player { home: home.clone(), mode, dev }
+    if mode == .Desktop || mode == .Bridge {
+        let opened = try check(Audio.au_open(mapping))
+        if opened is .Err(e) { fault(bus, e.message) }
+    }
+    defer Audio.au_close()
+    while !commands.is_closed() {
+        if p.next.is_empty() {
+            p.beat(bus, now())
+            let discarded: [u8;3] = [0;3]
+            for _ in 0..64 { if Audio.midi(mut discarded) == 0 { break } }
+            let .Ok(cmd) = commands.recv_timeout(20000000) else { continue }
+            match move cmd {
+                .Load { path } => p.next = move path
+                .Library { names, current } => Audio.library(names, current)
+                .Trace { enabled } => p.dev = enabled
+                .Record { .. } => bus.with { mut u => u.record_done = true }
+                _ => {}
+            }
+            continue
+        }
+        let path = std.mem.take(mut p.next)
+        bus.with { mut u => u.loaded = path.clone(); u.status = "Loading firmware…" }
+        p.load(commands, bus, path) catch {
+            Error { message } => fault(bus, message)
+            std.sys.IoError { kind, path } => fault(bus, "$path: ${kind.message()}")
+        }
+        p.device = false
+        bus.with { mut u => u.mirror.running = false; u.mirror.screen.clear() }
+        bus.with { mut u =>
+            u.active = false
+            u.leds = [0; 41]
+            u.lights = true
+            u.screen.clear()
+            u.status = "Stopped"
+        }
+    }
+}

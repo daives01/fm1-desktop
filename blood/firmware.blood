@@ -1,0 +1,237 @@
+namespace fm1
+
+pub const SIDE: u64 = 240
+pub const PIXELS: u64 = 57600
+pub const BLOCK: u64 = 128
+pub const LIMIT: u64 = 67108864
+pub const SYNTH: str = "FM-1 Desktop fixture\nTest Synth"
+pub const CHECKER: str = "FM-1 Desktop fixture\nCheckerboard"
+priv const SLICE: u32 = 20000
+priv const SLICES: u64 = 4000
+
+pub fn is_fixture(data: [u8]) -> bool { std.bytes.starts_with(data, "FM-1 Desktop fixture\n") }
+
+pub fn validate(data: [u8]) needs { Native } fails { Error } {
+    if data.len() > LIMIT { fail Error { message: "Firmware is over 64 MiB" } }
+    if !is_fixture(data) {
+        let id: [u8; 128] = [0; 128]
+        check(Native.package(data, 0, mut id))?
+    }
+}
+
+pub fn read_firmware(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, LIMIT)?
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+pub struct Firmware {
+    pub identity: str = ""
+    pub fixture: bool = false
+    checker: bool = false
+    held: Vec<i64> = []
+    dirty: bool = false
+    panel: Panel = Panel {}
+    saved: Vec<u8> = []
+    pub state: str = ""
+    pub rate: u32
+    phase: f64 = 0.0
+    fifo: Vec<i16> = Vec.filled(8192, 0)
+    queued: u64 = 0
+    revision: u64 = std.u64.MAX
+    pub screen: Vec<u16> = Vec.filled(PIXELS, 0)
+    pub leds: [u8; 41] = [0; 41]
+    console: u64 = 0
+    line: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub fn Firmware.boot(data: [u8], state: str, rate: u32) -> Firmware needs { Native, std.sys.Fs } fails { Error, std.sys.IoError } {
+    if rate < 8000 || rate > 384000 { fail Error { message: "Unsupported sample rate" } }
+    if !state.is_empty() { std.sys.Fs.make_dir_all(state)? }
+    let fw = Firmware { rate, state: state.clone(), fixture: is_fixture(data) }
+    if fw.fixture {
+        fw.checker = data.len() == CHECKER.len() && std.bytes.starts_with(data, CHECKER)
+        return fw
+    }
+    let identity: [u8; 128] = [0; 128]
+    check(Native.package(data, 240, mut identity))?
+    errdefer Native.close()
+    let end = std.bytes.find_byte(identity, 0, 128, 0)
+    fw.identity = std.text.from_utf8_lossy(identity[0..end])
+    if !state.is_empty() {
+        let path = std.path.join(state, "flash.sectors")
+        if std.sys.Fs.exists(path)? {
+            fw.saved = std.sys.Fs.read(path)?
+            if Native.restore(fw.saved) != 0 {
+                std.sys.Fs.rename(path, std.path.join(state, "flash.unreadable"))?
+                fail Error { message: "The saved flash was set aside as flash.unreadable" }
+            }
+        }
+    }
+    fw
+}
+
+pub fn Firmware.close(fw: Firmware) needs { Native } {
+    if !fw.fixture { Native.close() }
+}
+
+pub fn Firmware.input(mut fw: Firmware, e: Input) needs { Native } fails { Error } {
+    if !fw.fixture {
+        fw.panel.apply(e)
+        return
+    }
+    let down = e.down
+    let key = match e.kind {
+        .Key => e.id.to_i64()
+        .Button => {
+            if down && e.id == 31 { fail Error { message: "Firmware halted: the fixture's crash button" } }
+            if down && e.id == 21 { fw.dirty = true }
+            e.id.to_i64() + 4294967296
+        }
+        .Midi => {
+            let status = e.midi[0] & 240
+            if status != 128 && status != 144 { return }
+            down = status == 144 && e.midi[2] != 0
+            e.midi[1].to_i64() + 8589934592
+        }
+        _ => return
+    }
+    fw.held.retain { k => k != key }
+    if down { fw.held.push(key) }
+}
+
+pub fn Firmware.release_all(mut fw: Firmware) needs { Native } fails { Error } {
+    for i in 0..128 { fw.input(midi(128, i.to_u8(), 0))? }
+    for i in 0..LINES { fw.input(press(i, false))? }
+    for i in 0..16 { fw.input(midi(176 + i.to_u8(), 123, 0))? }
+}
+
+priv fn Firmware.step(mut fw: Firmware) needs { Native } fails { Error } {
+    check(Native.run(SLICE))?
+    let size = fw.fifo.len()
+    if size == fw.queued {
+        for _ in 0..size { fw.fifo.push(0) }
+    }
+    let n = Native.samples(mut fw.fifo.slice_mut(fw.queued, fw.fifo.len()))
+    fw.queued += n
+}
+
+pub fn Firmware.audio(mut fw: Firmware, mut out: [f32]) needs { Native } fails { Error } {
+    if fw.fixture {
+        for i in 0..BLOCK {
+            out[2*i] = if fw.checker { 0.0 } else { 0.5 }
+            out[2*i+1] = if fw.checker { 0.0 } else { -0.25 }
+        }
+        return
+    }
+    let step = 44100.0 / fw.rate.to_f64()
+    let need = (BLOCK.to_f64() * step).ceil().to_u64() * 2 + 4
+    for _ in 0..SLICES {
+        if fw.queued >= need { break }
+        fw.step()?
+    }
+    let pos: u64 = 0
+    for i in 0..BLOCK {
+        let t = fw.phase.to_f32()
+        for c in 0..2 {
+            let j = pos + c
+            let a: f32 = if j < fw.queued { fw.fifo[j].to_f32() / 32768.0 } else { 0.0 }
+            let b: f32 = if j + 2 < fw.queued { fw.fifo[j + 2].to_f32() / 32768.0 } else { a }
+            out[2*i+c] = a + (b - a) * t
+        }
+        fw.phase += step
+        while fw.phase >= 1.0 {
+            fw.phase -= 1.0
+            pos += 2
+        }
+    }
+    pos = std.num.min(pos, fw.queued)
+    fw.queued -= pos
+    fw.fifo.copy_within(0, pos, fw.queued)
+}
+
+pub fn Firmware.logs(mut fw: Firmware) -> Vec<str> needs { Native } {
+    let lines: Vec<str> = []
+    if fw.fixture { return lines }
+    let buf: [u8; 2048] = [0; 2048]
+    loop {
+        let n = Native.console(fw.console, mut buf)
+        fw.console += n
+        for i in 0..n {
+            let b = buf[i]
+            if b == 10 {
+                let line = std.text.from_utf8_lossy(fw.line.view_of()).trim_end()
+                if !line.is_empty() { lines.push(move line) }
+                fw.line.clear()
+            } else if b != 0 { fw.line.push_byte(b) }
+        }
+        if n < 2048 { break }
+    }
+    lines
+}
+
+priv fn Firmware.card(mut fw: Firmware) -> bool {
+    let count = if fw.checker { 0 } else { fw.held.len() }
+    if fw.revision == count { return false }
+    fw.revision = count
+    let bars: [u16; 8] = [0xffff, 0xffe0, 0x07ff, 0x07e0, 0xf81f, 0xf800, 0x001f, 0]
+    for i in 0..PIXELS {
+        let x = i % SIDE
+        let y = i / SIDE
+        fw.screen[i] = if fw.checker {
+            if (x / 20 + y / 20) % 2 == 0 { 0x2945 } else { 0x04df }
+        } else if i == 0 { count.to_u16() }
+        else if y < 160 { bars[x / 30] }
+        else {
+            let v = (x * 2 / 15).to_u16()
+            (v << 11) | (v << 6) | v
+        }
+    }
+    true
+}
+
+pub fn Firmware.draw(mut fw: Firmware) -> bool needs { Native } {
+    if fw.fixture { return fw.card() }
+    let lights: [f32; 41] = [0.0; 41]
+    let rev = Native.display(fw.revision, mut fw.screen, mut lights)
+    for i in 0..LINES {
+        fw.leds[i] = if lights[i] >= 0.05 { 2 } else if lights[i] >= 0.001 { 1 } else { 0 }
+    }
+    let changed = fw.revision != rev
+    fw.revision = rev
+    changed
+}
+
+pub fn Firmware.save(mut fw: Firmware) needs { Native, std.sys.Fs } fails { Error, std.sys.IoError } {
+    if fw.fixture {
+        if fw.dirty && !fw.state.is_empty() {
+            std.sys.Fs.write_atomic(std.path.join(fw.state, "preset"), "sound")?
+            fw.dirty = false
+        }
+        return
+    }
+    for _ in 0..SLICES {
+        if Native.busy() == 0 { break }
+        fw.step()?
+    }
+    if fw.state.is_empty() { return }
+    let next = Vec.zeroed_u8(fw.saved.len())
+    let n = Native.flash(mut next)
+    if n > next.len() {
+        next.resize_u8(n, 0)
+        if Native.flash(mut next) != n { fail Error { message: "Flash changed during save" } }
+    } else { next.resize_u8(n, 0) }
+    if next != fw.saved {
+        std.sys.Fs.write_atomic(std.path.join(fw.state, "flash.sectors"), next)?
+        fw.saved = move next
+    }
+}
+
+@overflow(wrap)
+pub fn frame_hash(screen: [u16]) -> u64 {
+    let hash: u64 = 0xcbf29ce484222325
+    for pixel in screen {
+        hash = (hash ^ (pixel.to_u64() & 255)) * 0x100000001b3
+        hash = (hash ^ (pixel.to_u64() >> 8)) * 0x100000001b3
+    }
+    hash
+}

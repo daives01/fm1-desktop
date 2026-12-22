@@ -1,0 +1,144 @@
+namespace fm1
+
+pub const FINISHES: [str; 6] = ["Orange", "White Blue", "Black", "Black Green", "Cool Gray", "Purple"]
+pub const LETTERS: [str; 18] = ["a","w","s","e","d","f","t","g","y","h","u","j","k","o","l","p",";","'"]
+pub const DIGITS: [i32; 7] = [0,1,2,3,4,6,5]
+pub const NAMES: [str; 8] = ["KNOB1","KNOB2","KNOB3","KNOB4","SELECT","ALGORITHM","PRESETS","MASTER"]
+pub const LEGENDS: [str; 14] = ["OCT−","OCT+","FX","SEL","ENV","LFO","EDIT","GLO","HOME","SAVE","ARP","SEQ","PLAY / STOP","REC"]
+
+@derive(std.Json)
+pub struct Prefs {
+    pub finish: str = "Orange"
+    pub reduceMotion: bool = false
+    pub library: bool = true
+    pub mirror: bool = true
+    pub lastFirmware: str = ""
+    pub starterOffered: bool = false
+    pub recordFolder: str = ""
+    pub recordFloat: bool = false
+    pub recordWaitForSound: bool = true
+}
+
+pub fn read_prefs(home: str) -> Prefs needs { std.sys.Fs, std.sys.Env } {
+    let data = std.sys.Fs.read_text(std.path.join(home, "Interface.json")) ?? "{}"
+    let c = std.json.Cursor.new(data)
+    Prefs {
+        finish: c.str_or("finish", "Orange") ?? "Orange"
+        reduceMotion: c.bool_or("reduceMotion", false) ?? false
+        library: c.bool_or("library", true) ?? true
+        mirror: c.bool_or("mirror", true) ?? true
+        lastFirmware: c.str_or("lastFirmware", "") ?? ""
+        starterOffered: c.bool_or("starterOffered", false) ?? false
+        recordFolder: c.str_or("recordFolder", std.path.join(user_home(), "Downloads")) ?? std.path.join(user_home(), "Downloads")
+        recordFloat: c.bool_or("recordFloat", false) ?? false
+        recordWaitForSound: c.bool_or("recordWaitForSound", true) ?? true
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Menu { Closed, Options, Finishes, Screen, Kinds, Metrics }
+
+pub struct Desktop {
+    pub home: str
+    pub prefs: Prefs = Prefs {}
+    pub entries: Vec<Entry> = []
+    pub items: Vec<Item> = []
+    pub installed: Map<str, Installed> = Map.new()
+    pub stars: Vec<str> = []
+    pub selected: str = ""
+    pub running: bool = false
+    pub status: str = "Ready"
+    pub error: str = ""
+    pub dev: bool = false
+    pub headless: bool = false
+    pub icon: bool = false
+    pub menu: Menu = .Closed
+    pub down: [bool; 41] = [false; 41]
+    pub typed: [bool; 41] = [false; 41]
+    pub remote: [bool; 41] = [false; 41]
+    pub leds: [u8; 41] = [0; 41]
+    pub angles: [f64; 8] = [0.0; 8]
+    pub master: i32 = 127
+    pub focused: i32 = -1
+    pub mouse: i32 = -1
+    pub dragged: i32 = -1
+    pub drag_y: f64 = 0.0
+    pub wheel: [f64; 8] = [0.0; 8]
+    pub goal: [f64; 8] = [0.0; 8]
+    pub grab: i32 = -1
+    pub grab_x: f64 = 0.0
+    pub grab_y: f64 = 0.0
+    pub over_slot: bool = false
+    pub pulse: [u64; 41] = [0; 41]
+    pub pointer_x: f64 = 0.0
+    pub pointer_y: f64 = 0.0
+    pub scrolling: f64 = 0.0
+    pub pending: str = ""
+    pub request: str = ""
+    pub latest: str = ""
+    pub release_link: str = ""
+    pub notice: str = ""
+    pub notice_until: u64 = 0
+    pub kinds: Vec<str> = []
+    pub kind_scroll: i32 = 0
+    pub port: str = ""
+    pub protocol: u8 = 0
+    pub latency: u64 = 0
+    pub resyncs: u64 = 0
+    pub sent: u64 = 0
+    pub cuts: u64 = 0
+    pub peak: f32 = 0.0
+    pub p95: str = ""
+    pub blocks: u64 = 0
+    pub rate: u32 = 48000
+    pub hosted: bool = false
+    pub recording: bool = false
+    pub recorded: u64 = 0
+    pub saved: str = ""
+    pub confirm: str = ""
+    pub hub: bool = false
+    pub query: str = ""
+    pub searching: bool = false
+    pub scroll: i32 = 0
+    pub sort: u8 = 0
+    pub kind: str = ""
+    pub expanded: str = ""
+    pub busy: str = ""
+    pub queued: Vec<Command> = []
+    pub dirty: bool = true
+    pub persist: bool = false
+    pub clear_lcd: bool = false
+}
+
+pub fn Desktop.reload(mut s: Desktop) needs { std.sys.Fs } {
+    s.installed = installed(s.home)
+    s.stars = favorites(s.home)
+    s.entries = library(s.home, s.items, s.installed, s.stars)
+    s.share_library()
+    s.dirty = true
+}
+
+pub fn Desktop.share_library(mut s: Desktop) {
+    let names = std.bytes.Bytes.new()
+    let current: i32 = -1
+    for i in 0..s.entries.len() {
+        if s.entries[i].key == s.selected { current = i.to_i32() }
+        names.push_str(s.entries[i].name.replace("\n", " "))
+        names.push_byte(0)
+    }
+    s.queued.push(.Library { names: names.to_str() ?? "", current })
+    s.dirty = true
+}
+
+pub fn Desktop.chosen(s: Desktop) -> Option<u64> {
+    for i in 0..s.entries.len() { if s.entries[i].key == s.selected { return .Some(i) } }
+    .None
+}
+
+pub fn Desktop.finish(s: Desktop) -> u64 {
+    for i in 0..6 { if FINISHES[i] == s.prefs.finish { return i } }
+    0
+}
+
+pub fn Desktop.held(s: Desktop, line: u64) -> bool { s.down[line] || s.typed[line] || s.remote[line] || s.pulse[line] != 0 }
+pub fn Desktop.sidebar(s: Desktop) -> f64 { if !s.prefs.library { 0.0 } else if s.hub { 336.0 } else { 260.0 } }

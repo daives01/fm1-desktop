@@ -1,0 +1,198 @@
+namespace fm1
+
+pub const SCENES: [str; 14] = ["fixture","keylit","calm","empty","recording","saved","white-blue","screen","menu","finishes","library","hub","icon","folded"]
+pub const SCENE_USAGE: str = "Usage: fm1-desktop --scene NAME [--snap FILE.png] [--firmware FILE.fwsc] [--tree FILE.json] [--script FILE.json] [--tree-at T,T] [--frames N] [--width W] [--height H] [--scale N]"
+
+pub struct Gesture { pub at: u64, pub op: str, pub key: str, pub text: str, pub delta: f64, pub cmd: bool }
+
+priv fn decode_gestures(src: str) -> Vec<Gesture> fails { std.json.Bad, Error } {
+    let doc = std.json.Cursor.new(src)
+    let gestures: Vec<Gesture> = []
+    while doc.next_elem()? is .Some(e) {
+        let at = nanos(e.f64_or("t",0.0)?)?
+        gestures.push(Gesture {
+            at, op: e.field("type")?.as_str()?, key: e.str_or("key","")?,
+            text: e.str_or("text","")?, delta: e.f64_or("delta",0.0)?, cmd: e.bool_or("cmd",false)?
+        })
+    }
+    if !doc.at_end() { fail Error { message: "Unexpected data after UI script" } }
+    gestures.sort_by { a,b => std.Ord.cmp(a.at,b.at) }
+    gestures
+}
+
+pub fn read_gestures(path: str) -> Vec<Gesture> needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    let src = std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded(path,4194304)?)
+    decode_gestures(src) catch {
+        std.json.Bad { .. } => fail Error { message: "Invalid UI script $path" }
+        Error { message } => fail Error { message }
+    }
+}
+
+pub fn Desktop.drive(mut s: Desktop, mut v: View, g: Gesture, time: u64)
+    needs { Window, std.sys.Fs, std.sys.Clock } fails { Error, std.sys.IoError } {
+    if g.op == "key" || g.op == "keyDown" || g.op == "keyUp" || g.op == "key_down" || g.op == "key_up" {
+        let key = if g.text.is_empty() { g.key.clone() } else { g.text.clone() }
+        let down = g.op != "keyUp" && g.op != "key_up"
+        s.keyboard(key,KeyStroke { down: down, command: g.cmd })?
+        if g.op == "key" { s.keyboard(key,KeyStroke { down: false, command: g.cmd })? }
+        return
+    }
+    let target: Option<Hit> = .None
+    for hit in v.targets {
+        if hit.key == g.key { target = .Some(hit.clone()) }
+    }
+    let .Some(hit) = target else { fail Error { message: "Missing UI element ${g.key}" } }
+    let x = hit.rect.x+hit.rect.w/2.0
+    let y = hit.rect.y+hit.rect.h/2.0
+    match g.op {
+        "click" | "press" => s.trigger(hit,time)?
+        "down" => s.pointer(mut v,2,x,y,0.0,time)?
+        "up" => s.pointer(mut v,3,x,y,0.0,time)?
+        "hover" | "move" => s.pointer(mut v,4,x,y,0.0,time)?
+        "scroll" => s.pointer(mut v,5,x,y,g.delta,time)?
+        _ => fail Error { message: "Unknown UI action ${g.op}" }
+    }
+}
+
+priv fn demo_item(id: str, name: str, installs: u64, author: str, kind: str, version: str) -> Item {
+    Item {
+        id: id.clone(), name: name.clone(), author: author.clone(), kind: kind.clone(),
+        version: version.clone(), pkg: "fw/$id.fwsc", sha256: "", size: 428201, installs, beta: false,
+        what: "$name is a $kind for the FM-1, with its own sounds, patterns and a page for each part.",
+        link: "https://github.com/$author/$id", search: std.text.lower("$name $author $kind")
+    }
+}
+
+priv fn Desktop.demo(mut s: Desktop) {
+    s.items = [
+        demo_item("felucca","Felucca",4210,"Jonas Karlsson","synth","1.8.4"),
+        demo_item("atek303","ATEK303",1320,"atek","bass","1.6.1"),
+        demo_item("jiant","JIANT FM",870,"jiant","synth","0.9"),
+        demo_item("zp12","zp12",550,"zvenson","drums","3.0"),
+        demo_item("loopy","Loopy",96,"mira","sampler","2.1"),
+        demo_item("pad-garden","Pad Garden",41,"ola","ambient","0.3")
+    ]
+    s.installed.insert("felucca",Installed { version: "1.8.0", sha256: "" })
+    s.installed.insert("atek303",Installed { version: "1.6.1", sha256: "" })
+    s.installed.insert("zp12",Installed { version: "3.0", sha256: "" })
+    s.expanded = "atek303"
+    s.stars = ["zp12"]
+    s.busy = "jiant"
+    s.reindex()
+    s.browse(true)
+}
+
+pub fn staged(name: str) -> Desktop fails { Error } {
+    let s = Desktop { home: "", headless: true }
+    s.entries = [Entry { path: CHECKER, name: "Checkerboard", key: "Checkerboard.fwsc" }, Entry { path: SYNTH, name: "Test Synth", key: "Test Synth.fwsc" }]
+    s.prefs.recordFolder = "Downloads"
+    if name != "empty" && name != "hub" && name != "icon" { s.start(if name == "white-blue" { 0 } else { 1 }) }
+    match name {
+        "fixture" | "empty" => {}
+        "calm" => s.prefs.reduceMotion = true
+        "recording" => { s.recording = true; s.recorded = 83400 }
+        "saved" => s.saved = "Downloads/Test Synth 2026-12-06 142530.wav"
+        "white-blue" => s.prefs.finish = "White Blue"
+        "screen" => s.menu = .Screen
+        "menu" => s.menu = .Options
+        "finishes" => s.menu = .Finishes
+        "library" => { s.entries[1].favorite = true; s.stars = ["Test Synth.fwsc"]; s.confirm = "Checkerboard.fwsc" }
+        "hub" => s.demo()
+        "icon" => { s.icon = true; s.prefs.finish = "Black"; s.prefs.library = false; s.prefs.reduceMotion = true }
+        "folded" => s.prefs.library = false
+        "keylit" => {
+            s.down[23] = true
+            s.down[15] = true
+            s.down[9] = true
+            for i in 0..4 { s.leds[14+i*7] = 1 }
+            s.leds[8] = 2
+            s.leds[13] = 2
+            s.leds[15] = 2
+            s.leds[23] = 2
+        }
+        _ => fail Error { message: "Unknown scene $name. Use --list-scenes." }
+    }
+    s
+}
+
+priv fn save_tree(s: Desktop, v: View, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    make_parent(path)?
+    let data = "{\"text\":${quote(s.status)},\"selected\":${quote(s.selected)},\"targets\":${std.json.encode(v.targets)}}\n"
+    std.sys.Fs.write_atomic(path,data)?
+}
+
+pub fn scene(args: [str]) needs { Window, Native, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Error, std.sys.IoError } {
+    if args.is_empty() { fail Error { message: SCENE_USAGE } }
+    let s = staged(args[0])?
+    s.dev = (std.sys.Env.var("FM1_DEV") ?? "") == "1"
+    let v = View {}
+    let files: Vec<str> = []
+    let snap = ""
+    let tree = ""
+    let scale: f64 = 2.0
+    let timeline: Vec<u64> = []
+    let gestures: Vec<Gesture> = []
+    let end: u64 = 0
+    let i: u64 = 1
+    while i < args.len() {
+        if i+1 >= args.len() { fail Error { message: SCENE_USAGE } }
+        let value = args[i+1]
+        match args[i] {
+            "--snap" => snap = value.clone()
+            "--firmware" => files.push(value.clone())
+            "--tree" => tree = value.clone()
+            "--tree-at" => { for t in value.split(",") { timeline.push(seconds(t)?) } }
+            "--script" => gestures = read_gestures(value)?
+            "--frames" => end = std.num.min(std.num.parse_u64(value) ?? 0,360000)*1000000000/60
+            "--width" => v.w = std.num.parse_f64(value) ?? 0.0
+            "--height" => v.h = std.num.parse_f64(value) ?? 0.0
+            "--scale" => scale = std.num.parse_f64(value) ?? 0.0
+            _ => fail Error { message: SCENE_USAGE }
+        }
+        i += 2
+    }
+    if !v.w.is_finite() || !v.h.is_finite() || !scale.is_finite() || v.w < 900.0 || v.h < 600.0 ||
+        v.w > 4096.0 || v.h > 4096.0 || scale < 0.5 || scale > 3.0 || v.w*v.h*scale*scale > 33554432.0 {
+        fail Error { message: "Invalid scene dimensions or scale" }
+    }
+    if !timeline.is_empty() && tree.is_empty() { fail Error { message: "--tree-at needs --tree" } }
+    if !files.is_empty() {
+        s.entries.clear()
+        s.queued.clear()
+        for path in files {
+            s.entries.push(Entry { path: path.clone(), name: title(path), key: path.clone() })
+        }
+        s.start(0)
+    }
+    let clock = Simulation {}
+    let fw = Firmware.boot(SYNTH,"",48000)?
+    defer fw.close()
+    s.advance_scene(mut fw,mut clock,0)?
+    paint(s,mut v,"",scale)?
+    let next: u64 = 0
+    let at: u64 = 0
+    for n in 0..timeline.len()+1 {
+        let final = n == timeline.len()
+        let target = if final { std.num.max(at,end) } else { timeline[n] }
+        if target < at { fail Error { message: "Specify --tree-at times in order" } }
+        while next < gestures.len() && (final || gestures[next].at <= target) {
+            s.advance_scene(mut fw,mut clock,gestures[next].at-at)?
+            at = gestures[next].at
+            s.tick_ui(at)
+            s.drive(mut v,gestures[next],at)?
+            s.advance_scene(mut fw,mut clock,0)?
+            paint(s,mut v,"",scale)?
+            next += 1
+        }
+        s.advance_scene(mut fw,mut clock,std.num.max(at,target)-at)?
+        at = std.num.max(at,target)
+        s.tick_ui(at)
+        s.advance_scene(mut fw,mut clock,0)?
+        if final && !snap.is_empty() { make_parent(snap)? }
+        paint(s,mut v,if final { snap.clone() } else { "" },scale)?
+        if !tree.is_empty() {
+            let path = if final { tree.clone() } else { std.path.with_extension(tree,"$n.json") ?? "$tree.$n.json" }
+            save_tree(s,v,path)?
+        }
+    }
+}

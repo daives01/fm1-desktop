@@ -1,0 +1,245 @@
+namespace fm1
+
+pub fn Desktop.release(mut s: Desktop) {
+    s.mouse = -1
+    s.dragged = -1
+    s.grab = -1
+    s.over_slot = false
+    s.down = [false; 41]
+    s.typed = [false; 41]
+    s.remote = [false; 41]
+    s.pulse = [0; 41]
+    s.dirty = true
+}
+
+pub fn Desktop.release_local(mut s: Desktop) {
+    for line in 0..LINES {
+        if s.typed[line] { s.edge(line,false,.Typing) }
+        if s.down[line] { s.edge(line,false,.Pointer) }
+    }
+    s.mouse = -1
+    s.dragged = -1
+    s.grab = -1
+    s.over_slot = false
+    s.dirty = true
+}
+
+pub fn Desktop.halt(mut s: Desktop, eject: bool) {
+    s.release()
+    s.running = false
+    s.pending = ""
+    s.recording = false
+    s.recorded = 0
+    s.status = "Stopped"
+    s.error = ""
+    s.clear_lcd = true
+    s.leds = [0; 41]
+    s.queued.push(.Stop)
+    if eject {
+        s.selected = ""
+        s.menu = .Closed
+        s.share_library()
+    }
+}
+
+pub fn Desktop.start(mut s: Desktop, index: u64) {
+    if index >= s.entries.len() { return }
+    s.release()
+    s.running = true
+    s.error = ""
+    s.notice = ""
+    s.confirm = ""
+    s.recording = false
+    s.recorded = 0
+    s.saved = ""
+    s.clear_lcd = true
+    s.leds = [0; 41]
+    s.selected = s.entries[index].key.clone()
+    s.prefs.lastFirmware = s.selected.clone()
+    s.persist = true
+    s.pending = s.entries[index].path.clone()
+    s.status = "Starting firmware…"
+    s.queued.push(.Load(s.pending.clone()))
+    if s.master != 127 { s.queued.push(.Input(Input { kind: .Master, id: s.master })) }
+    s.share_library()
+}
+
+pub fn Desktop.select_key(mut s: Desktop, key: str) {
+    for i in 0..s.entries.len() {
+        if s.entries[i].key == key { s.start(i); return }
+    }
+}
+
+pub fn Desktop.notice_for(mut s: Desktop, message: str) needs { std.sys.Clock } {
+    s.notice = message.clone()
+    s.notice_until = now() + 6000000000
+    s.dirty = true
+}
+
+priv fn take_name(title: str) -> str {
+    let name = std.bytes.Bytes.new()
+    let p: u64 = 0
+    for _ in 0..80 {
+        if p == title.len() { break }
+        let next = std.text.next_grapheme(title,p)
+        if next > 204 { break }
+        let b = title.byte(p)
+        if b < 32 || b == 127 || b == '/' || b == '\\' || b == ':' { name.push_byte('-') }
+        else { name.push_str(title[p..next]) }
+        p = next
+    }
+    let clean = std.text.trim_matches((name.to_str() ?? "").trim(),".").trim()
+    if clean.is_empty() { "FM-1" } else { clean }
+}
+
+pub fn Desktop.toggle_record(mut s: Desktop) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    if s.recording { s.queued.push(.Finish); return }
+    if !s.running { s.notice_for("Load a cartridge before recording"); return }
+    let .Some(i) = s.chosen() else { return }
+    let name = take_name(s.entries[i].name)
+    let time = std.sys.Clock.wall()
+    let stamp = std.time.format_civil(std.time.local(time) ?? std.time.utc(time), "%Y-%m-%d %H%M%S")
+    let prefix = std.path.join(s.prefs.recordFolder, "$name $stamp")
+    let path = "$prefix.wav"
+    let n: u64 = 1
+    if !s.headless {
+        while std.sys.Fs.exists(path)? {
+            n += 1
+            path = "$prefix ($n).wav"
+        }
+    }
+    let format = if s.prefs.recordFloat { Format.Float32 } else { Format.Pcm24 }
+    s.queued.push(.Record { path: move path, format, wait: s.prefs.recordWaitForSound })
+    s.error = ""
+    s.saved = ""
+    s.recorded = 0
+    s.recording = true
+    s.dirty = true
+}
+
+@derive(Copy, Eq)
+pub enum Source { Pointer, Typing }
+
+pub fn Desktop.edge(mut s: Desktop, line: u64, down: bool, source: Source) {
+    if line >= LINES { return }
+    let was = s.held(line)
+    if source == .Typing { s.typed[line] = down } else { s.down[line] = down }
+    if was != s.held(line) {
+        s.dirty = true
+        if s.running { s.queued.push(.Input(press(line,down))) }
+    }
+}
+
+pub fn Desktop.strike(mut s: Desktop, line: u64, time: u64) {
+    if line >= LINES { return }
+    if !s.held(line) && s.running { s.queued.push(.Input(press(line,true))) }
+    s.pulse[line] = time + 150000000
+    s.dirty = true
+}
+
+pub fn Desktop.tick_ui(mut s: Desktop, time: u64) {
+    if !s.notice.is_empty() && time > s.notice_until { s.notice = ""; s.dirty = true }
+    for line in 0..LINES {
+        if s.pulse[line] > 0 && time >= s.pulse[line] {
+            s.pulse[line] = 0
+            if s.running && !s.held(line) { s.queued.push(.Input(press(line,false))) }
+            s.dirty = true
+        }
+    }
+    for i in 0..8 {
+        let diff = s.goal[i]-s.angles[i]
+        if diff == 0.0 { continue }
+        if diff.abs() < 0.025 || s.prefs.reduceMotion || s.headless { s.angles[i] = s.goal[i] }
+        else { s.angles[i] += diff*0.55 }
+        s.dirty = true
+    }
+}
+
+pub fn Desktop.echo(mut s: Desktop, e: Input) {
+    if e.kind == .Master {
+        s.master = std.num.clamp(e.id,0,127)
+        s.goal[7] = (s.master.to_f64()/127.0-0.5)*4.712389
+    } else if e.kind == .Encoder && e.id >= 0 && e.id < 7 {
+        s.goal[e.id.to_u64()] += e.value.to_f64() * 0.2617993878
+    } else if e.line() is .Some(line) { s.remote[line] = e.down }
+    s.dirty = true
+}
+
+pub fn Desktop.turn(mut s: Desktop, id: i32, amount: f64) {
+    if id < 0 || id > 7 || !amount.is_finite() { return }
+    let i = id.to_u64()
+    s.wheel[i] += std.num.clamp(amount,-127.0,127.0)
+    let steps = s.wheel[i].trunc().to_i32()
+    s.wheel[i] -= steps.to_f64()
+    if steps == 0 { return }
+    let e = if id == 7 { Input { kind: .Master, id: std.num.clamp(s.master+steps,0,127) } }
+    else { Input { kind: .Encoder, id, value: steps.to_f32() } }
+    s.echo(e)
+    if s.running { s.queued.push(.Input(e)) }
+}
+
+pub fn key_line(text: str) -> Option<u64> {
+    if text == "z" { return .Some(0) }
+    if text == "x" { return .Some(1) }
+    for i in 0..LETTERS.len() {
+        if LETTERS[i] == text { return .Some(21+i) }
+    }
+    .None
+}
+
+pub fn Desktop.search(mut s: Desktop, text: str) {
+    s.query = text.replace("\n", " ").replace("\r", " ")
+    s.scroll = 0
+    s.scrolling = 0.0
+    s.dirty = true
+}
+
+@derive(Copy)
+pub struct KeyStroke { pub down: bool, pub command: bool = false, pub repeat: bool = false }
+
+pub fn Desktop.keyboard(mut s: Desktop, key: str, stroke: KeyStroke)
+    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.text.lower(key)
+    let KeyStroke { down, command: cmd, repeat } = stroke
+    if !down {
+        if key_line(text) is .Some(line) { s.edge(line,false,.Typing) }
+        return
+    }
+    if cmd {
+        if repeat { return }
+        match text {
+            "r" => s.toggle_record()?
+            "f" => { s.menu = .Closed; s.searching = true; s.prefs.library = true; s.dirty = true }
+            "b" => { s.prefs.library = !s.prefs.library; s.searching = false; s.persist = true; s.dirty = true }
+            _ => {}
+        }
+        return
+    }
+    if key == "Escape" {
+        if s.menu == .Finishes { s.menu = .Options }
+        else if s.menu != .Closed { s.menu = .Closed }
+        else if s.searching { s.searching = false; s.search("") }
+        else if !s.confirm.is_empty() { s.confirm = "" }
+        else { s.focused = -1; s.release(); s.queued.push(.Panic) }
+        s.dirty = true
+        return
+    }
+    if s.searching {
+        if key == "Backspace" {
+            if s.query.len() > 0 {
+                let end = std.text.prev_grapheme(s.query,s.query.len())
+                let next = s.query[0..end].clone()
+                s.search(next)
+            }
+        } else if key == "Return" || key == "Tab" { s.searching = false; s.dirty = true }
+        else if std.text.grapheme_count(key) == 1 && s.query.len() < 240 { s.search("${s.query}$key") }
+        return
+    }
+    if key == "Tab" { s.focused = (s.focused+1)%8; s.dirty = true; return }
+    if key == "Up" || key == "Down" { s.turn(s.focused,if key == "Up" { 1.0 } else { -1.0 }); return }
+    if repeat { return }
+    for i in 0..DIGITS.len() {
+        if key == "${i+1}" { s.focused = DIGITS[i]; s.dirty = true; return }
+    }
+    if key_line(text) is .Some(line) { s.edge(line,true,.Typing) }
+}

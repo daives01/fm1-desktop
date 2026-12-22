@@ -1,0 +1,78 @@
+namespace fm1
+
+pub enum Command {
+    Load { path: str }
+    Stop
+    Panic
+    Input { event: Input }
+    Record { path: str, format: Format, wait: bool }
+    Finish
+    Library { names: str, current: i32 }
+    Trace { enabled: bool }
+}
+
+pub struct Updates {
+    pub mirror: Mirror = Mirror {}
+    pub panic: bool = false
+    pub screen: Vec<u16> = []
+    pub leds: [u8; 41] = [0; 41]
+    pub lights: bool = false
+    pub loaded: str = ""
+    pub status: str = ""
+    pub error: str = ""
+    pub saved: str = ""
+    pub record_done: bool = false
+    pub record_ms: u64 = 0
+    pub active: bool = false
+    pub hosted: bool = false
+    pub selection: i32 = -1
+    pub cuts: u64 = 0
+    pub peak: f32 = 0.0
+    pub p95: str = ""
+    pub blocks: u64 = 0
+    pub played: u64 = 0
+    pub rate: u32 = 48000
+    pub echoes: Vec<Input> = []
+    pub reset: bool = false
+    pub port: str = ""
+    pub protocol: u8 = 0
+    pub latency: u64 = 0
+    pub receiver: [u32;10] = [0;10]
+    pub shown: u64 = 0
+    pub sent: u64 = 0
+    pub resyncs: u64 = 0
+}
+
+pub struct Mirror {
+    pub screen: Vec<u16> = []
+    pub leds: [u8; 41] = [0; 41]
+    pub enabled: bool = true
+    pub running: bool = false
+    pub hosted: bool = false
+}
+
+
+pub fn post(commands: std.sync.Channel<Command>, updates: Mutex<Updates>, move command: Command) {
+    if commands.try_send(move command).is_err() { updates.with { mut u => u.panic = true } }
+}
+
+pub fn status(updates: Mutex<Updates>, text: str) {
+    updates.with { mut u => u.status = text.clone() }
+}
+
+pub fn fault(updates: Mutex<Updates>, text: str) {
+    updates.with { mut u => u.error = text.clone() }
+}
+
+pub fn publish(updates: Mutex<Updates>, fw: Firmware, changed: bool) needs { Audio } {
+    if changed { Audio.screen(fw.screen) }
+    updates.with { mut u =>
+        if changed {
+            u.screen = fw.screen.clone()
+            u.mirror.screen = fw.screen.clone()
+        }
+        if fw.leds != u.leds { u.lights = true; u.leds = fw.leds }
+        u.mirror.running = true
+        u.mirror.leds = fw.leds
+    }
+}

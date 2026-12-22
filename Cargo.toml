@@ -6,7 +6,7 @@ license = "GPL-3.0-or-later"
 rust-version = "1.99.1"
 
 [workspace]
-members = ["crates/bridge", "crates/au"]
+members = ["crates/bridge", "crates/au", "crates/platform"]
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

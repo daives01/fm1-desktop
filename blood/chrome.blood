@@ -1,0 +1,105 @@
+namespace fm1
+
+priv fn draw_sidebar(s: Desktop, mut v: View) needs { Window } {
+    let w = s.sidebar()
+    if w == 0.0 { return }
+    box_at(0.0,0.0,w,v.h).fill(0.0,PANEL)
+    let search = box_at(12.0,48.0,w-24.0,30.0)
+    search.fill(7.0,0x121214)
+    search.edge(7.0,if s.searching { 0xf07851 } else { 0xffffff },if s.searching { 0.8 } else { 0.07 },1.0)
+    let hint = if s.hub { "Search Firmware Hub" }
+    else if s.entries.is_empty() { "Search cartridges" }
+    else if s.entries.len() == 1 { "Search 1 cartridge" }
+    else { "Search ${s.entries.len()} cartridges" }
+    let value = if s.query.is_empty() { hint.clone() } else { s.query.clone() }
+    search.inset(8.0).text(value,13.0,0.16,if s.query.is_empty() { MUTED } else { LOUD },0)
+    v.hit(search,"search",hint,-1)
+    if !s.query.is_empty() { v.button(box_at(w-40.0,52.0,22.0,22.0),"clear","×",-1,MUTED) }
+    if s.hub { draw_browser(s,mut v); return }
+    let y: f64 = 90.0
+    let skip = s.scroll
+    for i in s.visible() {
+        let e = s.entries[i]
+        if skip > 0 { skip -= 1; continue }
+        if y+30.0 > v.h-62.0 { break }
+        let row = box_at(12.0,y,w-24.0,30.0)
+        let key = "firmware-$i"
+        let over = v.hover == key || v.hover == "delete-$i" || v.hover == "star-$i"
+        let selected = s.selected == e.key
+        if selected || over { row.fill(7.0,if over { 0x343337 } else { 0x2b2a2d }) }
+        if s.confirm == e.key {
+            box_at(20.0,y,w-143.0,30.0).text("Delete ${e.name}?",12.0,0.14,LOUD,0)
+            v.button(box_at(w-126.0,y+2.0,54.0,26.0),"yes-$i","Delete",i.to_i32(),FAULT)
+            v.button(box_at(w-68.0,y+2.0,54.0,26.0),"cancel","Cancel",-1,MUTED)
+        } else {
+            v.hit(row,key,e.name,i.to_i32())
+            box_at(22.0,y+11.0,8.0,8.0).fill(2.0,stripe(e.name))
+            box_at(40.0,y,w-116.0,30.0).text(e.name,13.0,if selected { 0.35 } else { 0.12 },if selected { LOUD } else { 0xd2cdca },0)
+            if over || e.favorite {
+                let star = box_at(w-65.0,y+2.0,24.0,26.0)
+                star.text(if e.favorite { "★" } else { "☆" },15.0,0.1,if e.favorite { AMBER } else { MUTED },1)
+                v.hit(star,"star-$i","Favorite ${e.name}",i.to_i32())
+            }
+            if over {
+                let del = box_at(w-40.0,y+2.0,24.0,26.0)
+                del.text("×",17.0,0.1,MUTED,1)
+                v.hit(del,"delete-$i","Delete ${e.name}",i.to_i32())
+            } else if selected || e.update {
+                box_at(w-28.0,y+12.0,6.0,6.0).fill(3.0,if selected && s.running { GREEN } else { AMBER })
+            }
+        }
+        y += 31.0
+    }
+    if y < v.h-85.0 {
+        let more = box_at(12.0,y,w-24.0,30.0)
+        more.text("   ⊞    Get more firmware…",13.0,0.14,MUTED,0)
+        v.hit(more,"more","Get more firmware",-1)
+    }
+    Window.line(0.0,v.h-54.0,w,v.h-54.0,1.0,0xffffff,0.06)
+    v.button(box_at(12.0,v.h-42.0,114.0,30.0),"import","＋  Import",-1,LOUD)
+    v.button(box_at(134.0,v.h-42.0,114.0,30.0),"hub","⊞  Firmware Hub",-1,LOUD)
+}
+
+pub fn paint(s: Desktop, mut v: View, dest: str, density: f64) needs { Window } fails { Error } {
+    if Window.begin(v.w,v.h,density) == 0 { fail Error { message: "Could not create drawing context" } }
+    v.targets.clear()
+    box_at(0.0,0.0,v.w,v.h).gradient(0.0,0x29282b,0x201f23)
+    draw_device(s,mut v)
+    if s.icon {
+        if Window.end(dest) == 0 { fail Error { message: "Could not render $dest" } }
+        return
+    }
+    draw_sidebar(s,mut v)
+    let side = s.sidebar()
+    let toggle = box_at(if side > 0.0 { side-42.0 } else { 88.0 },11.0,32.0,26.0)
+    toggle.inset(7.0).edge(2.0,MUTED,1.0,1.0)
+    Window.line(toggle.x+13.0,18.0,toggle.x+13.0,30.0,1.0,MUTED,1.0)
+    v.hit(toggle,"library-toggle","Toggle library",-1)
+    let top = box_at(v.w-148.0,9.0,100.0,30.0)
+    let seconds = s.recorded/1000%60
+    let tail = if seconds < 10 { "0$seconds" } else { "$seconds" }
+    let timer = if s.recording { if s.recorded == 0 { "Armed" } else { "${s.recorded/60000}:$tail" } } else { "Record" }
+    top.text(timer,13.0,0.33,LOUD,1)
+    let dot = box_at(top.x+7.0,top.y+10.0,10.0,10.0)
+    if s.recording { dot.fill(5.0,0xff422c) } else { dot.edge(5.0,0xff422c,1.0,1.5) }
+    v.hit(top,"record","Record",-1)
+    let menu = box_at(v.w-39.0,8.0,34.0,32.0)
+    menu.text("•••",13.0,0.3,if s.latest.is_empty() { MUTED } else { AMBER },1)
+    v.hit(menu,"options","Options",-1)
+    let label = if !s.error.is_empty() { s.error.clone() } else if !s.notice.is_empty() { s.notice.clone() } else { s.status.clone() }
+    let link = if s.protocol > 0 { "   ·   FM-1 Link v${s.protocol}" } else { "" }
+    let extra = if s.dev { "   ·   ${s.blocks} blocks   ·   ${s.cuts} cuts" } else { "" }
+    let detail = if s.error.is_empty() && s.notice.is_empty() { "$label$link$extra" } else { label.clone() }
+    box_at(side+18.0,v.h-42.0,v.w-side-210.0,30.0).text(detail,12.0,0.12,if s.error.is_empty() { MUTED } else { FAULT },0)
+    if s.dev {
+        let x = if s.saved.is_empty() || s.recording { v.w-265.0 } else { v.w-409.0 }
+        v.button(box_at(x,9.0,109.0,30.0),"metrics","Diagnostics",-1,AMBER)
+    }
+    if !s.saved.is_empty() && !s.recording {
+        v.button(box_at(v.w-293.0,9.0,140.0,30.0),"saved","Show recording ↗",-1,GREEN)
+    }
+    if s.running { v.button(box_at(v.w-144.0,v.h-42.0,130.0,30.0),"stop-session","Stop firmware",-1,LOUD) }
+    else if !s.selected.is_empty() { v.button(box_at(v.w-144.0,v.h-42.0,130.0,30.0),"restart","Start firmware",-1,LOUD) }
+    draw_overlays(s,mut v)
+    if Window.end(dest) == 0 { fail Error { message: "Could not render $dest" } }
+}

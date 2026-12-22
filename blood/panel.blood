@@ -1,0 +1,113 @@
+namespace fm1
+
+pub const BUTTONS: [i32; 14] = [7, 8, 10, 11, 12, 13, 15, 1, 16, 2, 14, 0, 23, 21]
+pub const ENCODERS: [i32; 7] = [4, 5, 0, 1, 2, 3, 6]
+pub const LINES: u64 = 41
+pub const VELOCITY: f32 = 100.0 / 127.0
+priv const HOLD: u64 = 30 * 240000
+
+@derive(Copy, Eq)
+pub enum Kind { Key, Button, Encoder, Midi, Master }
+
+@derive(Copy)
+pub struct Input {
+    pub kind: Kind
+    pub id: i32 = 0
+    pub down: bool = true
+    pub value: f32 = VELOCITY
+    pub midi: [u8; 3] = [0; 3]
+}
+
+pub fn press(line: u64, down: bool) -> Input {
+    if line < 14 { return Input { kind: .Button, id: BUTTONS[line], down } }
+    Input { kind: .Key, id: (line - 14).to_i32(), down }
+}
+
+pub fn midi(a: u8, b: u8, c: u8) -> Input {
+    Input { kind: .Midi, midi: [a, b, c] }
+}
+
+pub fn midi_len(status: u8) -> u64 {
+    if status < 128 { return 0 }
+    if status < 192 || (status >= 224 && status < 240) || status == 242 { return 3 }
+    if status < 224 || status == 241 || status == 243 { return 2 }
+    if status >= 244 { return 1 }
+    0
+}
+
+pub fn lookup(ids: [i32], id: i32) -> Option<u64> {
+    for i in 0..ids.len() {
+        if ids[i] == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Input.line(e: Input) -> Option<u64> {
+    match e.kind {
+        .Key if e.id >= 0 && e.id < 27 => .Some(e.id.to_u64() + 14)
+        .Button => lookup(BUTTONS, e.id)
+        .Encoder => lookup(ENCODERS, e.id)
+        _ => .None
+    }
+}
+
+pub struct Panel {
+    free: [u64; 41] = [0; 41]
+    last: [bool; 41] = [false; 41]
+    turns: [f32; 7] = [0.0; 7]
+}
+
+priv fn Panel.edge(mut p: Panel, line: u64, down: bool, now: u64) -> Option<u64> {
+    let at = std.num.max(p.free[line], now)
+    if p.last[line] == down || (down && at - now > 2 * HOLD) { return .None }
+    p.last[line] = down
+    p.free[line] = at + HOLD
+    .Some(at)
+}
+
+priv fn Panel.turn(mut p: Panel, index: u64, steps: f32) -> i32 {
+    if !steps.is_finite() { return 0 }
+    let total = p.turns[index] + steps
+    let clicks = total.trunc()
+    p.turns[index] = total - clicks
+    clicks.to_i32_sat()
+}
+
+pub fn Panel.apply(mut p: Panel, e: Input) needs { Native } {
+    match e.kind {
+        .Midi => {
+            for i in 0..midi_len(e.midi[0]) { Native.action(4, e.midi[i], 0, 0) }
+        }
+        .Master => Native.action(3, 4, std.num.clamp(e.id, 0, 127) * 1023 / 127, 0)
+        .Encoder => {
+            let .Some(index) = e.line() else { return }
+            let clicks = p.turn(index, e.value)
+            if clicks != 0 { Native.action(2, index.to_u8(), clicks, 0) }
+        }
+        _ => {
+            let .Some(line) = e.line() else { return }
+            if e.kind == .Key && e.down {
+                let vel = std.num.clamp((e.value * 127.0).round(), 1.0, 127.0)
+                Native.action(1, vel.to_u8(), 0, 0)
+            }
+            if p.edge(line, e.down, Native.cycles()) is .Some(at) {
+                Native.action(0, line.to_u8(), if e.down { 1 } else { 0 }, at)
+            }
+        }
+    }
+}
+
+test "all panel lines round-trip and rapid reversals respect the minimum hold" {
+    for line in 0..LINES { assert press(line, true).line() == .Some(line) }
+    let p = Panel {}
+    assert p.edge(40, true, 2) == .Some(2)
+    assert p.edge(40, true, 3).is_none()
+    assert p.edge(40, false, 4) == .Some(HOLD + 2)
+    assert p.edge(40, true, 5) == .Some(2 * HOLD + 2)
+    assert p.edge(40, false, 6) == .Some(3 * HOLD + 2)
+    assert p.edge(40, true, 7).is_none()
+    assert p.turn(0, 0.75) == 0
+    assert p.turn(0, 0.5) == 1
+    assert p.turn(0, -1.25) == -1
+    assert midi_len(0x90) == 3 && midi_len(0xc0) == 2 && midi_len(0xf8) == 1
+}

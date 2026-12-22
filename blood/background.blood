@@ -1,0 +1,160 @@
+namespace fm1
+
+pub const VERSION: str = "0.1.1"
+pub const RELEASES: str = "https://github.com/daives01/fm1-desktop/releases/"
+priv const LATEST: str = "https://api.github.com/repos/daives01/fm1-desktop/releases/latest"
+
+pub struct Job { pub op: str, pub dev: bool = false }
+
+pub struct Response {
+    pub id: str
+    pub error: str = ""
+    pub installed: str = ""
+    pub catalog: Vec<Item> = []
+    pub version: str = ""
+    pub url: str = ""
+}
+
+pub fn version_parts(value: str) -> Option<[u64;3]> {
+    let head = value.split("-")[0].split("+")[0].clone()
+    let parts = head.split(".")
+    if parts.len() != 3 { return .None }
+    let v: [u64;3] = [0;3]
+    for i in 0..3 {
+        let n: Option<u64> = try std.num.parse_u64(parts[i])
+        let .Some(x) = n else { return .None }
+        v[i] = x
+    }
+    .Some(v)
+}
+
+pub fn newer(tag: str) -> bool {
+    let .Some(a) = version_parts(tag) else { return false }
+    let .Some(b) = version_parts(VERSION) else { return false }
+    for i in 0..3 { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+priv fn update_info(home: str, jobs: std.sync.Channel<Job>) -> Response
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error, std.sys.IoError } {
+    let path = std.path.join(home,"Update.json")
+    let fresh = !stale(path)
+    let data = if fresh {
+        std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded(path,1048576)?)
+    } else { fetch_with(LATEST,1048576,{ => jobs.is_closed() })? }
+    let doc = std.json.Cursor.new(data)
+    let tag = doc.str_or("tag_name","") ?? ""
+    let url = doc.str_or("html_url","") ?? ""
+    let version = if tag.starts_with("v") { tag[1..tag.len()].clone() } else { tag.clone() }
+    if !url.starts_with(RELEASES) || version_parts(version).is_none() {
+        fail Error { message: "Unexpected release metadata" }
+    }
+    if !fresh {
+        make_parent(path)?
+        std.sys.Fs.write_atomic(path,"{\"tag_name\":${quote(tag)},\"html_url\":${quote(url)}}")?
+    }
+    Response { id: ":release", version: move version, url: move url }
+}
+
+priv fn obtain(home: str, op: str, dev: bool, jobs: std.sync.Channel<Job>) -> Response
+    needs { Native, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    if op == ":release" { return update_info(home,jobs)? }
+    let items = load_catalog(home)
+    if op == ":refresh" || items.is_empty() || (op == ":starter" && stale(hub_path(home,"catalog.json"))) {
+        items = refresh_with(home,{ => jobs.is_closed() })?
+    }
+    if op == ":update" {
+        let current = installed(home)
+        for item in items {
+            if jobs.is_closed() { break }
+            if item.status(current) == "update" { download(home,item,dev,{ => jobs.is_closed() })? }
+        }
+    } else if op != ":refresh" {
+        let id = if op == ":starter" { "sloop" } else { op.clone() }
+        let index = find_item(items,id)?
+        download(home,items[index],dev,{ => jobs.is_closed() })?
+        return Response { id: op.clone(), installed: move id, catalog: move items }
+    }
+    Response { id: op.clone(), catalog: move items }
+}
+
+pub fn background(home: str, jobs: std.sync.Channel<Job>, replies: std.sync.Channel<Response>)
+    needs { Native, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    while !jobs.is_closed() {
+        let .Ok(job) = try jobs.recv() else { break }
+        if jobs.is_closed() { break }
+        let op = job.op
+        let report = job.dev && op == ":release"
+        let fetched = report && stale(std.path.join(home,"Update.json"))
+        let result = obtain(home,op,job.dev,jobs) catch {
+            Error { message } => Response { id: op.clone(), error: message.clone() }
+            std.sys.IoError { kind, path } => Response { id: op.clone(), error: "$path: ${kind.message()}" }
+        }
+        if report {
+            let url = if result.version.is_empty() { "null" } else { quote(result.version) }
+            let error = if result.error.is_empty() { "null" } else { quote(result.error) }
+            app_event(home,"update","\"current\":\"$VERSION\",\"latest\":$url,\"fetched\":$fetched,\"ok\":${result.error.is_empty()},\"error\":$error")
+        }
+        if replies.try_send(move result).is_err() { break }
+    }
+}
+
+pub fn Desktop.received(mut s: Desktop, move result: Response) needs { std.sys.Fs, std.sys.Clock } {
+    if result.id == ":release" {
+        if newer(result.version) { s.latest = result.version.clone(); s.release_link = result.url.clone(); s.dirty = true }
+        return
+    }
+    s.busy = ""
+    if !result.error.is_empty() {
+        s.error = result.error.clone()
+        if result.id == ":starter" { s.browse(true) }
+        if result.id == ":update" { s.reload() }
+    } else {
+        s.items = move result.catalog
+        s.reindex()
+        s.reload()
+        if !result.installed.is_empty() {
+            if result.id != ":starter" || s.selected.is_empty() {
+                s.browse(false)
+                s.select_key(result.installed)
+            }
+        } else if result.id == ":update" {
+            s.notice_for("Cartridges updated")
+        }
+    }
+    s.dirty = true
+}
+
+pub fn Desktop.restore(mut s: Desktop) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    s.prefs = read_prefs(s.home)
+    s.items = load_catalog(s.home)
+    s.reindex()
+    s.reload()
+    let last = s.prefs.lastFirmware.clone()
+    s.select_key(last)
+    if s.entries.is_empty() && !s.prefs.starterOffered {
+        s.prefs.starterOffered = true
+        s.persist = true
+        s.enqueue(":starter")
+        s.status = "Getting SLOOP from The Firmware Hub…"
+    } else if stale(hub_path(s.home,"catalog.json")) { s.enqueue(":refresh") }
+}
+
+pub fn Desktop.save_preferences(mut s: Desktop) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if !s.persist || s.headless { return }
+    s.persist = false
+    let path = std.path.join(s.home,"Interface.json")
+    let values: Map<str,std.json.Value> = Map.new()
+    if std.sys.Fs.exists(path)? {
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path,1048576)?
+        let parsed = try std.json.decode<Map<str,std.json.Value>>(data.to_str() ?? "")
+        let .Ok(previous) = move parsed else { fail Error { message: "Could not read Interface.json. Preferences were left alone." } }
+        values = move previous
+    }
+    let prefs = std.json.decode<Map<str,std.json.Value>>(std.json.encode(s.prefs)) ?? Map.new()
+    for key in prefs.keys_view() {
+        if prefs.get_view(key) is .Some(value) { values.insert(key.clone(),value.to_owned()) }
+    }
+    make_parent(path)?
+    std.sys.Fs.write_atomic(path,std.json.encode(values))?
+}

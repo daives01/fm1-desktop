@@ -1,0 +1,138 @@
+namespace fm1
+
+pub const UNKNOWN: u32 = 65536
+
+pub fn difference(model: [u32], target: [u16], cursor: u64) -> u64 {
+    for i in cursor..PIXELS { if model[i] != target[i].to_u32() { return i } }
+    for i in 0..cursor { if model[i] != target[i].to_u32() { return i } }
+    PIXELS
+}
+
+priv fn slot(pixel: u16) -> u64 {
+    let p = pixel.to_u64()
+    ((p >> 11)*3 + ((p >> 5) & 63)*5 + (p & 31)*7) & 63
+}
+
+priv fn matching(model: [u32], target: [u16], start: u64, last: u16, above: bool) -> u64 {
+    if above && start < SIDE { return 0 }
+    let end = start
+    for i in start..PIXELS {
+        if i >= end + 4 { break }
+        let wanted = target[i].to_u32()
+        if above {
+            let source = i - SIDE
+            let known = if source < start { model[source] } else { target[source].to_u32() }
+            if known != wanted { break }
+        } else if wanted != last.to_u32() { break }
+        if model[i] != wanted { end = i + 1 }
+    }
+    end - start
+}
+
+priv fn repeat_op(mut data: std.bytes.Bytes, code: u8, count: u64) {
+    let limit: u64 = if code == 2 { 32 } else { 64 }
+    if count <= limit {
+        let base: u8 = if code == 2 { 192 } else { code * 64 }
+        data.push_byte(base + (count-1).to_u8())
+    } else {
+        data.push_byte(240 + code)
+        data.push_u16_be((count-1).to_u16())
+    }
+}
+
+pub struct Patch {
+    pub start: u64
+    pub end: u64
+    pub data: std.bytes.Bytes
+}
+
+pub fn compress(mut model: [u32], target: [u16], start: u64, budget: u64) -> Patch {
+    let out = std.bytes.Bytes.with_capacity(budget)
+    let slots: [u16; 64] = [0; 64]
+    let last: u16 = 0
+    let at = start
+    while at < PIXELS && out.len() + 33 <= budget {
+        let to = at
+        while to < PIXELS && model[to] == target[to].to_u32() { to += 1 }
+        if to == PIXELS { break }
+        let skip = to - at
+        let run = matching(model, target, at, last, false)
+        let above = matching(model, target, at, last, true)
+        let count: u64 = 0
+        if skip > 0 && (skip >= 3 || (run < skip && above < skip)) {
+            repeat_op(mut out, 0, skip)
+            at += skip
+            continue
+        } else if run > 0 && run >= above {
+            repeat_op(mut out, 1, run)
+            count = run
+        } else if above > 0 {
+            repeat_op(mut out, 2, above)
+            count = above
+        } else if slots[slot(target[at])] == target[at] {
+            last = target[at]
+            out.push_byte(128 + slot(last).to_u8())
+            count = 1
+        } else {
+            while count < 16 && at + count < PIXELS {
+                let i = at + count
+                let color = target[i]
+                let index = slot(color)
+                if count != 0 && (slots[index] == color || last == color || model[i] == color.to_u32()) { break }
+                slots[index] = color
+                last = color
+                count += 1
+            }
+            out.push_byte(224 + (count - 1).to_u8())
+            for i in at..at+count { out.push_u16_le(target[i]) }
+        }
+        for i in at..at+count { model[i] = target[i].to_u32() }
+        at += count
+    }
+    Patch { start, end: at, data: move out }
+}
+
+pub fn expand(mut panel: [u16], start: u64, data: [u8]) -> bool {
+    let slots: [u16; 64] = [0; 64]
+    let last: u16 = 0
+    let at = start
+    let pos: u64 = 0
+    while pos < data.len() {
+        let op = data[pos]
+        pos += 1
+        let kind: u8 = 0
+        let count: u64 = 1
+        if op < 128 {
+            kind = op >> 6
+            count = (op & 63).to_u64() + 1
+        } else if op < 192 {
+            last = slots[(op & 63).to_u64()]
+            kind = 1
+        } else if op < 224 {
+            kind = 2
+            count = (op & 31).to_u64() + 1
+        } else if op < 240 {
+            kind = 3
+            count = (op & 15).to_u64() + 1
+        } else if op <= 242 && pos + 2 <= data.len() {
+            kind = op - 240
+            count = data[pos].to_u64() * 256 + data[pos+1].to_u64() + 1
+            pos += 2
+        } else { return false }
+        if at > panel.len() || count > panel.len()-at { return false }
+        if kind == 2 && at < SIDE { return false }
+        if kind == 3 && count * 2 > data.len()-pos { return false }
+        for i in at..at+count {
+            if kind == 1 { panel[i] = last }
+            else if kind == 2 { panel[i] = panel[i-SIDE] }
+            else if kind == 3 {
+                last = data[pos].to_u16() | (data[pos+1].to_u16() << 8)
+                slots[slot(last)] = last
+                panel[i] = last
+                pos += 2
+            }
+        }
+        at += count
+    }
+    true
+}

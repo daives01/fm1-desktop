@@ -1,0 +1,123 @@
+namespace fm1
+
+test "pointer and typing share panel edges and release while typing in search" {
+    provide { std.sys.Host, Window } {
+        let s = staged("fixture")?
+        s.queued.clear()
+        let v = View {}
+        v.hit(box_at(0.0,0.0,30.0,60.0),"note-7","Middle C",21)
+        v.hit(box_at(40.0,0.0,30.0,60.0),"note-9","D",23)
+        s.pointer(mut v,2,10.0,10.0,0.0,0)?
+        s.keyboard("a",KeyStroke { down: true, command: false })?
+        s.pointer(mut v,4,35.0,10.0,0.0,0)?
+        assert s.held(21) && s.queued.len() == 1
+        s.pointer(mut v,4,43.0,10.0,0.0,0)?
+        assert s.held(23) && s.queued.len() == 2
+        s.pointer(mut v,3,43.0,10.0,0.0,0)?
+        s.keyboard("f",KeyStroke { down: true, command: true })?
+        s.keyboard("a",KeyStroke { down: false, command: false })?
+        assert !s.held(21) && !s.held(23) && s.queued.len() == 4
+        s.keyboard("é",KeyStroke { down: true, command: false })?
+        assert s.query == "é" && s.queued.len() == 4
+        s.keyboard("Backspace",KeyStroke { down: true, command: false })?
+        s.keyboard("Escape",KeyStroke { down: true, command: false })?
+        s.keyboard("6",KeyStroke { down: true, command: false })?
+        s.keyboard("Down",KeyStroke { down: true, command: false })?
+        let .Input { event } = s.queued[4] else { fail Error { message: "Missing encoder event" } }
+        assert event.kind == .Encoder && event.id == 6 && event.value == -1.0
+    }
+}
+
+test "desktop resumes an import and switches on an AU request without opening devices" {
+    provide { std.sys.Host, Native, Audio, Window, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("fm1-desktop-blood")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path().clone()
+        let a = dir.join("a.fwsc")?
+        let b = dir.join("b.fwsc")?
+        std.sys.write_text(a,SYNTH)?
+        std.sys.write_text(b,CHECKER)?
+        let path = import_file(home,a)?
+        let _ = import_file(home,b)?
+        let key = std.path.file_name(path)?
+        let prefs = dir.join("Interface.json")?
+        std.sys.write_text(prefs,"{\"futureOption\":42,\"finish\":\"Purple\",\"lastFirmware\":${quote(key)},\"recordFolder\":${quote(home)}}")?
+        std.sys.Fs.make_dir_all(dir.join("Hub")?)?
+        std.sys.write_text(dir.join("Hub/catalog.json")?,r#"{"firmwares":[]}"#)?
+        std.sys.write_text(dir.join("Update.json")?,r#"{"tag_name":"v0.2.0","html_url":"https://github.com/daives01/fm1-desktop/releases/tag/v0.2.0"}"#)?
+        let s = Desktop { home: home.clone() }
+        s.restore()
+        assert s.selected == key && s.finish() == 5 && s.request.is_empty()
+        let commands = std.sync.Channel.new<Command>(2048)
+        let jobs = std.sync.Channel.new<Job>(4)
+        let replies = std.sync.Channel.new<Response>(4)
+        let bus = Mutex.new(Updates {})
+        defer std.sync.Channel.release(move commands)
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move replies)
+        defer { let _ = Mutex.into_inner(move bus) }
+        scope {
+            let player = fork { worker(commands,bus,home,Mode.Silent,false,"") }
+            let downloads = fork { background(home,jobs,replies) }
+            defer std.tasks.Task.join_ok(move downloads)
+            defer std.tasks.Task.join_ok(move player)
+            defer jobs.close()
+            defer commands.close()
+            assert jobs.try_send(Job { op: ":release", dev: s.dev }).is_ok()
+            s.flush(commands,bus)
+            let limit = now()+4000000000
+            while now() < limit && (s.latest.is_empty() || s.status != "Firmware loaded") {
+                s.collect(bus)
+                if replies.try_recv() is .Ok(r) { s.received(move r) }
+                std.sys.Clock.sleep(std.time.nanos(1000000))
+            }
+            assert s.latest == "0.2.0" && s.error.is_empty() && s.status == "Firmware loaded"
+            s.keyboard("r",KeyStroke { down: true, command: true })?
+            s.keyboard("w",KeyStroke { down: true, command: false })?
+            s.flush(commands,bus)
+            while now() < limit && s.recorded < 50 {
+                s.collect(bus)
+                std.sys.Clock.sleep(std.time.nanos(1000000))
+            }
+            assert s.recording && s.recorded >= 50
+            bus.with { mut u => u.selection = 1 }
+            s.collect(bus)
+            s.flush(commands,bus)
+            while now() < limit && (s.saved.is_empty() || !s.pending.is_empty() || s.status != "Firmware loaded") {
+                s.collect(bus)
+                std.sys.Clock.sleep(std.time.nanos(1000000))
+            }
+            assert s.chosen() == .Some(1) && !s.recording && !s.held(22)
+            assert !s.saved.is_empty() && std.sys.Fs.read(s.saved)?.len() > 44
+            assert s.status == "Firmware loaded" && s.error.is_empty()
+        }
+        assert read_prefs(home).lastFirmware == s.entries[1].key
+        let result = std.sys.Fs.read_text(prefs)?
+        assert std.json.Cursor.new(result).u64_or("futureOption",0)? == 42
+    }
+}
+
+test "Hub hash mismatch and corrupt metadata leave installed firmware untouched" {
+    provide { std.sys.Host, Native } {
+        let dir = std.r#test.TempDir.with_prefix("fm1-blood-hub")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path().clone()
+        let s = staged("hub")?
+        let item = s.items[0].clone()
+        item.size = SYNTH.len()
+        item.sha256 = sha256(SYNTH)
+        install(home,item,SYNTH)?
+        assert installed(home).contains(item.id)
+        item.size = CHECKER.len()
+        let bad: Option<()> = try install(home,item,CHECKER)
+        assert bad.is_none()
+        let path = hub_file(home,item.id)
+        assert std.sys.Fs.read_text(path)? == SYNTH
+        std.sys.write_text(hub_path(home,"installed.json"),"{")?
+        item.sha256 = sha256(CHECKER)
+        let corrupt: Option<()> = try install(home,item,CHECKER)
+        let removed: Option<()> = try remove_hub(home,item.id)
+        assert corrupt.is_none() && removed.is_none() && std.sys.Fs.read_text(path)? == SYNTH
+        assert !safe_id("../Hub") && !safe_id(".") && !safe_id("a/b")
+    }
+}

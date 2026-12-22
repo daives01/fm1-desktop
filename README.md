@@ -2,11 +2,13 @@
 
 # FM-1 Desktop
 
-An Apple Silicon macOS player for FM-1 firmware: the native `.fwsc` packages the hardware itself runs, on the embedded fm1-emu emulator. It runs firmware and audio on the Mac, mirrors the screen to an FM-1 running SLOOP Desktop (still a full SLOOP groovebox on its own) so the device is its panel, keys, knobs and lights, and plays inside MainStage and Logic through an Audio Unit. The native window uses Rune and Metal. See [the compatibility and benchmark notes](docs/COMPATIBILITY.md).
+This branch builds FM-1 Desktop for Apple Silicon in [Blood](https://blood-lang.org). Open a hardware `.fwsc` cartridge, play it on the Mac, mirror its screen and lights to an FM-1 running SLOOP Desktop, or use the bundled Audio Unit in Logic or MainStage.
+
+Blood runs the desktop UI, session engine, audio scheduling, recording, MIDI routing, mirror protocol, library, Firmware Hub, and CLI. AppKit and Core Graphics draw the panel. A Rust static library connects the existing fm1-emu emulator, CoreAudio, CoreMIDI, and the Audio Unit bridge. The web player and Audio Unit retain their existing implementations. See [the Blood port](blood/README.md) for the source layout and verification steps.
 
 ## Run
 
-Open `dist/FM-1 Desktop.app` after packaging. On the first launch with an empty library the app gets SLOOP from the Firmware Hub and inserts it (once: delete it and it stays gone). Import a `.fwsc` using **Import firmware…**, or drop it in the window. Click any item in the library to boot it. **Stop firmware** stops sound and saves the session. Click the same item to restart it.
+Open `dist/blood/FM-1 Desktop.app` after packaging. Quit any other instance before playing. Both builds share the library, saves, and Audio Unit connection. On the first launch with an empty library the app gets SLOOP from the Firmware Hub and inserts it (once: delete it and it stays gone). Import a `.fwsc` using **Import firmware…**, or drop it in the window. Click any item in the library to boot it. **Stop firmware** stops sound and saves the session. Click the same item to restart it.
 
 **Hub** in the library footer opens the Firmware Hub: a searchable list of FM-1 packages from `https://thefirmwarehub.com/catalog.json` (CC BY 4.0, attributed in the panel), sorted by installs. **Get** downloads and verifies a package into `Hub/` in the data folder, **Update** replaces it and **Update all** updates every installed package. Saves follow the Hub id, so updates keep them. The catalog is cached and refreshed at launch when over a day old, or with **Refresh**. The same works from a shell: `fm1-desktop hub list [QUERY]`, `hub get ID...`, `hub update`, `hub refresh`. Downloads use `/usr/bin/curl` over HTTPS only.
 
@@ -17,20 +19,20 @@ Open `dist/FM-1 Desktop.app` after packaging. On the first launch with an empty 
 
 ### Build and package
 
-Install Apple's Command Line Tools and Rust 1.99.1 or newer on Apple Silicon. The first build fetches locked dependencies. Subsequent builds work offline with a populated Cargo cache.
+Use Apple Silicon, the Xcode Command Line Tools, and Rust 1.99.1 or newer. The build finds Blood 0.0.19 or downloads the checksum-pinned compiler to `target/blood-toolchain/`. Cargo fetches the dependencies in `Cargo.lock`.
 
 ```sh
-cargo build --locked
-cargo run --locked
 ./scripts/package.sh
-open 'dist/FM-1 Desktop.app'
+open 'dist/blood/FM-1 Desktop.app'
 ```
 
-The packaging script builds a local release and verifies its ad-hoc signature. `FM1_BUILD_PROFILE=debug` packages a debug build. `./scripts/install-app.sh` packages the app and copies it to `~/Applications`, where Spotlight and Launchpad find it; run it again after each change. CLI commands also work via the bundle's `Contents/MacOS/fm1-desktop` binary.
+For just the executable, run `./scripts/build-blood.sh` and use `blood/.native/fm1-desktop`. The packaged CLI is `dist/blood/FM-1 Desktop.app/Contents/MacOS/fm1-desktop`. Packaging verifies a local ad hoc signature. `./scripts/install-app.sh` additionally copies the app to `~/Applications`.
+
+For the original Rust app, `cargo run --locked` starts a development build. `FM1_BUILD_PROFILE=release ./scripts/package.sh` or `FM1_BUILD_PROFILE=debug ./scripts/package.sh` builds it in `dist/FM-1 Desktop.app`. The release publishing script still selects the Rust release profile.
 
 ### Play in the browser
 
-The same app runs as a static web page at https://fm1.daniel-ives.com, served by GitHub Pages and built and deployed by `.github/workflows/web.yml` on every push to `main`. It needs WebGPU: a current Chrome or Edge, or Safari 26. Everything runs locally in the tab: `.fwsc` packages on fm1-emu with its WebAssembly JIT, and audio through an AudioWorklet. The library, firmware saves and settings stay in the browser (IndexedDB and local storage), per site and per browser; clearing the site's data removes them.
+The Rust web player runs as a static web page at https://fm1.daniel-ives.com, served by GitHub Pages and built and deployed by `.github/workflows/web.yml` on every push to `main`. It needs WebGPU: a current Chrome or Edge, or Safari 26. Everything runs locally in the tab: `.fwsc` packages on fm1-emu with its WebAssembly JIT, and audio through an AudioWorklet. The library, firmware saves and settings stay in the browser (IndexedDB and local storage), per site and per browser; clearing the site's data removes them.
 
 What differs from the Mac app:
 
@@ -75,6 +77,10 @@ You provide an Apple Developer ID Application certificate in the login keychain 
 
 ### Acceptance
 
+Run `./scripts/test-blood.sh` to build and verify the Blood app with temporary test data. It exercises the real SLOOP firmware, checks the desktop controls, compares rendered audio and MIDI packets with Rust, and tests the Audio Unit connection in private shared memory. It uses no live audio or MIDI devices.
+
+The original Rune and Metal checks remain available.
+
 ```sh
 FM1_ACCEPT_DIR=/tmp/fm1-accept ./scripts/accept.sh
 FM1_CHECK_AUDIO=1 FM1_ACCEPT_DIR=/tmp/fm1-accept ./scripts/accept.sh
@@ -88,7 +94,7 @@ The first command runs tests, replays SLOOP and AMB-1 from the Hub (downloaded i
 
 ## Physical validation
 
-Flash SLOOP Desktop (see [the compatibility notes](docs/COMPATIBILITY.md#sloop-desktop)), quit the app, then run `fm1-desktop link-check /path/to/Firmware.fwsc` with the FM-1 connected. It reports the handshake, a full-screen test card, small-change latency and animation rate as acknowledged by the device. Then enable the mirror in the app, switch between firmware and play while the screen repaints. The menu shows the protocol and the latest time to screen. Record the SLOOP Desktop revision and FM-1 hardware variant with any results.
+Flash SLOOP Desktop (see [the compatibility notes](docs/COMPATIBILITY.md#sloop-desktop)), quit the app, then run `fm1-desktop link-check /path/to/Firmware.fwsc` with the FM-1 connected. It reports the handshake, a full-screen test card, small-change latency and animation rate as acknowledged by the device. Then enable the mirror in the app, switch between firmware and play while the screen repaints. The status bar shows the protocol. In developer mode, open **Diagnostics** for the latest time to screen. Record the SLOOP Desktop revision and FM-1 hardware variant with any results.
 
 ## License
 

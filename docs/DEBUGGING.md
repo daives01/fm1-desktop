@@ -2,11 +2,13 @@
 
 Everything here works from a shell, with no window, for a person or a coding agent. The backbone is one event stream: newline-delimited JSON that a headless run and the live app write in the same form. Read it with `grep`, `jq` or a script.
 
+The [Blood build](../blood/README.md) accepts the same firmware scripts as the original app. For a headless picture of a real cartridge, use `blood/.native/fm1-desktop --scene fixture --firmware FILE.fwsc --snap panel.png`. The sections about Rune's window and Metal apply to the Rust build.
+
 ## Run firmware headlessly
 
 ```sh
-cargo build
-target/debug/fm1-desktop run FIRMWARE.fwsc --script play.json --for 3 --out /tmp/run
+scripts/build-blood.sh
+blood/.native/fm1-desktop run FIRMWARE.fwsc --script play.json --for 3 --out /tmp/run
 ```
 
 `run` boots the firmware in the real session engine on a virtual clock. It runs faster than real time, and the same firmware, script and flags render the same audio, frames and inputs. It writes:
@@ -70,7 +72,7 @@ Every line has `t` (seconds on the session clock: virtual in `run`, since the en
 | `stream` | `on`, `version`, `pid` | The stream opens or closes |
 | `session` | `firmware` (path) | A session starts |
 | `boot` | `phase`, `ms` | `retire` (previous session stopped, app only), `audio` (device opened, app only), `load` (unpack the package), `init` (start the emulator and restore the saved flash), `first_frame` (total since the session started) |
-| `firmware` | `sha256`, `kind` (`native`), `identity`, `rate` | After init |
+| `firmware` | `sha256`, `backend` (`native` in Blood), `identity`, `rate` | After init |
 | `status` | `text`, `tone` (`idle`, `busy`, `running`, `fault`) | The status the window shows changes |
 | `log` | `text` | A line on the firmware's serial console (the fixture firmware logs `fixture ready`) |
 | `halt` | `reason` | The emulator stopped a native firmware (an instruction it can't run, or a fault); the session then ends on an error |

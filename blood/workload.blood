@@ -1,0 +1,167 @@
+namespace fm1
+
+pub fn audition(mut fw: Firmware) needs { Native } fails { Error } {
+    fw.input(press(12, true))?
+    fw.input(press(12, false))?
+    fw.input(Input { kind: .Key, id: 12, value: 0.85 })?
+    fw.input(Input { kind: .Encoder, id: 0, value: 3.0 })?
+}
+
+pub fn replay(args: [str]) needs { Native, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Error, std.sys.IoError } {
+    if args.len() < 2 { fail Error { message: "Provide two or more firmware files" } }
+    for path in args {
+        let start = now()
+        let bytes = read_firmware(path)?
+        let fw = Firmware.boot(bytes, "", 48000)?
+        defer fw.close()
+        let _ = fw.draw()
+        let before = fw.screen.clone()
+        let boot = now() - start
+        audition(mut fw)?
+        let audio: [f32; 256] = [0.0; 256]
+        let meter = Meter {}
+        let first = ""
+        let began = now()
+        for i in 0..375 {
+            let at = now()
+            fw.audio(mut audio)?
+            meter.add(now()-at, audio)
+            if i % 12 == 0 && fw.draw() && first.is_empty() && fw.screen != before {
+                first = ms(i * 128000000 / 48)
+            }
+            if i == 187 { fw.input(press(26, false))? }
+        }
+        fw.save()?
+        meter.timings.sort()
+        print_line("$path: boot+frame ${ms(boot)} ms, audio peak ${meter.peak}, block p95 ${meter.quantile(95)} ms max ${meter.quantile(100)} ms, first changed frame $first ms, ${ms(now()-began)} ms compute per second")?
+        if meter.peak <= 0.0001 { fail Error { message: "Firmware produced silence for the scripted controls" } }
+        if first.is_empty() { fail Error { message: "Firmware never changed its display" } }
+    }
+}
+
+pub fn test_card() -> Vec<u16> {
+    let pixels = Vec.with_capacity<u16>(PIXELS)
+    for i in 0..PIXELS {
+        let x = i % SIDE
+        let y = i / SIDE
+        let color: u16 = match (x/30 + y/30) % 4 {
+            0 => (((x*31/SIDE) << 11) | ((y*63/SIDE) << 5)).to_u16()
+            1 => 65535
+            2 if ((x ^ y) & 4) == 0 => 0xf800
+            _ => 31
+        }
+        pixels.push(color)
+    }
+    pixels
+}
+
+priv fn waveform(phase: f64) -> Vec<u16> {
+    let pixels = Vec.filled<u16>(PIXELS, 0x0841)
+    let last = (120.0 + phase.sin()*60.0).to_u64()
+    for x in 1..SIDE {
+        let y = (120.0 + (x.to_f64()*0.055 + phase).sin()*60.0).to_u64()
+        for row in std.num.min(last, y)..=std.num.max(last, y) { pixels[row*SIDE+x] = 0x07e0 }
+        last = y
+    }
+    pixels
+}
+
+pub struct Frame { pub draw: u64, pub pixels: Vec<u16> }
+
+pub fn workload(args: [str]) -> Vec<Frame> needs { Native, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let frames: Vec<Frame> = []
+    if args.is_empty() {
+        for i in 0..120 { frames.push(Frame { draw: i, pixels: waveform(i.to_f64() * 0.12) }) }
+    } else {
+        if args.len() > 1 { fail Error { message: "Expected at most one firmware file" } }
+        let bytes = read_firmware(args[0])?
+        let fw = Firmware.boot(bytes, "", 48000)?
+        defer fw.close()
+        audition(mut fw)?
+        let out: [f32; 256] = [0.0; 256]
+        for i in 0..960 {
+            for _ in 0..6 { fw.audio(mut out)? }
+            if fw.draw() && (frames.is_empty() || frames[frames.len()-1].pixels != fw.screen) {
+                frames.push(Frame { draw: i, pixels: fw.screen.clone() })
+                if frames.len() == 120 { break }
+            }
+        }
+    }
+    if frames.is_empty() { fail Error { message: "Firmware drew nothing" } }
+    frames
+}
+
+priv fn cost(mut model: [u32], target: [u16]) -> (u64, u64) {
+    let messages: u64 = 0
+    let bytes: u64 = 0
+    let cursor: u64 = 0
+    loop {
+        let at = difference(model, target, cursor)
+        if at == PIXELS { break }
+        let patch = compress(mut model, target, at, 1536)
+        messages += 1
+        bytes += wire_size(patch.data.len())
+        cursor = patch.end % PIXELS
+    }
+    (messages, bytes)
+}
+
+pub fn bench(args: [str]) needs { Native, std.sys.Fs, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    let frames = workload(args)?
+    let model = Vec.filled<u32>(PIXELS, 0)
+    let total: u64 = 0
+    print_line("             messages     bytes")?
+    for i in 0..frames.len() {
+        let (messages, bytes) = cost(mut model, frames[i].pixels)
+        if i < 3 {
+            let name = if i == 0 { "first frame" } else { "next frame " }
+            print_line("$name         $messages      $bytes")?
+        }
+        total += bytes
+    }
+    let blank = Vec.filled<u32>(PIXELS, 0)
+    let (messages, bytes) = cost(mut blank, test_card())
+    print_line("test card           $messages      $bytes")?
+    print_line("${frames.len()+1} transitions: ${total+bytes} B")?
+}
+
+pub fn link_trace(args: [str]) needs { Native, std.sys.Fs, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    if args.is_empty() { fail Error { message: "Usage: fm1-desktop link-trace DIR [FIRMWARE.fwsc]" } }
+    let dir = args[0].clone()
+    let frames = workload(args[1..args.len()])?
+    let link = Link {}
+    let panel = Vec.filled<u16>(PIXELS, 0)
+    let at: u64 = 2000
+    let marks: Vec<str> = []
+    let schedule = "2000:${hex(message(HELLO, []))};2100:${hex(message(STATS, []))}"
+    link.welcome(3, 16128, 1, 0, 0)
+    let n = std.num.min(frames.len(), 24)
+    for i in 0..=n {
+        at += if i == 0 { 200 } else { 120 }
+        let lights: [u8; 41] = [0; 41]
+        lights[i % LINES] = 2
+        lights[(i+7) % LINES] = 1
+        link.leds(lights)
+        let screen = if i == 0 { test_card() } else { frames[i-1].pixels.clone() }
+        link.frame(screen, 0)
+        while link.poll(0) is .Some(bytes) {
+            schedule.push(";$at:${hex(bytes)}")
+            if bytes[4] == UPDATE {
+                if !receive_update(mut panel, bytes) { fail Error { message: "Invalid display update" } }
+                let seq = number(bytes[5..7])
+                link.ack(seq, false)
+                if bytes[7] == 1 { link.present(seq, 0) }
+            }
+        }
+        if panel != screen { fail Error { message: "Mirror diverged at frame $i" } }
+        marks.push("$at")
+    }
+    schedule.push(";${at+300}:${hex(message(STATS, []))}")
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text(std.path.join(dir, "usb.txt"), schedule)?
+    std.sys.write_text(std.path.join(dir, "frames.txt"), std.text.join(marks, "\n"))?
+    let raw = std.bytes.Bytes.with_capacity(PIXELS*2)
+    for pixel in panel { raw.push_u16_le(pixel) }
+    std.sys.Fs.write_atomic(std.path.join(dir, "expected.rgb565"), raw)?
+    print_line("${at+400}")?
+}

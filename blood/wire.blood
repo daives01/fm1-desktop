@@ -1,0 +1,120 @@
+namespace fm1
+
+pub const HEADER: [u8; 4] = [240, 125, 86, 76]
+pub const HELLO: u8 = 8
+pub const WELCOME: u8 = 9
+pub const UPDATE: u8 = 10
+pub const ACK: u8 = 11
+pub const SHOWN: u8 = 13
+pub const STATS: u8 = 14
+pub const LIGHTS: u8 = 15
+
+pub fn wire_size(n: u64) -> u64 { 15 + n + (n + 6)/7 }
+
+pub fn message(code: u8, body: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(6 + body.len())
+    out.push_bytes(HEADER)
+    out.push_byte(code)
+    out.push_bytes(body)
+    out.push_byte(247)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn valid_wire(bytes: [u8]) -> bool {
+    if bytes.len() < 6 || !std.bytes.starts_with(bytes, HEADER) || bytes[bytes.len()-1] != 247 { return false }
+    for i in 4..bytes.len()-1 { if bytes[i] > 127 { return false } }
+    true
+}
+
+pub fn panel_input(bytes: [u8]) -> Option<Input> {
+    if !valid_wire(bytes) { return .None }
+    if bytes.len() == 7 && bytes[4] == 18 { return .Some(Input { kind: .Master, id: bytes[5].to_i32() }) }
+    if bytes.len() != 8 { return .None }
+    let line = bytes[5].to_u64()
+    let value = bytes[6]
+    if bytes[4] == 16 && line < LINES && value <= 1 { return .Some(press(line, value == 1)) }
+    if bytes[4] == 17 && line < 7 {
+        let steps = if value >= 64 { value.to_i32() - 128 } else { value.to_i32() }
+        return .Some(Input { kind: .Encoder, id: ENCODERS[line], value: steps.to_f32() })
+    }
+    .None
+}
+
+pub fn crc16(bytes: [u8]) -> u16 {
+    let crc: u16 = 0xffff
+    for b in bytes {
+        crc = crc ^ (b.to_u16() << 8)
+        for _ in 0..8 {
+            let mask: u16 = if (crc & 0x8000) != 0 { 0x1021 } else { 0 }
+            crc = (crc << 1) ^ mask
+        }
+    }
+    crc
+}
+
+pub fn number(digits: [u8]) -> u64 {
+    let value: u64 = 0
+    for digit in digits { value = (value << 7) | digit.to_u64() }
+    value
+}
+
+pub fn seven(mut dst: std.bytes.Bytes, value: u64, digits: u64) {
+    let i = digits
+    while i > 0 {
+        i -= 1
+        dst.push_byte(((value >> (i*7)) & 127).to_u8())
+    }
+}
+
+pub fn packet(seq: u64, show: bool, patch: Patch) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(wire_size(patch.data.len()))
+    out.push_bytes(HEADER)
+    out.push_byte(UPDATE)
+    seven(mut out, seq, 2)
+    out.push_byte(if show { 1 } else { 0 })
+    seven(mut out, patch.start, 3)
+    let data = patch.data.view_of()
+    let pos: u64 = 0
+    while pos < data.len() {
+        let end = std.num.min(pos + 7, data.len())
+        let top: u8 = 0
+        for i in pos..end { top = top | ((data[i] >> 7) << (i - pos).to_u8()) }
+        out.push_byte(top)
+        for i in pos..end { out.push_byte(data[i] & 127) }
+        pos = end
+    }
+    let crc = crc16(out.view_of()[4..out.len()])
+    seven(mut out, crc.to_u64(), 3)
+    out.push_byte(247)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn receive_update(mut panel: [u16], bytes: [u8]) -> bool {
+    if !valid_wire(bytes) || bytes.len() < 15 || bytes[4] != UPDATE { return false }
+    let tail = bytes.len()-4
+    if crc16(bytes[4..tail]).to_u64() != number(bytes[tail..tail+3]) { return false }
+    let data = std.bytes.Bytes.new()
+    let i: u64 = 11
+    while i < tail {
+        let top = bytes[i]
+        if i + 1 == tail { return false }
+        for j in 0..std.num.min(tail-i-1, 7) {
+            data.push_byte(bytes[i+j+1] | (((top >> j.to_u8()) & 1) << 7))
+        }
+        i += 8
+    }
+    expand(mut panel, number(bytes[8..11]), data)
+}
+
+test "FM-1 Link validates the wire CRC, panel bounds and negative turns" {
+    assert crc16("123456789") == 0x29b1
+    let packet = message(17, [0, 127])
+    let .Some(e) = panel_input(packet) else { fail Error { message: "Missing turn" } }
+    assert e.kind == .Encoder && e.id == 4 && e.value == -1.0
+    assert panel_input(message(16, [41, 1])).is_none()
+    assert panel_input(message(18, [128])).is_none()
+    let panel = Vec.filled<u16>(PIXELS, 0)
+    assert !expand(mut panel, 0, [192])
+    assert !expand(mut panel, PIXELS-1, [65])
+    assert !expand(mut panel, 0, [225, 1, 2, 3])
+}

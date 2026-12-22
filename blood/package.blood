@@ -1,0 +1,13 @@
+Package {
+    name: "fm1"
+    version: "0.1.1"
+    entry: "fm1.main"
+    ffi: Ffi {
+        symbols: ["fm1_*"]
+        macos: Link {
+            lib_dirs: [".native"]
+            libs: ["fm1_platform", "fm1_window", "objc"]
+            frameworks: ["AppKit", "CoreGraphics", "CoreText", "ImageIO", "UniformTypeIdentifiers", "Foundation", "CoreAudio", "AudioToolbox", "CoreMIDI", "CoreFoundation", "Security"]
+        }
+    }
+}

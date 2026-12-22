@@ -1,0 +1,229 @@
+namespace fm1
+
+pub fn ms(ns: u64) -> str { std.text.fmt_f64_fixed(ns.to_f64() / 1000000.0, 3) }
+pub fn secs(ns: u64) -> str { std.text.fmt_f64_fixed_ties_even(ns.to_f64() / 1000000000.0, 3) }
+pub fn quote(s: str) -> str { std.json.encode(s) }
+pub fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+pub fn led_list(leds: [u8], level: u8) -> str {
+    let lines: Vec<u64> = []
+    for i in 0..leds.len() { if leds[i] == level { lines.push(i) } }
+    std.json.encode(lines)
+}
+
+pub struct Meter {
+    since: u64 = 0
+    timings: Vec<u64> = []
+    blocks: u64 = 0
+    samples: u64 = 0
+    draws: u64 = 0
+    frames: u64 = 0
+    squares: f64 = 0.0
+    peak: f32 = 0.0
+    cuts: u64 = 0
+}
+
+pub fn Meter.add(mut m: Meter, elapsed: u64, data: [f32]) {
+    if m.timings.len() < 2048 { m.timings.push(elapsed) }
+    m.blocks += 1
+    m.samples += data.len()
+    for x in data {
+        m.peak = std.num.max(m.peak, x.abs())
+        m.squares += (x*x).to_f64()
+    }
+}
+
+pub fn Meter.quantile(m: Meter, q: u64) -> str {
+    if m.timings.is_empty() { return "0" }
+    ms(m.timings[std.num.min(m.timings.len()-1, m.timings.len()*q/100)])
+}
+
+pub linear struct Trace {
+    file: Option<std.os.Fd>
+    destination: str = ""
+    pub enabled: bool = true
+    pub time: u64 = 0
+    pub meter: Meter = Meter {}
+    pub blocks: u64 = 0
+    pub inputs: u64 = 0
+    pub frames: u64 = 0
+    pub logs: u64 = 0
+    pub peak: f32 = 0.0
+    draws: u64 = 0
+    last: u64 = 0
+    previous: [u8; 41] = [255; 41]
+}
+
+pub fn Trace.open(path: str) -> Trace needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path == "-" || path.is_empty() { return Trace { file: .None, enabled: path == "-" } }
+    make_parent(path)?
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    Trace { file: .Some(move fd) }
+}
+
+pub fn Trace.close(move t: Trace) needs { std.sys.Fs } {
+    let Trace { file, .. } = move t
+    if move file is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+}
+
+pub fn Trace.emit(t: Trace, kind: str, fields: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if !t.enabled { return }
+    let at = std.text.fmt_f64_fixed((t.time / 1000).to_f64() / 1000000.0, 6)
+    let wall = std.sys.Clock.wall().ns / 1000000
+    let suffix = if fields.is_empty() { "" } else { ",$fields" }
+    let line = "{\"t\":$at,\"wall\":$wall,\"kind\":\"$kind\"$suffix}\n"
+    if t.file is .Some(fd) { std.sys.Fs.write_all(fd, line)? }
+    else { std.sys.Stdio.write_out(line)? }
+}
+
+pub fn Trace.begin(t: Trace, path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    t.emit("stream", "\"on\":true,\"pid\":${std.os.current_pid()},\"version\":\"$VERSION\"")?
+    t.emit("session", "\"firmware\":${quote(path)}")?
+}
+
+pub fn Trace.info(mut t: Trace, fw: Firmware, data: [u8], began: u64) needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if !t.enabled { return }
+    if fw.fixture {
+        t.emit("log", "\"text\":\"fixture ready\"")?
+        t.logs += 1
+    } else {
+        t.emit("boot", "\"phase\":\"init\",\"ms\":${ms(now()-began)}")?
+        t.emit("firmware", "\"identity\":${quote(fw.identity)},\"rate\":${fw.rate},\"sha256\":\"${sha256(data)}\",\"backend\":\"native\"")?
+    }
+}
+
+pub fn Trace.input(mut t: Trace, event: Input) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if !t.enabled || (event.kind == .Midi && (event.midi[0] == 248 || event.midi[0] == 254)) { return }
+    t.inputs += 1
+    t.emit("input", "\"input\":${event.json()}")?
+}
+
+pub fn Trace.render(mut t: Trace, mut fw: Firmware, mut out: [f32]) needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    if !t.enabled { fw.audio(mut out)?; return }
+    let start = now()
+    fw.audio(mut out)?
+    t.meter.add(now()-start, out)
+    t.blocks += 1
+    for line in fw.logs() {
+        t.logs += 1
+        t.emit("log", "\"text\":${quote(line)}")?
+    }
+}
+
+pub fn Trace.draw(mut t: Trace, fw: Firmware, changed: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if !t.enabled { return }
+    t.meter.draws += 1
+    t.draws += 1
+    if t.previous != fw.leds {
+        t.previous = fw.leds
+        t.emit("leds", "\"lit\":${led_list(fw.leds, 2)},\"glow\":${led_list(fw.leds, 1)}")?
+    }
+    if changed {
+        let hash = frame_hash(fw.screen)
+        if t.frames == 0 || hash != t.last {
+            t.last = hash
+            t.frames += 1
+            t.meter.frames += 1
+            t.emit("frame", "\"hash\":\"${std.text.fmt_hex_u64(hash, 16)}\",\"draws\":${t.draws}")?
+            t.draws = 0
+        }
+    }
+}
+
+pub fn Trace.report(mut t: Trace, cuts: u64, force: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if !t.enabled || (!force && t.time < t.meter.since + 1000000000) { return }
+    t.rotate()?
+    let m = std.mem.replace(mut t.meter, Meter { since: t.time, cuts })
+    if m.blocks == 0 && m.draws == 0 { return }
+    m.timings.sort()
+    let rms = (m.squares / std.num.max(1, m.samples).to_f64()).sqrt()
+    let lost = std.num.max(cuts, m.cuts) - m.cuts
+    let text = "\"seconds\":${secs(t.time-m.since)},\"blocks\":${m.blocks},\"draws\":${m.draws},\"frames\":${m.frames},\"underruns\":$lost"
+    text.push(",\"p50_ms\":${m.quantile(50)},\"p95_ms\":${m.quantile(95)},\"max_ms\":${m.quantile(100)}")
+    text.push(",\"peak\":${std.text.fmt_f32_fixed(m.peak, 3)},\"rms\":${std.text.fmt_f64_fixed(rms, 3)}")
+    t.peak = std.num.max(t.peak, m.peak)
+    t.emit("stats", text)?
+}
+
+pub fn Trace.exit(t: Trace, reason: str, message: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let ok = reason == "done"
+    let errors: u64 = if ok { 0 } else { 1 }
+    let detail = if ok { "null" } else { quote(message) }
+    if !ok { t.emit("error", "\"message\":$detail")? }
+    let totals = "\"blocks\":${t.blocks},\"frames\":${t.frames},\"inputs\":${t.inputs},\"logs\":${t.logs},\"errors\":$errors,\"peak\":${std.text.fmt_f32_fixed(t.peak, 3)}"
+    t.emit("exit", "\"ok\":$ok,\"reason\":\"$reason\",\"message\":$detail,$totals")?
+}
+pub fn Trace.live(home: str, enabled: bool) -> Trace needs { std.sys.Fs } fails { std.sys.IoError } {
+    let t = Trace { file: .None, enabled: false, destination: std.path.join(home,"Dev/events.ndjson") }
+    errdefer Trace.close(move t)
+    if enabled { t.switch_on()? }
+    move t
+}
+
+pub fn Trace.switch_on(mut t: Trace) needs { std.sys.Fs } fails { std.sys.IoError } {
+    make_parent(t.destination)?
+    let fresh = std.sys.Fs.open(t.destination,.Append)?
+    let old = std.mem.replace(mut t.file,.Some(move fresh))
+    if move old is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+    t.enabled = true
+}
+
+pub fn Trace.switch_off(mut t: Trace) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if !t.enabled { return }
+    t.emit("stream","\"on\":false,\"pid\":${std.os.current_pid()},\"version\":\"$VERSION\"")?
+    t.enabled = false
+    if t.file.take() is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+}
+
+priv fn Trace.rotate(mut t: Trace) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if t.destination.is_empty() { return }
+    let full = if t.file is .Some(fd) { std.sys.Fs.stat_fd(fd)?.len >= 8388608 } else { false }
+    if !full { return }
+    let previous = std.path.with_extension(t.destination,"previous.ndjson") ?? "${t.destination}.previous"
+    std.sys.Fs.rename(t.destination,previous)?
+    t.switch_on()?
+}
+
+pub fn Trace.record(t: Trace, op: str, path: str, frames: u64, rate: u32) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if !t.enabled { return }
+    let duration = std.text.fmt_f64_fixed(frames.to_f64()/rate.to_f64(),6)
+    t.emit("record","\"op\":\"$op\",\"path\":${quote(path)},\"frames\":$frames,\"seconds\":$duration") catch {
+        std.sys.IoError { kind, path: dest } => std.sys.Stdio.eprintln("$dest: ${kind.message()}")
+    }
+}
+
+pub fn Trace.output(t: Trace, p: Player, rate: u32, change: bool)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Audio } fails { std.sys.IoError } {
+    if !t.enabled { return }
+    let route = if p.hosted != 0 { "bridge" } else if p.device { "device" } else { "silent" }
+    if change || p.hosted != 0 {
+        let state = if p.hosted != 0 { "connected" } else { "disconnected" }
+        let info: [u64;4] = [0;4]
+        Audio.au_stats(mut info)
+        t.emit("bridge","\"state\":\"$state\",\"rate\":$rate,\"underruns\":${info[2]}")?
+    }
+    t.emit("output","\"output\":\"$route\",\"rate\":$rate")?
+}
+
+pub fn Trace.link(t: Trace, bus: Mutex<Updates>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    if !t.enabled { return }
+    let (name,version,shown,sent,resets,delay,stats) = bus.with { mut u =>
+        (u.port.clone(),u.protocol,u.shown,u.sent,u.resyncs,u.latency,u.receiver)
+    }
+    if name.is_empty() { return }
+    let protocol = if version == 0 { "probing" } else { "frames" }
+    let receiver = if version < 2 { "null" } else {
+        "{\"presents\":${stats[0]},\"windows\":${stats[1]},\"transfers\":${stats[2]},\"pixels\":${stats[3]},\"updates\":${stats[4]},\"bytes\":${stats[5]},\"held_polls\":${stats[6]},\"present_us\":${stats[7]},\"decode_us\":${stats[8]},\"clock_ms\":${stats[9]}}"
+    }
+    t.emit("link","\"device\":${quote(name)},\"protocol\":\"$protocol\",\"shown\":$shown,\"bytes\":$sent,\"resyncs\":$resets,\"latency_ms\":${ms(delay)},\"receiver\":$receiver")?
+}
+pub fn app_event(home: str, kind: str, fields: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    try {
+        let t = Trace.live(home,true)?
+        defer Trace.close(move t)
+        t.rotate()?
+        t.emit(kind,fields)?
+    } catch {
+        std.sys.IoError { kind: reason, path } => std.sys.Stdio.eprintln("$path: ${reason.message()}")
+    }
+}

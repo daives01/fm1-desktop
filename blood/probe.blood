@@ -1,0 +1,165 @@
+namespace fm1
+
+pub const LINK_USAGE: str = "Usage: fm1-desktop link-check [--port NAME] [--lcd-clock 1..8] [FIRMWARE.fwsc]"
+
+priv struct Probe {
+    link: Link = Link {}
+    sent: u64 = 0
+    latencies: Vec<u64> = []
+    previous: Vec<u16> = []
+}
+
+priv fn Probe.send(mut p: Probe, data: [u8]) needs { Ports } fails { Error } {
+    if Ports.send(data) == 0 { fail Error { message: "FM-1 Link output disconnected" } }
+    p.sent += data.len()
+}
+
+priv fn Probe.pump(mut p: Probe, until: u64) needs { Ports, std.sys.Clock } fails { Error } {
+    let buf: [u8;64] = [0;64]
+    loop {
+        let at = now()
+        for _ in 0..128 {
+            let n = Ports.read(mut buf)
+            if n < 0 { fail Error { message: "MIDI input overflow or disconnected" } }
+            if n == 0 { break }
+            if (n & 256) == 0 { continue }
+            let before = p.link.shown
+            p.link.receive(buf[0..(n & 255).to_u64()],at)
+            if before != p.link.shown { p.latencies.push(p.link.latency) }
+        }
+        while p.link.poll(at) is .Some(bytes) { p.send(bytes)? }
+        if at >= until { return }
+        std.sys.Clock.sleep(std.time.nanos(std.num.min(250000,until-at)))
+    }
+}
+
+priv fn Probe.show(mut p: Probe, pixels: Vec<u16>, timeout: u64) -> u64 needs { Ports, std.sys.Clock } fails { Error } {
+    if p.previous == pixels { return 0 }
+    let count = p.link.shown
+    let start = now()
+    p.link.frame(pixels,start)
+    while p.link.shown == count {
+        if now()-start > timeout { fail Error { message: "FM-1 did not display the frame" } }
+        p.pump(now()+2000000)?
+    }
+    p.previous = pixels.clone()
+    p.link.latency
+}
+
+priv fn Probe.counters(mut p: Probe) -> [u32;10] needs { Ports, std.sys.Clock } fails { Error } {
+    if p.link.version < 2 { return [0;10] }
+    let before = p.link.reports
+    p.send(message(STATS,[]))?
+    let until = now()+500000000
+    while before == p.link.reports {
+        if now() >= until { fail Error { message: "The receiver sent no counters" } }
+        p.pump(now()+2000000)?
+    }
+    p.link.stats
+}
+
+priv fn decimal(value: f64) -> str { std.text.fmt_f64_fixed(value,1) }
+
+@overflow(wrap)
+priv fn counters(name: str, before: [u32;10], after: [u32;10]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let c: [f64;10] = [0.0;10]
+    for i in 0..10 { c[i] = (after[i]-before[i]).to_f64() }
+    if c[9] == 0.0 { return }
+    let n = std.num.max(c[0],1.0)
+    let summary = "$name receiver: ${c[0]} presents of ${decimal(c[7]/n/1000.0)} ms (${decimal(c[1]/n)} windows, ${decimal(c[2]/n)} transfers, ${decimal(c[3]/n)} px)"
+    print_line("$summary, LCD ${decimal(c[7]/10.0/c[9])}% busy, decoding ${decimal(c[8]/10.0/c[9])}%, USB held ${decimal(c[6]*10.0/c[9])}% (${c[4]} updates, ${decimal(c[5]/c[9])} KB/s)")?
+}
+
+priv fn latency(name: str, mut times: Vec<u64>) needs { std.sys.Stdio } fails { std.sys.IoError, Error } {
+    if times.is_empty() { fail Error { message: "No $name frames shown" } }
+    times.sort()
+    let last = times.len()-1
+    print_line("$name: ${times.len()} frames, median ${ms(times[last/2])} ms, p95 ${ms(times[last*95/100])} ms, worst ${ms(times[last])} ms")?
+}
+
+priv fn Probe.stream(mut p: Probe, frames: [Frame]) needs { Ports, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    let start_counts = p.counters()?
+    let bytes = p.sent
+    let shown = p.link.shown
+    let resyncs = p.link.resyncs
+    p.latencies.clear()
+    let draws = frames[frames.len()-1].draw+1
+    let laps = std.num.max(1,360/draws)
+    let start = now()
+    for lap in 0..laps {
+        for frame in frames {
+            p.pump(start+DRAW_NS*(lap*draws+frame.draw))?
+            p.link.frame(frame.pixels,now())
+        }
+    }
+    p.pump(start+DRAW_NS*laps*draws)?
+    let elapsed = (now()-start).to_f64()/1000000000.0
+    let firmware = decimal((frames.len()*laps).to_f64()/elapsed)
+    let panel = decimal((p.link.shown-shown).to_f64()/elapsed)
+    let rate = decimal((p.sent-bytes).to_f64()/elapsed/1000.0)
+    print_line("Live: firmware $firmware frames/s, panel $panel frames/s, $rate KB/s over USB, ${p.link.resyncs-resyncs} resyncs")?
+    latency("Live frame to panel",mut p.latencies)?
+    counters("Live",start_counts,p.counters()?)?
+    p.previous.clear()
+}
+
+pub fn link_check(args: [str]) needs { Native, Ports, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    let port = ""
+    let divider: u64 = 0
+    let i: u64 = 0
+    while i < args.len() && args[i].starts_with("--") {
+        if i+1 >= args.len() { fail Error { message: LINK_USAGE } }
+        match args[i] {
+            "--port" => port = args[i+1].clone()
+            "--lcd-clock" => {
+                divider = std.num.parse_u64(args[i+1]) ?? 0
+                if divider < 1 || divider > 8 { fail Error { message: LINK_USAGE } }
+            }
+            _ => fail Error { message: LINK_USAGE }
+        }
+        i += 2
+    }
+    let frames = workload(args[i..args.len()])?
+    check(Ports.open())?
+    defer Ports.close()
+    let name: [u8;256] = [0;256]
+    if Ports.scan(1,port,mut name) == 0 { fail Error { message: "No matching SLOOP Desktop MIDI pair" } }
+    let p = Probe {}
+    let began = now()
+    while !p.link.streaming {
+        if now()-began >= 3000000000 { fail Error { message: "The FM-1 did not answer. Is it running SLOOP Desktop?" } }
+        p.pump(now()+5000000)?
+    }
+    print_line("Handshake ${ms(now()-began)} ms")?
+    if divider != 0 {
+        let clock: [u8;1] = [divider.to_u8()]
+        p.send(message(12,clock))?
+        print_line("LCD clock divider $divider")?
+    }
+    let black = Vec.filled<u16>(PIXELS,0)
+    let _ = p.show(black,5000000000)?
+    let card = p.show(test_card(),5000000000)?
+    print_line("Full-screen test card shown in ${ms(card)} ms")?
+    let small: Vec<u64> = []
+    for n in 0..30 {
+        let pixels = test_card()
+        for y in 100..116 {
+            for x in 100..116 { pixels[y*SIDE+x] = if n%2 == 0 { 0xffe0 } else { 0x07ff } }
+        }
+        small.push(p.show(pixels,2000000000)?)
+    }
+    latency("16 x 16 change",mut small)?
+    let before = p.counters()?
+    let bytes = p.sent
+    let moving: Vec<u64> = []
+    let start = now()
+    for n in 0..std.num.max(120u64,frames.len()) { moving.push(p.show(frames[n%frames.len()].pixels,2000000000)?) }
+    let elapsed = std.num.max(1,now()-start).to_f64()/1000000000.0
+    latency("Animation, one frame at a time",mut moving)?
+    let fps = decimal(moving.len().to_f64()/elapsed)
+    let rate = decimal((p.sent-bytes).to_f64()/elapsed/1000.0)
+    print_line("Animation: $fps frames/s, $rate KB/s over USB, ${p.link.resyncs} resyncs")?
+    counters("Animation",before,p.counters()?)?
+    p.stream(frames)?
+    let _ = p.show(black,5000000000)?
+}

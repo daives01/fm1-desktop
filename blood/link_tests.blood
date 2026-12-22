@@ -1,0 +1,51 @@
+namespace fm1
+
+test "a dropped reply resynchronizes the shadow across sequence wrap and a panel reboot" {
+    let link = Link {}
+    let target = Vec.filled<u16>(PIXELS, 0x1234)
+    let panel = Vec.filled<u16>(PIXELS, 0)
+    link.frame(target, 0)
+    assert link.poll(0) == .Some(message(HELLO, []))
+    assert link.poll(1).is_none()
+    link.receive(message(WELCOME, [3, 0, 126, 0, 0, 0, 1, 127, 127]), 10)
+    assert link.streaming && link.version == 3
+    let .Some(bytes) = link.poll(10) else { fail Error { message: "Missing frame" } }
+    assert bytes.len() < 26 && number(bytes[5..7]) == 0
+    assert receive_update(mut panel, bytes) && panel == target
+    assert link.poll(400000010) == .Some(message(HELLO, []))
+    assert link.resyncs == 1
+    link.welcome(3, 8192, 1, 0, 400000020)
+    assert link.poll(400000020).is_none()
+    link.welcome(3, 8192, 2, 0, 400000030)
+    let .Some(repaint) = link.poll(400000030) else { fail Error { message: "Missing repaint" } }
+    assert repaint[7] == 1
+    link.receive(message(ACK, [0, 1, 0]), 400000032)
+    link.receive(message(SHOWN, [0, 1]), 400000042)
+    assert link.latency == 12 && link.shown == 1
+    assert link.poll(400000043).is_none()
+    assert link.poll(1500000000).is_some()
+}
+
+test "arbitrary RGB565 frames converge in independent bounded MIDI packets" {
+    let link = Link {}
+    let target = Vec.filled<u16>(PIXELS, 0)
+    let panel = Vec.filled<u16>(PIXELS, 7)
+    for i in 0..PIXELS { target[i] = ((i*977 + i/17) & 65535).to_u16() }
+    link.welcome(3, 8192, 1, 0, 0)
+    link.frame(target, 0)
+    let packets: u64 = 0
+    while link.poll(0) is .Some(bytes) {
+        assert bytes.len() <= 680
+        assert receive_update(mut panel, bytes)
+        link.ack(number(bytes[5..7]), false)
+        packets += 1
+        assert packets < 600
+    }
+    assert panel == target
+    target[150] = 65535
+    link.frame(target, 10)
+    let .Some(delta) = link.poll(10) else { fail Error { message: "Missing delta" } }
+    assert delta.len() < 30 && receive_update(mut panel, delta) && panel == target
+    delta[11] = delta[11] ^ 1
+    assert !receive_update(mut panel, delta)
+}

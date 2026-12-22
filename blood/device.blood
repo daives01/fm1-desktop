@@ -1,0 +1,192 @@
+namespace fm1
+
+@derive(Copy)
+pub struct Finish { pub shell: u32, pub rubber: u32, pub print: u32, pub ink: u32 }
+
+pub const PALETTE: [Finish; 6] = [
+    Finish { shell: 0xf66644, rubber: 0xb8503b, print: 0xffefe7, ink: 0x55231a },
+    Finish { shell: 0xece8e0, rubber: 0x33435c, print: 0x1d1d21, ink: 0xc6d5ed },
+    Finish { shell: 0x383839, rubber: 0x222324, print: 0xe4e4e4, ink: 0xd2d2d2 },
+    Finish { shell: 0x303032, rubber: 0x79c9bd, print: 0xe8e8e8, ink: 0x1e4b44 },
+    Finish { shell: 0xd6cec6, rubber: 0x2c3031, print: 0x26282a, ink: 0xc8cbcc },
+    Finish { shell: 0xb48ac8, rubber: 0x5b4b9c, print: 0xfbf7ff, ink: 0xefe9ff }
+]
+
+@derive(Copy)
+priv struct Device { x: f64, y: f64, k: f64, colors: Finish }
+
+priv fn Device.fit(v: View, s: Desktop) -> Device {
+    let side = s.sidebar()
+    let room = v.w - side
+    let k = std.num.min((room - 48.0) / 1030.0, (v.h - 36.0) / 814.0)
+    Device { x: side + (room-916.0*k)/2.0, y: (v.h-546.0*k)/2.0 + 42.0*k, k, colors: PALETTE[s.finish()] }
+}
+
+priv fn Device.r(d: Device, x: f64, y: f64, w: f64, h: f64) -> Rect {
+    box_at(d.x+x*d.k, d.y+y*d.k, w*d.k, h*d.k)
+}
+
+priv fn Device.tray(d: Device, x: f64, y: f64, w: f64, h: f64, radius: f64) needs { Window } {
+    let rect = d.r(x,y,w,h)
+    let c = mix(d.colors.shell, 0x17151a, 0.35)
+    rect.offset(0.0,d.k).edge(radius*d.k, 0xffffff, 0.34, 1.0)
+    rect.gradient(radius*d.k, mix(c,0x000000,0.07), mix(c,0xffffff,0.09))
+    rect.edge(radius*d.k, 0x100609, 0.38, d.k)
+}
+
+priv fn Device.knob(d: Device, s: Desktop, mut v: View, id: u64, x: f64, y: f64) needs { Window } {
+    let k = d.k
+    let name = NAMES[id].clone()
+    let key = if id == 7 { "master" } else { "encoder-$id" }
+    d.r(x-49.0,y-53.0,98.0,15.0).mono(name, 12.0*k, 0.28, d.colors.print)
+    let cap = d.r(x-21.0,y-33.0,42.0,42.0)
+    let r = cap.w/2.0
+    let cx = cap.x+r
+    let cy = cap.y+r
+    Window.shadow(11.0*k,15.0*k,5.0*k,0.43)
+    cap.offset(2.0*k,12.0*k).fill(r,0x111115)
+    no_shadow()
+    for i in 0..12 {
+        let shift = (12-i).to_f64()*k
+        cap.offset(shift*0.16,shift).fill(r,0x131316)
+    }
+    cap.gradient(r,0x131316,0x242426)
+    cap.inset(1.1*k).gradient(r,0x777779,0x343438)
+    cap.inset(2.0*k).gradient(r,0x535356,0x424245)
+    for i in 0..8 { cap.inset((3.0+i.to_f64()*1.75)*k).edge(r,0xffffff,0.035,0.6*k) }
+    let angle = if id == 7 { (s.master.to_f64()/127.0-0.5)*4.712389 } else { s.angles[id] }
+    let dx = angle.sin()
+    let dy = -angle.cos()
+    Window.line(cx+dx*8.5*k,cy+dy*8.5*k,cx+dx*18.0*k,cy+dy*18.0*k,3.3*k,0xf1efea,1.0)
+    if s.focused == id.to_i32() || v.hover == key { cap.inset(-2.0*k).edge(r+2.0*k,0xffffff,0.85,1.2*k) }
+    if id != 7 && s.protocol == 0 {
+        for i in 0..7 {
+            if DIGITS[i] == id.to_i32() { cap.text("${i+1}",12.0*k,0.36,0xc2bfbc,1) }
+        }
+    }
+    v.hit(d.r(x-26.0,y-39.0,52.0,65.0),key,name,id.to_i32())
+}
+
+priv fn sharp(n: u64) -> bool {
+    match n%12 { 1 | 3 | 5 | 8 | 10 => true, _ => false }
+}
+
+priv fn pitch_label(n: u64) -> str {
+    match n {
+        1 => "OP1", 3 => "OP2", 5 => "OP3", 8 => "OP4", 10 => "OP5", 13 => "OP6",
+        15 => "PIT", 17 => "GLO", 20 => "MONO", 22 => "POLY", _ => ""
+    }
+}
+
+priv fn Device.pad(d: Device, s: Desktop, mut v: View, line: u64, base: Rect, label: str, key: str) needs { Window } {
+    let k = d.k
+    let held = s.held(line)
+    let note = line >= 14
+    let r = if note { base.w/2.0 } else { 10.0*k }
+    let rise = if held { 1.7*k } else { 6.0*k }
+    let cap = base.offset(0.0, -rise)
+    let c = d.colors.rubber
+    let ink = d.colors.ink
+    let light = s.leds[line]
+    let glow: f64 = if light == 2 { 0.86 } else if light == 1 { 0.26 } else if held { 0.2 } else { 0.0 }
+    let face = mix(c, 0xffce8a, glow * 0.66)
+    Window.shadow(rise*0.74,rise,5.0*k,if held { 0.28 } else { 0.51 })
+    base.fill(r,mix(c,0x0a0504,0.49))
+    no_shadow()
+    cap.gradient(r,mix(face,0xffffff,0.13),mix(face,0x000000,0.25))
+    cap.inset(1.3*k).gradient(r,mix(face,0xffffff,0.20),mix(face,0x000000,0.12))
+    cap.inset(3.0*k).gradient(r,mix(face,0xffffff,0.08),face)
+    if v.hover == key { cap.edge(r,0xffffff,0.45,k) }
+    if note {
+        let n = line-14
+        let mark = box_at(cap.x+cap.w/2.0-1.65*k,cap.y+10.0*k,3.3*k,22.0*k)
+        mark.fill(k, mix(mix(ink,face,0.33),0xfffabc,glow))
+        if light == 2 { mark.inset(-4.0*k).tint(4.0*k,0xffec7f,0.27) }
+        if n >= 7 && n < 25 && s.protocol == 0 {
+            cap.text(std.text.upper(LETTERS[n-7]),16.0*k,0.3,ink,1)
+        }
+        if sharp(n) { cap.offset(0.0,24.0*k).mono(pitch_label(n),8.5*k,0.26,ink) }
+    } else if line == 12 {
+        cap.offset(0.0,-7.0*k).mono("PLAY",9.0*k,0.26,ink)
+        cap.offset(0.0,7.0*k).mono("STOP",9.0*k,0.26,ink)
+        Window.line(cap.x+11.0*k,cap.y+cap.h/2.0,cap.x+cap.w-11.0*k,cap.y+cap.h/2.0,k,ink,0.72)
+    } else { cap.mono(label,9.5*k,0.25,ink) }
+    v.hit(cap.inset(-2.0*k),key,label,line.to_i32())
+}
+
+priv fn Device.shell(d: Device, s: Desktop, mut v: View) needs { Window } {
+    let k = d.k
+    let body = d.r(0.0,0.0,916.0,546.0)
+    let color = d.colors.shell
+    if s.chosen() is .Some(index) {
+        let cart = d.r(202.0,-125.0,286.0,148.0)
+        Window.shadow(9.0*k,15.0*k,14.0*k,0.45)
+        cart.fill(15.0*k,0x111114)
+        no_shadow()
+        cart.inset(3.0*k).gradient(12.0*k,0x454448,0x222225)
+        let paper = d.r(221.0,-108.0,248.0,90.0)
+        paper.fill(6.0*k,0xe7e1d4)
+        d.r(221.0,-108.0,248.0,13.0).fill(4.0*k,stripe(s.entries[index].name))
+        d.r(233.0,-88.0,224.0,38.0).text(s.entries[index].name,19.0*k,0.4,0x232226,0)
+        d.r(233.0,-51.0,220.0,22.0).mono("FM-1    •    FIRMWARE",9.0*k,0.18,0x625c58)
+        v.hit(cart,"cartridge","Eject cartridge",-1)
+    }
+    Window.shadow(22.0*k,49.0*k,39.0*k,0.78)
+    body.offset(0.0,k*24.0).inset(2.0*k).fill(37.0*k,mix(color,0x050305,0.7))
+    no_shadow()
+    for i in 0..22 {
+        let dy = (22-i).to_f64()
+        body.offset(0.0,k*dy).inset(dy*k*0.27).fill(38.0*k,mix(color,0x0b0606,0.48+dy*0.008))
+    }
+    body.gradient(39.0*k,mix(color,0xffffff,0.11),mix(color,0x000000,0.25))
+    body.inset(3.0*k).gradient(36.0*k,mix(color,0xffffff,0.55),mix(color,0x000000,0.13))
+    body.inset(5.0*k).gradient(34.0*k,mix(color,0xffffff,0.16),color)
+    d.tray(489.0,151.0,362.0,129.0,16.0)
+    d.tray(53.0,236.0,142.0,44.0,9.0)
+    d.tray(34.0,316.0,848.0,197.0,30.0)
+    let bezel = d.r(237.0,37.0,216.0,218.0)
+    bezel.fill(26.0*k,0x101012)
+    bezel.inset(2.0*k).gradient(24.0*k,0x505052,0x363639)
+    let lcd = d.r(252.0,52.0,186.0,186.0)
+    lcd.inset(-1.3*k).fill(1.0*k,0x1a191b)
+    lcd.fill(0.0,0x101012)
+    if !s.running && !s.icon {
+        let message = if s.selected.is_empty() { "Insert a cartridge" } else { "Stopped" }
+        lcd.text(message,13.5*k,0.3,0x83979f,1)
+    }
+    Window.lcd(lcd.x,lcd.y,lcd.w,lcd.h)
+    v.hit(lcd,"display","Enlarge display",-1)
+}
+
+pub fn draw_device(s: Desktop, mut v: View) needs { Window } {
+    let d = Device.fit(v,s)
+    d.shell(s,mut v)
+    let xs: [f64; 8] = [516.0,618.0,721.0,824.0,172.0,172.0,76.0,74.0]
+    for id in 0..8 {
+        let y: f64 = if id == 5 || id == 6 { 182.0 } else { 85.0 }
+        d.knob(s,mut v,id,xs[id],y)
+    }
+    for line in 0..14 {
+        let r = if line < 2 { d.r(59.0+66.0*line.to_f64(),241.0,64.0,34.0) }
+        else { d.r(504.5+57.2*((line-2)%6).to_f64(),167.5+58.0*((line-2)/6).to_f64(),47.0,45.0) }
+        d.pad(s,mut v,line,r,LEGENDS[line],"panel-${BUTTONS[line]}")
+    }
+    let naturals: f64 = 0.0
+    for n in 0..27 {
+        let black = sharp(n)
+        let x = 49.0 + 51.6 * (naturals - if black { 0.5 } else { 0.0 })
+        let r = d.r(x, if black { 330.0 } else { 427.0 },44.0,if black { 84.0 } else { 82.0 })
+        d.pad(s,mut v,n+14,r,"Key ${n+53}","note-$n")
+        if !black { naturals += 1.0 }
+    }
+    let seams: [f64; 4] = [252.0,406.0,612.0,766.0]
+    for x in seams { d.r(x-2.1,412.0,4.2,4.2).fill(2.1*d.k,d.colors.ink) }
+}
+
+@overflow(wrap)
+pub fn stripe(name: str) -> u32 {
+    let colors: [u32; 7] = [0xe2542b,0x3f7ad6,0x2f9e6e,0xc9a227,0x8a5cd1,0xd0457a,0x4aa3b5]
+    let h: u32 = 2166136261
+    for i in 0..name.len() { h = (h ^ name.byte(i).to_u32()) * 16777619 }
+    colors[(h % 7).to_u64()]
+}
