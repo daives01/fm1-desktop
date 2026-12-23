@@ -12,7 +12,7 @@ priv fn draw_sidebar(s: Desktop, mut v: View) needs { Window } {
     else if s.entries.len() == 1 { "Search 1 cartridge" }
     else { "Search ${s.entries.len()} cartridges" }
     let value = if s.query.is_empty() { hint.clone() } else { s.query.clone() }
-    search.inset(8.0).text(value,13.0,0.16,if s.query.is_empty() { MUTED } else { LOUD },0)
+    box_at(22.0,48.0,w-44.0,30.0).text(value,13.0,0.2,if s.query.is_empty() { MUTED } else { LOUD },0)
     v.hit(search,"search",hint,-1)
     if !s.query.is_empty() { v.button(box_at(w-40.0,52.0,22.0,22.0),"clear","×",-1,MUTED) }
     if s.hub { draw_browser(s,mut v); return }
@@ -34,7 +34,7 @@ priv fn draw_sidebar(s: Desktop, mut v: View) needs { Window } {
         } else {
             v.hit(row,key,e.name,i.to_i32())
             box_at(22.0,y+11.0,8.0,8.0).fill(2.0,stripe(e.name))
-            box_at(40.0,y,w-116.0,30.0).text(e.name,13.0,if selected { 0.35 } else { 0.12 },if selected { LOUD } else { 0xd2cdca },0)
+            box_at(40.0,y,w-116.0,30.0).text(e.name,13.0,if selected { 0.35 } else { 0.2 },if selected { LOUD } else { 0xd2cdca },0)
             if over || e.favorite {
                 let star = box_at(w-65.0,y+2.0,24.0,26.0)
                 star.text(if e.favorite { "★" } else { "☆" },15.0,0.1,if e.favorite { AMBER } else { MUTED },1)
@@ -52,7 +52,7 @@ priv fn draw_sidebar(s: Desktop, mut v: View) needs { Window } {
     }
     if y < v.h-85.0 {
         let more = box_at(12.0,y,w-24.0,30.0)
-        more.text("   ⊞    Get more firmware…",13.0,0.14,MUTED,0)
+        more.text("   ⊞    Get more firmware…",13.0,0.2,MUTED,0)
         v.hit(more,"more","Get more firmware",-1)
     }
     Window.line(0.0,v.h-54.0,w,v.h-54.0,1.0,0xffffff,0.06)
@@ -97,11 +97,9 @@ pub fn paint(s: Desktop, mut v: View, dest: str, density: f64) needs { Window } 
     if s.menu == .Options || s.menu == .Finishes || v.hover == "options" { menu.inset(2.0).fill(7.0,0x3a393c) }
     menu.text("•••",13.0,0.3,if s.latest.is_empty() { MUTED } else { AMBER },1)
     v.hit(menu,"options","Options",-1)
-    let label = if !s.error.is_empty() { s.error.clone() } else if !s.notice.is_empty() { s.notice.clone() } else { s.status.clone() }
-    let link = if s.protocol > 0 { "   ·   FM-1 Link v${s.protocol}" } else { "" }
-    let extra = if s.dev { "   ·   ${s.blocks} blocks   ·   ${s.cuts} cuts" } else { "" }
-    let detail = if s.error.is_empty() && s.notice.is_empty() { "$label$link$extra" } else { label.clone() }
-    if !s.error.is_empty() || !s.notice.is_empty() || s.dev || s.protocol > 0 || (label != "Firmware loaded" && label != "Stopped" && label != "Ready" && !label.ends_with(" kHz")) {
+    let warning = s.status.starts_with("Silent ·")
+    if !s.error.is_empty() || !s.notice.is_empty() || warning {
+        let detail = if !s.error.is_empty() { s.error.clone() } else if !s.notice.is_empty() { s.notice.clone() } else { s.status.clone() }
         box_at(side+18.0,v.h-42.0,v.w-side-36.0,30.0).text(detail,12.0,0.12,if s.error.is_empty() { MUTED } else { FAULT },0)
     }
     if s.dev {

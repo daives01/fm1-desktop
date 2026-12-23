@@ -381,7 +381,7 @@ pub fn draw_metal(s: Desktop, mut v: View) -> bool needs { Window } {
         let y = j.to_f64()*137.0
         box_at(0.0,y,308.0,133.0).fill(7.98,0xebe5d8)
         box_at(0.0,y,21.56,133.0).fill(0.0,stripe(name))
-        Window.label(36.96,y-1.0,255.64,133.0,name,47.0,0.32,0x1d1b19,0,2)
+        box_at(36.96,y-1.0,255.64,133.0).text(name,45.22,0.32,0x1d1b19,0)
     }
     Window.gpu_decal(true)
     if !Window.gpu_draw(v.rig.globals,v.rig.parts,v.rig.meshes) { return false }

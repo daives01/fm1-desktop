@@ -39,6 +39,7 @@ pub fn read_prefs(home: str) -> Prefs needs { std.sys.Fs, std.sys.Env } {
 pub enum Menu { Closed, Options, Finishes, Screen, Kinds, Metrics }
 
 pub struct Desktop {
+    pub user_dir: str = ""
     pub home: str
     pub prefs: Prefs = Prefs {}
     pub entries: Vec<Entry> = []

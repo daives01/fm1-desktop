@@ -16,6 +16,7 @@ install -m 644 docs/COMPATIBILITY.md "$app/Contents/Resources/COMPATIBILITY.md"
 install -m 644 LICENSE "$app/Contents/Resources/LICENSE"
 install -m 644 blood/LICENSE.blood.txt "$app/Contents/Resources/LICENSE.blood.txt"
 install -m 644 blood/LICENSE.fm1-emu "$app/Contents/Resources/LICENSE.fm1-emu"
+install -m 644 assets/fonts/Inter-* "$app/Contents/Resources/"
 iconset="$work/AppIcon.iconset"
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do

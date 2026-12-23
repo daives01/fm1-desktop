@@ -54,14 +54,11 @@ pub extern service Quartz {
     fn add_image(sink: u64, image: u64, props: u64) = "CGImageDestinationAddImage"
     fn finish(sink: u64) -> u8 = "CGImageDestinationFinalize"
 
-    @c_symbol("kCTFontWeightTrait") fn weight_key() -> std.ffi.Ptr<u64>
-    @c_symbol("kCTFontTraitsAttribute") fn traits_key() -> std.ffi.Ptr<u64>
-    @c_symbol("kCTKernAttributeName") fn kern_key() -> std.ffi.Ptr<u64>
+    fn descriptors(url: u64) -> u64 = "CTFontManagerCreateFontDescriptorsFromURL"
+    fn font(desc: u64, size: f64, matrix: u64) -> u64 = "CTFontCreateWithFontDescriptor"
     @c_symbol("kCTFontAttributeName") fn font_key() -> std.ffi.Ptr<u64>
     @c_symbol("kCTForegroundColorFromContextAttributeName") fn foreground_key() -> std.ffi.Ptr<u64>
     fn system_font(kind: u32, size: f64, language: u64) -> u64 = "CTFontCreateUIFontForLanguage"
-    fn descriptor(style: u64) -> u64 = "CTFontDescriptorCreateWithAttributes"
-    fn styled_font(font: u64, size: f64, matrix: u64, attrs: u64) -> u64 = "CTFontCreateCopyWithAttributes"
     fn matrix(ctx: u64, move t: MacTransform) = "CGContextSetTextMatrix"
     fn text_at(ctx: u64, x: f64, y: f64) = "CGContextSetTextPosition"
     fn attributed(allocator: u64, text: u64, attrs: u64) -> u64 = "CFAttributedStringCreate"
@@ -105,7 +102,15 @@ pub fn MacState.begin_canvas(mut s: MacState, w: f64, h: f64, density: f64) -> i
     Quartz.translate(s.canvas,0.0,h*s.scale)
     Quartz.scale(s.canvas,s.scale,-s.scale)
     s.frame.display = box_at(0.0,0.0,0.0,0.0)
-    if s.fonts == 0 { s.fonts = ns_new(c"NSMutableDictionary") }
+    if s.fonts == 0 {
+        s.fonts = ns_new(c"NSMutableDictionary")
+        let root = ns(ns(Cocoa.cls(c"NSBundle"),c"mainBundle"),c"resourceURL")
+        let names: [str;3] = ["Inter-Regular.ttf","Inter-Medium.ttf","Inter-SemiBold.ttf"]
+        for i in 0..3 {
+            let url = ns1(root,c"URLByAppendingPathComponent:",ns_text(names[i]))
+            if url != 0 { s.faces[i] = Quartz.descriptors(url) }
+        }
+    }
     if s.view != 0 {
         Cocoa.release(s.accessible)
         s.accessible = ns_new(c"NSMutableArray")

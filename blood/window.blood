@@ -74,7 +74,7 @@ pub fn mix(a: u32, b: u32, t: f64) -> u32 {
 }
 
 pub const LOUD: u32 = 0xece7e2
-pub const MUTED: u32 = 0x9b9592
+pub const MUTED: u32 = 0x8f8a86
 pub const GREEN: u32 = 0x5dff8f
 pub const FAULT: u32 = 0xff8376
 pub const AMBER: u32 = 0xffbf57

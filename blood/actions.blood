@@ -117,6 +117,8 @@ pub fn Desktop.trigger(mut s: Desktop, hit: Hit, time: u64)
         "developer" => { s.dev = !s.dev; s.queued.push(.Trace(s.dev)) }
         "show-log" => { if !s.headless { Window.reveal(std.path.join(s.home,"Dev/events.ndjson"),0) } }
         "data" => { if !s.headless { Window.reveal(s.home,0) } }
+        "source" => s.link("https://github.com/daives01/fm1-desktop")
+        "support" => s.link("https://buymeacoffee.com/danielives")
         "help" => s.link("https://github.com/daives01/fm1-desktop#readme")
         "release" => { let url = s.release_link.clone(); s.link(url) }
         _ => {}

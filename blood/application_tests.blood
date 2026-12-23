@@ -202,3 +202,21 @@ test "dragging the seated cartridge away ejects it and dropping into the slot lo
         assert s.running && s.selected == s.entries[0].key
     } }
 }
+
+test "options match the desktop menu with and without mirror status" {
+    provide { std.Unsafe } { provide { std.sys.Host, MacWindow } {
+        let s = staged("menu")?
+        let v = View {}
+        for mirror in [true,false] {
+            s.prefs.mirror = mirror
+            paint(s,mut v,"",1.0)?
+            let keys: Vec<str> = []
+            let inside = false
+            for hit in v.targets {
+                if inside { keys.push(hit.key.clone()) }
+                if hit.key == "popover" { inside = true }
+            }
+            assert keys == ["finishes","mirror","motion","developer","folder","format","wait","source","support"]
+        }
+    } }
+}

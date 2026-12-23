@@ -8,25 +8,19 @@ pub fn MacState.attributes(s: MacState, size: f64, weight: f64, face: u8) -> u64
     let cached = ns1(s.fonts,c"objectForKey:",key)
     if cached != 0 { return cached }
     if ns(s.fonts,c"count") >= 256 { Cocoa.call(objc(),s.fonts,Cocoa.sel(c"removeAllObjects")) }
-    let base = Quartz.system_font(if face == 1 { 1 } else { 2 },quantized,0)
-    if base == 0 { return 0 }
-    defer Cocoa.release_cf(base)
-    let bold = Cocoa.from_real(objc(),Cocoa.cls(c"NSNumber"),Cocoa.sel(c"numberWithDouble:"),weight)
-    let traits = ns_dict(Quartz.weight_key().read(),bold)
-    let descriptor = Quartz.descriptor(ns_dict(Quartz.traits_key().read(),traits))
-    if descriptor == 0 { return 0 }
-    defer Cocoa.release_cf(descriptor)
-    let font = Quartz.styled_font(base,quantized,0,descriptor)
+    let index: u64 = if weight >= 0.28 { 2 } else if weight >= 0.18 { 1 } else { 0 }
+    let font: u64 = 0
+    if face == 1 {
+        font = Cocoa.mono_font(objc(),Cocoa.cls(c"NSFont"),Cocoa.sel(c"monospacedSystemFontOfSize:weight:"),quantized,weight)
+    } else if ns(s.faces[index],c"count") > 0 {
+        font = Cocoa.autorelease(Quartz.font(ns1(s.faces[index],c"objectAtIndex:",0),quantized,0))
+    }
+    if font == 0 { font = Cocoa.autorelease(Quartz.system_font(2,quantized,0)) }
     if font == 0 { return 0 }
-    defer Cocoa.release_cf(font)
     let attrs = Cocoa.autorelease(ns_new(c"NSMutableDictionary"))
     let put = Cocoa.sel(c"setObject:forKey:")
     Cocoa.set2(objc(),attrs,put,font,Quartz.font_key().read())
     Cocoa.set2(objc(),attrs,put,ns_yes(),Quartz.foreground_key().read())
-    if face == 2 {
-        let spacing = Cocoa.from_real(objc(),Cocoa.cls(c"NSNumber"),Cocoa.sel(c"numberWithDouble:"),size*0.02)
-        Cocoa.set2(objc(),attrs,put,spacing,Quartz.kern_key().read())
-    }
     Cocoa.set2(objc(),s.fonts,put,attrs,key)
     attrs
 }

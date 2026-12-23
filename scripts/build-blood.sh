@@ -3,6 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 scripts/blood.sh --version
 mkdir -p blood/.native
+install -m 644 assets/fonts/Inter-* blood/.native/
 case "${FM1_BUILD_PROFILE:-blood}" in
     blood|release) mode=--release ;;
     debug) mode=--dev ;;

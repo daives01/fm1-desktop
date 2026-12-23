@@ -20,6 +20,7 @@ pub struct MacState {
     canvas: u64 = 0
     grain: u64 = 0
     fonts: u64 = 0
+    faces: [u64;3] = [0;3]
     space: u64 = 0
     accessible: u64 = 0
     scale: f64 = 1.0
@@ -69,6 +70,7 @@ pub extern service Cocoa {
     @indirect fn test3(imp: u64, target: u64, sel: u64, a: u64, b: u64, c: u64) -> u8
     @indirect fn small(imp: u64, target: u64, sel: u64) -> u16
     @indirect fn real(imp: u64, target: u64, sel: u64) -> f64
+    @indirect fn mono_font(imp: u64, target: u64, sel: u64, size: f64, weight: f64) -> u64
     @indirect fn from_real(imp: u64, target: u64, sel: u64, v: f64) -> u64
     @indirect fn array(imp: u64, cls: u64, sel: u64, objects: [u64]) -> u64
     @indirect fn bytes(imp: u64, target: u64, sel: u64, mut dst: [u8])
@@ -145,6 +147,7 @@ priv fn close_mac(move state: Mutex<MacState>) needs { Cocoa, Quartz } {
     if s.canvas != 0 { Quartz.release_context(s.canvas) }
     if s.space != 0 { Quartz.release_space(s.space) }
     Cocoa.release(s.accessible)
+    for face in s.faces { if face != 0 { Cocoa.release_cf(face) } }
     Cocoa.release(s.fonts)
     Cocoa.release(s.queue)
 }

@@ -85,7 +85,7 @@ priv fn Desktop.demo(mut s: Desktop) {
 pub fn staged(name: str) -> Desktop fails { Error } {
     let s = Desktop { home: "", headless: true }
     s.entries = [Entry { path: CHECKER, name: "Checkerboard", key: "Checkerboard.fwsc" }, Entry { path: SYNTH, name: "Test Synth", key: "Test Synth.fwsc" }]
-    s.prefs.recordFolder = "Downloads"
+    s.prefs.recordFolder = "~/Downloads"
     if name != "empty" && name != "hub" && name != "icon" { s.start(if name == "white-blue" { 0 } else { 1 }) }
     match name {
         "fixture" | "empty" => {}

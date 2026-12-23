@@ -135,7 +135,7 @@ priv fn pump(mut s: Desktop, commands: std.sync.Channel<Command>, bus: Mutex<Upd
 pub fn desktop(args: [str]) needs { Window, JitMemory, Audio, Ports, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process }
     fails { Error, std.sys.IoError } {
     let home = home_dir()
-    let s = Desktop { home: home.clone(), dev: (std.sys.Env.var("FM1_DEV") ?? "0") != "0" }
+    let s = Desktop { home: home.clone(), user_dir: user_home(), dev: (std.sys.Env.var("FM1_DEV") ?? "0") != "0" }
     let gestures: Vec<Gesture> = []
     let files: Vec<str> = []
     let n: u64 = 0

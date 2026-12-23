@@ -10,17 +10,18 @@ pub fn popover(r: Rect) needs { Window } {
 priv fn toggle_label(on: bool) -> str { if on { "On" } else { "Off" } }
 
 priv fn option(mut v: View, y: f64, key: str, name: str, note: str) needs { Window } {
-    let row = box_at(v.w-248.0,y,236.0,31.0)
+    let tall = key == "folder" || (key == "mirror" && note == "On")
+    let row = box_at(v.w-248.0,y,236.0,if tall { 44.0 } else { 30.0 })
     if v.hover == key { row.fill(6.0,0x333236) }
     let toggle = note == "On" || note == "Off"
-    box_at(row.x+10.0,y,if toggle || note.is_empty() || note == "↗" { 184.0 } else { 122.0 },31.0).text(name,13.0,0.24,LOUD,0)
+    box_at(row.x+10.0,y,if toggle || note.is_empty() || note == "↗" { 184.0 } else { 122.0 },31.0).text(name,13.0,0.2,LOUD,0)
     if toggle {
         let on = note == "On"
         let track = box_at(row.x+198.0,y+7.5,28.0,16.0)
         track.fill(8.0,if on { LOUD } else { 0x373639 })
         box_at(track.x+if on { 14.0 } else { 2.0 },track.y+2.0,12.0,12.0).fill(6.0,if on { 0x19181b } else { LOUD })
     } else {
-        box_at(row.x+132.0,y,94.0,31.0).text(note,12.5,0.16,MUTED,2)
+        box_at(row.x+132.0,y,94.0,row.h).text(note,13.0,0.2,MUTED,2)
     }
     v.hit(row,key,"$name $note",-1)
 }
@@ -30,26 +31,34 @@ priv fn divider(v: View, y: f64) needs { Window } {
 }
 
 priv fn draw_options(s: Desktop, mut v: View) needs { Window } {
+    let offset: f64 = if s.prefs.mirror { 14.0 } else { 0.0 }
     let extra: f64 = if s.latest.is_empty() { 0.0 } else { 31.0 }
-    let r = box_at(v.w-254.0,44.0,248.0,376.0+extra)
+    let r = box_at(v.w-254.0,44.0,248.0,356.0+offset+extra)
     popover(r)
     v.hit(r,"popover","Options",-1)
     option(mut v,50.0,"finishes","Finish","${s.prefs.finish}   ›")
+    let color = PALETTE[s.finish()]
+    box_at(v.w-109.0,58.0,14.0,14.0).gradient(7.0,color.shell,color.rubber)
     divider(v,85.5)
     option(mut v,90.0,"mirror","Mirror to FM-1",toggle_label(s.prefs.mirror))
-    option(mut v,121.0,"motion","Reduce motion",toggle_label(s.prefs.reduceMotion))
-    option(mut v,152.0,"developer","Developer mode",toggle_label(s.dev))
-    divider(v,187.5)
-    box_at(v.w-238.0,190.0,213.0,24.0).text("Recording",11.0,0.18,MUTED,0)
-    let folder = std.path.file_name(s.prefs.recordFolder) ?? "Choose…"
-    option(mut v,212.0,"folder","Save to","$folder   ›")
-    option(mut v,243.0,"format","Format",if s.prefs.recordFloat { "WAV 32-bit float" } else { "WAV 24-bit" })
-    option(mut v,274.0,"wait","Start on first sound",toggle_label(s.prefs.recordWaitForSound))
-    divider(v,310.5)
-    option(mut v,316.0,"eject","Eject cartridge","⏏")
-    option(mut v,347.0,"data","Show app data","↗")
-    option(mut v,378.0,"help","Keyboard shortcuts","↗")
-    if extra > 0.0 { option(mut v,409.0,"release","New version",s.latest) }
+    if s.prefs.mirror {
+        let state = if s.protocol > 0 { "Connected" } else if s.port.is_empty() { "Looking for an FM-1 running SLOOP Desktop" } else { "Connecting…" }
+        box_at(v.w-238.0,114.0,229.0,15.0).text(state,10.25,0.18,MUTED,0)
+    }
+    option(mut v,121.0+offset,"motion","Reduce motion",toggle_label(s.prefs.reduceMotion))
+    option(mut v,152.0+offset,"developer","Developer mode",toggle_label(s.dev))
+    divider(v,187.5+offset)
+    box_at(v.w-238.0,192.0+offset,213.0,24.0).text("Recording",11.0,0.18,MUTED,0)
+    option(mut v,214.0+offset,"folder","Save to","›")
+    let path = s.prefs.recordFolder
+    let folder = if !s.user_dir.is_empty() && path.starts_with("${s.user_dir}/") { "~${path[s.user_dir.len()..]}" } else { path.clone() }
+    box_at(v.w-238.0,238.0+offset,200.0,15.0).text(folder,11.0,0.18,MUTED,0)
+    option(mut v,259.0+offset,"format","Format",if s.prefs.recordFloat { "WAV 32-bit float" } else { "WAV 24-bit" })
+    option(mut v,290.0+offset,"wait","Start on first sound",toggle_label(s.prefs.recordWaitForSound))
+    divider(v,326.5+offset)
+    option(mut v,332.0+offset,"source","Source code","↗")
+    option(mut v,363.0+offset,"support","Buy me a coffee","↗")
+    if extra > 0.0 { option(mut v,394.0+offset,"release","New version",s.latest) }
 }
 
 priv fn finishes(s: Desktop, mut v: View) needs { Window } {
