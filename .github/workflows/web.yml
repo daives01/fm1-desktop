@@ -1,0 +1,45 @@
+name: Web app
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: brew install llvm lld
+      - run: scripts/blood.sh test --release -k 'generated ' --seeds 64
+      - run: scripts/web-build.sh
+      - name: Verify the browser emulator
+        run: |
+          curl -fsSL --retry 3 https://thefirmwarehub.com/fw/sloop-2.8.5.fwsc -o "$RUNNER_TEMP/sloop.fwsc"
+          node --experimental-wasm-jspi tests/web.mjs "$RUNNER_TEMP/sloop.fwsc"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/web
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

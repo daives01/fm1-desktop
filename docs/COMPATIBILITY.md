@@ -85,7 +85,6 @@ A press and release shorter than one pass of the receiver's loop still goes out 
 
 `scripts/test-blood.sh` checks structured and random display changes, MIDI packet bounds, dropped replies, sequence wrap and panel reboot. The test compares the USB schedule, frame timestamps and final RGB565 image from `link-trace` with recorded reference hashes.
 
-`fm1-desktop link-bench [FILE.fwsc ...]` reports wire bytes and messages on a synthetic waveform and on rendered firmware frames.
 
 `scripts/emulate-link.sh` runs the real encoder against SLOOP Desktop in the timed `fm1-live` emulator (with [the independent USB slot patch](https://github.com/daives01/fm1-desktop/blob/0b9c5770c6d0ef60fcfa2240f716735d1a01fbb0/firmware/emulator-usb-slots.patch)) and checks every ACK and the final LCD contents pixel for pixel, with the receiver's counters.
 
@@ -95,15 +94,6 @@ A press and release shorter than one pass of the receiver's loop still goes out 
 FM1_LCD_TIMED=1 FM1_USB_OUT_SLOTS=12 FM1_NO_PLAY=1 fm1-live --fwsc sloop-desktop-2.8.5-d5.fwsc --usb --remote 0 --headless &
 fm1-desktop link-check --port '(emu)' FIRMWARE.fwsc
 ```
-
-The following results were measured on 2026-12-06 with the earlier desktop and the same hardware receiver at a 15 MHz LCD clock. They predate the Blood port.
-
-| Firmware | Live: firmware → panel fps | Live frame to panel (median, p95) | USB | Receiver per present, busy |
-| --- | --- | --- | --- | --- |
-| JIANT FM | 60.0 → 49.7 | 63.7 ms, 73.8 ms | 350 KB/s | 9.9 ms, 151 windows; LCD 49 %, decoding 21 %, ring never full |
-| Ghoulbox | 34.3 → 34.3 | 16.1 ms, 18.1 ms | 62 KB/s | 7.9 ms, 132 windows; LCD 27 %, decoding 4 %, ring never full |
-
-Handshake 6.0 ms, test card 86.6 ms, 16 × 16 change 1.8 ms median, no resyncs. Ghoulbox reaches the panel at its full rate. JIANT FM is limited by host-to-device USB throughput (about 350 KB/s; the receiver is idle about 30 % of the time and its ring never fills), and because the host finishes each frame before taking the newest, frames queue and reach the panel about 64 ms late. A full-screen repaint is bound by the LCD bus: 61 ms of pixel data at 15 MHz, 31 ms at 30 MHz; LCD divider 2 raised JIANT FM to 35 fps one frame at a time, and the default stays at 3.
 
 ### Firmware switch diagnostics
 

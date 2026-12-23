@@ -152,8 +152,8 @@ Compare `stats` `p95_ms` for performance, and the WAVs or PNGs for output.
 ## How this relates to the other tools
 
 - `run` covers firmware behavior: boot, audio, screen, inputs, saves, logs and halts.
-- `replay` and `audio-check` are the acceptance checks in `scripts/accept.sh`; `audio-check` plays through CoreAudio.
-- `link-bench`, `link-trace` and `link-check` cover the mirror's wire protocol and the FM-1 itself (see [Verification](COMPATIBILITY.md#verification)). `link-check` talks to a connected device; developer mode adds the app's own view of the mirror as `link` events.
+- `audio-check` in `scripts/accept.sh` plays through CoreAudio.
+- `link-trace` and `link-check` cover the mirror's wire protocol and the FM-1 itself (see [Verification](COMPATIBILITY.md#verification)). `link-check` talks to a connected device; developer mode adds the app's own view of the mirror as `link` events.
 - Run `fm1-desktop --list-scenes` to list headless views. Use `--scene NAME --snap out.png`, `--tree tree.json` and `--script` for scripted clicks and keys. The built-in [fixture](../blood/firmware.blood) uses an in-memory library. Add `--firmware FILE.fwsc` for a real cartridge.
 
 ## Driving the live app

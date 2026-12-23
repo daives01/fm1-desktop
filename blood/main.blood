@@ -2,7 +2,7 @@ namespace fm1
 
 pub struct Error { pub message: str }
 
-pub const USAGE: str = "FM-1 Desktop · Blood\n  fm1-desktop [--dev] [--window-script FILE.json] [FILE.fwsc ...]\n  fm1-desktop import FILE.fwsc ...\n  fm1-desktop hub list|get|remove|update|refresh\n  fm1-desktop run|replay|bridge|audio-check|link-bench|link-trace|link-check\n  fm1-desktop --list-scenes | --scene NAME --snap FILE.png\n"
+pub const USAGE: str = "FM-1 Desktop · Blood\n  fm1-desktop [--dev] [--window-script FILE.json] [FILE.fwsc ...]\n  fm1-desktop import FILE.fwsc ...\n  fm1-desktop hub list|get|remove|update|refresh\n  fm1-desktop run|bridge|audio-check|link-trace|link-check\n  fm1-desktop --list-scenes | --scene NAME --snap FILE.png\n"
 
 pub fn dispatch(args: Vec<str>) needs { Window, JitMemory, Audio, Ports, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process } fails { Error, std.sys.IoError } {
     if args.is_empty() { desktop(args)?; return }
@@ -21,9 +21,7 @@ pub fn dispatch(args: Vec<str>) needs { Window, JitMemory, Audio, Ports, std.tas
         "import" => {
             for path in rest { print_line(import_file(home_dir(), path)?)? }
         }
-        "replay" => replay(rest)?
         "link-check" => link_check(rest)?
-        "link-bench" => bench(rest)?
         "link-trace" => link_trace(rest)?
         "run" => run(rest)?
         _ => desktop(args)?

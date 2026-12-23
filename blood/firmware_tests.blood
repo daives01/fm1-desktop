@@ -23,3 +23,23 @@ test "native emulator rejects malformed packages without entering the run loop" 
     let bad = try validate("not an FM-1 firmware")
     assert bad.is_err()
 }
+
+test "generated flash edits survive save and reject duplicate sectors atomically" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let pristine = Vec.filled<u8>(FLASH_SIZE, 255)
+    let b = Board { xip: Vec.zeroed_u8(8192), flash: pristine.clone(), pristine: move pristine }
+    for _ in 0..t.uint_span(1, 32) {
+        b.flash[t.pick(FLASH_SIZE)] = t.pick(255).to_u8()
+    }
+    let expected = b.flash.clone()
+    let records = b.changed_sectors()
+    b.flash = b.pristine.clone()
+    let bad = records.clone()
+    let end = bad.len()
+    bad.resize_u8(end+4100, 0)
+    bad.put_u32_le(end, word(records, t.pick(end/4100)*4100))
+    assert !b.restore_sectors(bad)
+    assert b.flash == b.pristine
+    assert b.restore_sectors(records)
+    assert b.flash == expected && b.changed_sectors() == records
+}

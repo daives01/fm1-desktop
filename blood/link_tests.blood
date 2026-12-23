@@ -49,3 +49,34 @@ test "arbitrary RGB565 frames converge in independent bounded MIDI packets" {
     delta[11] = delta[11] ^ 1
     assert !receive_update(mut panel, delta)
 }
+
+test "generated patches round trip within budget and reject bit flips" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let start = t.pick(PIXELS)
+    let count = std.num.min(PIXELS-start, t.uint_span(1, 256))
+    let budget = t.uint_span(33, 576)
+    let model = Vec.filled<u32>(PIXELS, 0)
+    let panel = Vec.filled<u16>(PIXELS, 0)
+    let target = Vec.filled<u16>(PIXELS, 0)
+    for i in start..start+count {
+        target[i] = if i > start && t.bool() { target[i-1] } else { t.draw<u16>() }
+    }
+    target[start] = target[start] | 1
+    let patch = compress(mut model, target, start, budget)
+    assert patch.end > start && patch.end <= PIXELS && patch.data.len() <= budget
+    let seq = t.pick(16384)
+    let bytes = packet(seq, t.bool(), patch)
+    assert valid_wire(bytes) && bytes.len() == wire_size(patch.data.len())
+    assert number(bytes[5..7]) == seq
+    let pos = t.uint_span(5, bytes.len()-2)
+    let mask: u8 = 1 << t.pick(7).to_u8()
+    bytes[pos] = bytes[pos] ^ mask
+    assert !receive_update(mut panel, bytes)
+    assert panel[start] == 0
+    bytes[pos] = bytes[pos] ^ mask
+    assert receive_update(mut panel, bytes)
+    for i in start..start+count {
+        assert panel[i].to_u32() == model[i]
+        if i < patch.end { assert panel[i] == target[i] }
+    }
+}

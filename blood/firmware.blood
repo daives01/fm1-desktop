@@ -47,14 +47,8 @@ pub struct Firmware {
 pub fn Firmware.boot(data: [u8], state: str, rate: u32) -> Firmware needs { JitMemory, std.sys.Fs } fails { Error, std.sys.IoError } {
     if rate < 8000 || rate > 384000 { fail Error { message: "Unsupported sample rate" } }
     if !state.is_empty() { std.sys.Fs.make_dir_all(state)? }
-    let fw = Firmware { rate, state: state.clone(), fixture: is_fixture(data) }
-    if fw.fixture {
-        fw.checker = data.len() == CHECKER.len() && std.bytes.starts_with(data, CHECKER)
-        return fw
-    }
-    let cart = cartridge(data)?
-    fw.identity = cart.identity.clone()
-    fw.machines.push(Machine.boot(move cart))
+    let fw = boot_session(data, state, rate)?
+    if fw.fixture { return fw }
     errdefer fw.close()
     if !state.is_empty() {
         let path = std.path.join(state, "flash.sectors")
@@ -66,6 +60,18 @@ pub fn Firmware.boot(data: [u8], state: str, rate: u32) -> Firmware needs { JitM
             }
         }
     }
+    fw
+}
+
+pub fn boot_session(data: [u8], state: str, rate: u32) -> Firmware needs { JitMemory } fails { Error } {
+    let fw = Firmware { rate, state: state.clone(), fixture: is_fixture(data) }
+    if fw.fixture {
+        fw.checker = data.len() == CHECKER.len() && std.bytes.starts_with(data, CHECKER)
+        return fw
+    }
+    let cart = cartridge(data)?
+    fw.identity = cart.identity.clone()
+    fw.machines.push(Machine.boot(move cart))
     fw
 }
 

@@ -1,0 +1,39 @@
+namespace fm1
+
+pub struct Error { pub message: str }
+
+pub shareable extern service JitMemory {
+    fn present(screen: [u16], lights: [u8], audio: [f32]) -> i32 = "fm1_present"
+    fn input() -> i32 = "fm1_input"
+}
+
+pub struct Translator { base: u64 = 0 }
+pub fn Translator.open(mut t: Translator, bytes: u64) {}
+pub fn Machine.finish(mut m: Machine) {}
+pub fn Translator.execute(mut t: Translator, mut cpu: Cpu, mut b: Board, budget: u32, stop: u32) -> u32 { 0 }
+
+@export("fm1_play")
+pub fn play(data: [u8]) -> i32 {
+    provide { JitMemory } {
+        try {
+            let fw = boot_session(data, "", 44100)?
+            let audio: [f32; 1024] = [0.0; 1024]
+            loop {
+                let e = JitMemory.input()
+                if e >= 0 {
+                    if e < 82 { fw.input(press((e/2).to_u64(), e%2 == 1))? }
+                    if e >= 82 && e < 96 {
+                        let id = ENCODERS[((e-82)/2).to_u64()]
+                        fw.input(Input { kind: .Encoder, id, value: if e%2 == 1 { 1.0 } else { -1.0 } })?
+                    }
+                }
+                for i in 0..4 { fw.audio(mut audio[i*256..i*256+256])? }
+                let _ = fw.draw()
+                if JitMemory.present(fw.screen, fw.leds, audio) == 0 { break }
+            }
+            0
+        } catch {
+            Error { .. } => 1
+        }
+    }
+}

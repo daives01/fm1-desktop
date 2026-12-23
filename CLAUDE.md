@@ -18,7 +18,6 @@ scripts/test-blood.sh
 scripts/build-blood.sh
 blood/.native/fm1-desktop run FIRMWARE.fwsc --script play.json --for 3 --out /tmp/run
 blood/.native/fm1-desktop --scene fixture --snap /tmp/scene.png
-blood/.native/fm1-desktop link-bench
 ```
 
 Build right before running the executable. Inspect the PNGs and event stream. The test script includes the source and event rules, the signed app and AU, and pinned SLOOP end-to-end tests. Use `python3 scripts/check-cartridges.py` for the full firmware comparison. Keep lint warning-free.

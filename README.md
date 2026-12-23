@@ -4,11 +4,27 @@
 
 Play FM-1 `.fwsc` firmware on an Apple Silicon Mac. Use the on-screen instrument, a MIDI controller or the panel of an FM-1 running SLOOP Desktop. The bundled stereo Audio Unit connects the same running instrument to a host such as Logic or MainStage.
 
-On `rewrite/blood`, the desktop, firmware emulator, Apple Silicon code generator, macOS bindings and Audio Unit are written in [Blood](https://blood-lang.org). The app calls Apple frameworks directly. The [browser player](https://fm1.daniel-ives.com) and its deployment remain on [main](https://github.com/daives01/fm1-desktop/tree/main).
+The desktop, firmware emulator, Apple Silicon code generator, macOS bindings and Audio Unit are written in [Blood](https://blood-lang.org). The app calls Apple frameworks directly.
+
+## Browser player
+
+[Open the player](https://fm1.daniel-ives.com) in a browser with WebAssembly JSPI support. Choose a local `.fwsc` file, then use the buttons, encoders and keys. The Blood interpreter runs in a worker and may fall behind real time. Sessions are temporary. This player does not access the previous browser library, saves or Web MIDI.
+
+GitHub Pages serves the static build behind Cloudflare DNS. Pushes to main run the [deployment workflow](.github/workflows/web.yml). To reproduce its checks on Apple Silicon with Homebrew and Node 24, run the following from the repository root. The native suite fetches and verifies the SLOOP fixture.
+
+```sh
+brew install llvm lld
+scripts/test-blood.sh
+scripts/blood.sh test --release -k 'generated ' --seeds 64
+scripts/web-build.sh
+node --experimental-wasm-jspi tests/web.mjs
+```
+
+Serve `dist/web` over HTTPS or localhost. Only the compiled module, browser files and icon are published.
 
 ## Try the Blood build
 
-Use macOS 15 or newer on Apple Silicon, a native arm64 terminal and the Xcode Command Line Tools. From this branch, run the following commands.
+Use macOS 15 or newer on Apple Silicon, a native arm64 terminal and the Xcode Command Line Tools. Run the following commands.
 
 ```sh
 ./scripts/package.sh
