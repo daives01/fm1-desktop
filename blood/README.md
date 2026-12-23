@@ -1,6 +1,6 @@
 # FM-1 Desktop in Blood
 
-Build from the repository root on Apple Silicon with macOS 15 or newer and the Xcode Command Line Tools.
+Build from the repository root on Apple Silicon using macOS 15 or newer, the Xcode Command Line Tools and Rust 1.99.1 or newer for the Rune UI.
 
 ```sh
 scripts/package.sh
@@ -22,6 +22,18 @@ This launches a live desktop session that can access audio and MIDI. The headles
 
 ## Development
 
+The [Rune UI](../ui/src/ui.rs) renders the instrument on macOS and WebGPU. The packaged Mac UI starts the sibling Blood executable with `--rune-engine`. Each request is one JSON array of actions followed by a newline. [Blood](rune.blood) responds with a JSON line and, when `frame` is true, 240 × 240 RGB bytes. The UI reads responses off the main thread. Closing the request pipe shuts down the engine through the normal worker cleanup path.
+
+To render the shared UI after the acceptance suite, run the packaged executable with the pinned fixture.
+
+```sh
+FM1_SLOOP_TEST="$PWD/target/test-firmware/sloop-2.8.5.fwsc" \
+  'dist/blood/FM-1 Desktop.app/Contents/MacOS/fm1-desktop' --scene sloop --frames 60 --snap /tmp/rune.png
+```
+
+The standalone Blood executable retains the older native scene renderer for regression tests, scripted input and icon generation.
+
+
 ```sh
 scripts/build-blood.sh
 scripts/blood.sh check
@@ -36,7 +48,7 @@ blood/.native/fm1-desktop run MySynth.fwsc --for 3 --out /tmp/fm1-run
 
 ### Metal rendering
 
-The desktop calls Metal through Blood's Objective-C bindings. macOS compiles [the embedded Metal Shading Language shaders](desk_shader.blood) on first use. The desk uses a 2048 × 2048 shadow map, a 4× multisampled HDR pass and a tone mapping pass. AppKit composites the result with the library, controls and menus. The app keeps the Core Graphics renderer for the icon, unavailable GPU resources and oversized canvases above 22 million pixels or 16,384 pixels on either axis.
+The standalone Blood renderer calls Metal through Blood's Objective-C bindings. macOS compiles [the embedded Metal Shading Language shaders](desk_shader.blood) on first use. The desk uses a 2048 × 2048 shadow map, a 4× multisampled HDR pass and a tone mapping pass. AppKit composites the result with the library, controls and menus. The app keeps the Core Graphics renderer for the icon, unavailable GPU resources and oversized canvases above 22 million pixels or 16,384 pixels on either axis.
 
 A still scene without a script or timeline starts with the springs settled. Supply `--frames N` to capture frame N at 60 Hz. Frame 1 starts at time zero. Script actions after the capture time are left out. Select **Reduce motion** in the options menu to snap controls and cartridges into place. The `metal` field in a saved scene tree identifies which renderer produced the frame.
 

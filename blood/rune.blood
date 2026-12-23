@@ -1,0 +1,106 @@
+namespace fm1
+
+@derive(std.Json)
+pub struct UiAction { pub op: str, pub id: i32, pub value: i32, pub text: str }
+
+priv fn Desktop.apply_ui(mut s: Desktop, a: UiAction) needs { Window, std.sys.Fs, std.sys.Clock } fails { Error, std.sys.IoError } {
+    match a.op {
+        "import" => s.open_file(a.text)?
+        "start" => s.select_key(a.text)
+        "favorite" => s.favorite(a.text)?
+        "remove" => {
+            for i in 0..s.entries.len() {
+                if s.entries[i].key == a.text {
+                    if s.selected == a.text { s.halt(true) }
+                    remove_entry(s.home,s.entries[i])?
+                    s.reload()
+                    break
+                }
+            }
+        }
+        "input" => {
+            if !s.running { return }
+            let kind = match a.id {
+                0 => Kind.Key
+                1 => Kind.Button
+                2 => Kind.Encoder
+                _ => Kind.Master
+            }
+            let id = std.num.parse_i32(a.text) ?? 0
+            let event = Input { kind, id, down: a.value != 0, value: if kind == .Encoder { a.value.to_f32() } else { VELOCITY } }
+            s.queued.push(.Input(event))
+        }
+        "prefs" => {
+            if a.id >= 0 && a.id < 6 { s.prefs.finish = FINISHES[a.id.to_u64()].clone() }
+            s.prefs.reduceMotion = a.value & 1 != 0
+            s.prefs.library = a.value & 2 != 0
+            s.prefs.mirror = a.value & 4 != 0
+            s.prefs.recordFloat = a.value & 8 != 0
+            s.prefs.recordWaitForSound = a.value & 16 != 0
+            s.prefs.recordFolder = a.text.clone()
+            s.persist = true
+        }
+        "get" => {
+            for i in 0..s.items.len() {
+                if s.items[i].id == a.text {
+                    s.trigger(Hit { rect: box_at(0.0,0.0,0.0,0.0), key: "get-", label: "", index: i.to_i32() },now())?
+                    break
+                }
+            }
+        }
+        _ => s.trigger(Hit { rect: box_at(0.0,0.0,0.0,0.0), key: a.op.clone(), label: "", index: 0 },now())?
+    }
+    s.dirty = true
+}
+
+pub fn rune_engine(mut s: Desktop, commands: std.sync.Channel<Command>, bus: Mutex<Updates>,
+    jobs: std.sync.Channel<Job>, replies: std.sync.Channel<Response>)
+    needs { Window, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    if (std.sys.Env.var("FM1_NO_AU_INSTALL") ?? "") != "1" {
+        let _ = Window.install_au(std.path.join(user_home(),"Library/Audio/Plug-Ins/Components"))
+    }
+    let catalog = ""
+    let entries = ""
+    let first = true
+    let check_release = (std.sys.Env.var("FM1_NO_UPDATE_CHECK") ?? "") != "1"
+    loop {
+        let bytes = std.bytes.Bytes.new()
+        while bytes.is_empty() || bytes.view_of()[bytes.len()-1] != 10 {
+            if std.sys.Stdio.read_in(mut bytes)? == 0 { return }
+            if bytes.len() > 1048576 { fail Error { message: "UI request too large" } }
+        }
+        let .Ok(actions) = try std.json.decode<Vec<UiAction>>(bytes.to_str() ?? "") else { fail Error { message: "Invalid Rune action" } }
+        let pixels = s.take_frame(bus)
+        while replies.try_recv() is .Ok(reply) { s.received(move reply); catalog = "" }
+        for a in actions {
+            s.apply_ui(a) catch {
+                Error { message } => { s.error = message.clone(); s.dirty = true }
+                std.sys.IoError { kind, path } => { s.error = "$path: ${kind.message()}"; s.dirty = true }
+            }
+        }
+        if !s.request.is_empty() {
+            if jobs.try_send(Job { op: std.mem.take(mut s.request), dev: s.dev }).is_err() { s.busy = ""; s.error = "Download queue full" }
+        }
+        if check_release && s.busy.is_empty() {
+            check_release = false
+            let _ = jobs.try_send(Job { op: ":release", dev: s.dev })
+        }
+        let clear = s.clear_lcd
+        s.clear_lcd = false
+        s.flush(commands,bus)
+        if !s.dirty && !first { std.sys.Stdio.write_out("{}\n")?; continue }
+        s.dirty = false
+        let list = std.json.encode(s.entries)
+        let extra = ""
+        if list != entries { entries = list.clone(); extra = ",\"entries\":$list" }
+        if s.hub && (catalog.is_empty() || !s.busy.is_empty() || !actions.is_empty()) {
+            let items = std.json.encode(s.items)
+            if items != catalog { catalog = items.clone(); extra = "$extra,\"items\":$items" }
+        }
+        if first { extra = "$extra,\"prefs\":${std.json.encode(s.prefs)},\"finish\":${s.finish()}"; first = false }
+        let frame = !clear && !pixels.is_empty()
+        let line = "{\"frame\":$frame,\"clear\":$clear,\"selected\":${quote(s.selected)},\"status\":${quote(s.status)},\"error\":${quote(s.error)},\"leds\":${quote(hex(s.leds))},\"running\":${s.running},\"port\":${quote(s.port)},\"recording\":${s.recording},\"ms\":${s.recorded},\"saved\":${quote(s.saved)},\"hub\":${s.hub},\"busy\":${quote(s.busy)},\"dev\":${s.dev},\"latest\":${quote(s.latest)},\"url\":${quote(s.release_link)}$extra}\n"
+        std.sys.Stdio.write_out(line)?
+        if frame { std.sys.Stdio.write_out(pixels)? }
+    }
+}

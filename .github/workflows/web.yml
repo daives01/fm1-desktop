@@ -21,11 +21,15 @@ jobs:
           node-version: 24
       - run: brew install llvm lld
       - run: scripts/blood.sh test --release -k 'generated ' --seeds 64
+      - run: |
+          rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.100.1
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - run: scripts/web-build.sh
       - name: Verify the browser emulator
         run: |
           curl -fsSL --retry 3 https://thefirmwarehub.com/fw/sloop-2.8.5.fwsc -o "$RUNNER_TEMP/sloop.fwsc"
-          node --experimental-wasm-jspi tests/web.mjs "$RUNNER_TEMP/sloop.fwsc"
+          node --experimental-wasm-jspi --experimental-wasm-exnref tests/web.mjs "$RUNNER_TEMP/sloop.fwsc"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist/web

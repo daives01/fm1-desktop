@@ -4,6 +4,7 @@ pub const HUB: str = "https://thefirmwarehub.com"
 pub const HUB_USAGE: str = "Usage: fm1-desktop hub list [QUERY] | get ID... | remove ID... | update | refresh"
 priv const CATALOG_LIMIT: u64 = 16777216
 
+@derive(std.Json)
 pub struct Item {
     pub id: str
     pub name: str

@@ -29,7 +29,11 @@ scripts/blood.sh check
 scripts/blood.sh lint
 FM1_BUILD_PROFILE=blood FM1_CHECK_AU=1 scripts/package.sh
 app="$PWD/dist/blood/FM-1 Desktop.app"
-bin="$app/Contents/MacOS/fm1-desktop"
+bin="$app/Contents/MacOS/fm1-engine"
+cargo test --locked --manifest-path ui/Cargo.toml
+"$app/Contents/MacOS/fm1-desktop" --scene sloop --snap "$work/rune.png" --frames 45
+test -s "$work/rune.png"
+python3 tests/rune.py "$bin" "$FM1_SLOOP_TEST"
 codesign --verify --strict --deep "$app"
 scripts/blood.sh test --release --timeout 300
 python3 scripts/check-blood.py "$work" "$bin" "$FM1_SLOOP_TEST"

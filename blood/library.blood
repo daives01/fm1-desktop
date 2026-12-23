@@ -67,6 +67,7 @@ pub fn forget(home: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError }
     }
 }
 
+@derive(std.Json)
 pub struct Entry {
     pub path: str
     pub name: str

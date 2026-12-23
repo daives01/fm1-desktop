@@ -1,56 +1,33 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#161718">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="Play FM-1 firmware (.fwsc packages) in the browser.">
 <link rel="icon" href="icon.png">
-<title>FM-1 Desktop · Web Player</title>
+<title>FM-1 Desktop</title>
 <style>
-* { box-sizing:border-box }
-body { margin:0; background:#161718; color:#f7f4ed; font:15px/1.5 system-ui }
-main { max-width:860px; margin:6vh auto; padding:0 16px }
-header,footer,nav { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
-h1 { font-size:22px; letter-spacing:-.6px; margin:0 auto 0 0 }
-small,footer,output { color:#b9b9b6; font-size:13px }
-section { margin:22px 0; border-radius:18px; padding:clamp(10px,3vw,28px); background:#303133; box-shadow:inset 0 1px #ffffff35,0 8px 24px #0005 }
-button { font:600 12px system-ui; color:inherit; background:#494b4e; border:none; border-radius:6px; padding:12px 2px; box-shadow:0 3px #131416; cursor:pointer; touch-action:none; user-select:none }
-nav button { padding:12px 18px }
-#open,button.lit { background:#ff895c; color:#241c18 }
-button:active,button.down { transform:translateY(2px); background:#ffc6a4; color:black }
-button:disabled { opacity:.45; cursor:default }
-#top { display:grid; grid-template-columns:1fr minmax(150px,300px) 1fr; gap:4%; align-items:center }
-canvas { width:100%; image-rendering:pixelated; background:#0b0e0e; border:6px solid #1c1e20; border-radius:8px }
-#buttons,#keys { display:grid; grid-template-columns:repeat(7,1fr); gap:8px; margin-top:20px }
-#keys { grid-template-columns:repeat(27,1fr); gap:3px }
-#keys button { height:96px; background:#ebe7df; color:#37393b; display:flex; justify-content:center; align-items:end; font-size:10px }
-#keys .black { background:#151618; color:white; height:68px }
-#keys button:is(.lit,.down) { background:#ff895c }
-.encoder { margin:10px 0; text-align:center; font:600 11px system-ui; color:#ddd }
-.encoder div { display:flex; gap:5px; margin-top:4px }
-.encoder button { flex:1; padding:6px 0; font-size:16px }
-output { display:block; margin-top:12px; overflow-wrap:anywhere }
-a { color:#ffac88 }
-@media(max-width:600px) {
-  main { margin:20px auto }
-  #top { gap:8px }
-  #keys { grid-template-columns:repeat(14,1fr) }
-  #keys button { height:62px }
-  #keys .black { height:46px }
-  #buttons { gap:5px }
-  button { font-size:10px }
-  .encoder { font-size:9px }
-}
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: none; background: #1b1b1d; }
+#status { position: fixed; inset: 0; display: grid; place-items: center; font: 15px/1.5 system-ui, sans-serif; color: #c9c9cc; text-align: center; padding: 24px; box-sizing: border-box; }
+#status img { width: 96px; height: 96px; display: block; margin: 0 auto 16px; }
+#status a { color: #8ab4ff; }
 </style>
-<main>
-<header><h1>FM-1 Desktop <small>Web Player</small></h1>
-<nav><input hidden type="file" accept=".fwsc" id="file"><button id="open">Open .fwsc</button><button disabled id="stop">Stop</button></nav></header>
-<output id="status">Choose a local FM-1 firmware package to play.</output>
-<section>
-<div id="top"><div id="left"></div><canvas width="240" height="240" aria-label="FM-1 display"></canvas><div id="right"></div></div>
-<div id="buttons"></div><div id="keys"></div>
-</section>
-<footer>Firmware runs locally. Sessions are temporary. Audio may stutter on slower devices.
-<a href="https://github.com/daives01/fm1-desktop">Desktop app and source</a></footer>
-</main>
-<script type="module" src="./player.mjs"></script>
+<div id="status"><div><img src="icon.png" alt=""><span id="message">Loading FM-1 Desktop…</span></div></div>
+<script type="module">
+import "./player.mjs";
+const message = document.querySelector('#message');
+if (!navigator.gpu) {
+    message.innerHTML = 'FM-1 Desktop needs WebGPU: use a current Chrome, Edge or Safari 26, ' +
+        'or <a href="https://github.com/daives01/fm1-desktop/releases">download the Mac app</a>.';
+} else {
+    try {
+        const { default: init } = await import('./app.js');
+        await init();
+        document.querySelector('#status').remove();
+    } catch (error) {
+        message.textContent = String(error);
+        console.error(error);
+    }
+}
+</script>
 </html>

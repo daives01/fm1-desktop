@@ -1,8 +1,10 @@
 # FM-1 Desktop
 
-The Apple Silicon desktop and AUv2 instrument are written in Blood. The emulated FM-1 runs hardware `.fwsc` packages. A physical FM-1 running SLOOP Desktop can act as its panel over USB-MIDI. Start with README.md, blood/README.md, docs/COMPATIBILITY.md and docs/DEBUGGING.md.
+The Mac and browser interfaces share Rune in `ui/`. The engine and AUv2 instrument are written in Blood. The emulated FM-1 runs hardware `.fwsc` packages. A physical FM-1 running SLOOP Desktop can act as its panel over USB-MIDI. Start with README.md, blood/README.md, docs/COMPATIBILITY.md and docs/DEBUGGING.md.
 
 ## Layout
+
+- `ui/src/ui.rs` owns presentation, `ui/src/ui/gfx/` the shared renderer. `ui/src/native.rs` talks to `blood/rune.blood` over pipes. `web/player.mjs` connects the web UI to the Blood worker.
 
 - `blood/main.blood` dispatches CLI and desktop sessions. The app uses `application.blood`, `desktop.blood`, `controls.blood` and `mac*.blood` for the main thread, input, AppKit and rendering.
 - `blood/firmware.blood` handles real cartridges and the built-in test card. `machine.blood` schedules both guest cores. `processor.blood` and `arm64.blood` implement the interpreter and native translation. `memory.blood`, `registers.blood`, `peripherals.blood` and `hw*.blood` model devices and DSP.

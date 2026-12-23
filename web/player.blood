@@ -21,10 +21,15 @@ pub fn play(data: [u8]) -> i32 {
             loop {
                 let e = JitMemory.input()
                 if e >= 0 {
-                    if e < 82 { fw.input(press((e/2).to_u64(), e%2 == 1))? }
-                    if e >= 82 && e < 96 {
-                        let id = ENCODERS[((e-82)/2).to_u64()]
-                        fw.input(Input { kind: .Encoder, id, value: if e%2 == 1 { 1.0 } else { -1.0 } })?
+                    let id = (e >> 8) & 255
+                    let value = e & 255
+                    let steps = if value > 127 { value-256 } else { value }
+                    match e >> 16 {
+                        0 if id < 27 => fw.input(Input { kind: .Key, id, down: value != 0 })?
+                        1 => fw.input(Input { kind: .Button, id, down: value != 0 })?
+                        2 if id < 7 => fw.input(Input { kind: .Encoder, id, value: steps.to_f32() })?
+                        3 => fw.input(Input { kind: .Master, id })?
+                        _ => ()
                     }
                 }
                 for i in 0..4 { fw.audio(mut audio[i*256..i*256+256])? }

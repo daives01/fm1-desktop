@@ -15,6 +15,11 @@ pub fn Desktop.flush(mut s: Desktop, commands: std.sync.Channel<Command>, bus: M
 }
 
 pub fn Desktop.collect(mut s: Desktop, bus: Mutex<Updates>) needs { Window, std.sys.Clock } {
+    let pixels = s.take_frame(bus)
+    if !pixels.is_empty() { Window.pixels(pixels) }
+}
+
+pub fn Desktop.take_frame(mut s: Desktop, bus: Mutex<Updates>) -> Vec<u8> needs { std.sys.Clock } {
     let (pixels,echoes,selection,saved) = bus.with { mut u =>
         if u.loaded == s.pending { s.pending = "" }
         if !u.error.is_empty() { s.error = std.mem.take(mut u.error); s.dirty = true }
@@ -48,9 +53,11 @@ pub fn Desktop.collect(mut s: Desktop, bus: Mutex<Updates>) needs { Window, std.
         (std.mem.take(mut u.screen),std.mem.take(mut u.echoes),std.mem.replace(mut u.selection,-1),std.mem.take(mut u.saved))
     }
     if !saved.is_empty() { s.saved = saved.clone(); s.notice_for("Recording saved") }
-    if !pixels.is_empty() && s.running && s.pending.is_empty() { Window.pixels(rgb(pixels)); s.dirty = true }
+    let draw = !pixels.is_empty() && s.running && s.pending.is_empty()
     for e in echoes { s.echo(e) }
     if selection >= 0 { s.start(selection.to_u64()) }
+    if draw { s.dirty = true; return rgb(pixels) }
+    []
 }
 
 priv fn Desktop.handle(mut s: Desktop, mut v: View, kind: i32, values: [f64], data: str, time: u64)
@@ -136,9 +143,10 @@ pub fn desktop(args: [str]) needs { Window, JitMemory, Audio, Ports, std.tasks.T
     fails { Error, std.sys.IoError } {
     let home = home_dir()
     let s = Desktop { home: home.clone(), user_dir: user_home(), dev: (std.sys.Env.var("FM1_DEV") ?? "0") != "0" }
+    let rune = !args.is_empty() && args[0] == "--rune-engine"
     let gestures: Vec<Gesture> = []
     let files: Vec<str> = []
-    let n: u64 = 0
+    let n: u64 = if rune { 1 } else { 0 }
     while n < args.len() {
         let flag = args[n]
         n += 1
@@ -154,19 +162,21 @@ pub fn desktop(args: [str]) needs { Window, JitMemory, Audio, Ports, std.tasks.T
     let replies = std.sync.Channel.new<Response>(4)
     let bus = Mutex.new(Updates {})
     let dev = s.dev
+    let silent = rune && (std.sys.Env.var("FM1_RUNE_SILENT") ?? "") == "1"
     defer std.sync.Channel.release(move commands)
     defer std.sync.Channel.release(move jobs)
     defer std.sync.Channel.release(move replies)
     defer { let _ = Mutex.into_inner(move bus) }
     scope {
-        let player = fork { worker(commands,bus,home,Mode.Desktop,dev,"") }
-        let midi_task = fork { midi_worker(commands,bus) }
+        let player = fork { worker(commands,bus,home,if silent { Mode.Silent } else { Mode.Desktop },dev,"") }
+        let midi_task = fork { if !silent { midi_worker(commands,bus) } }
         let downloads = fork { background(home,jobs,replies) }
         defer std.tasks.Task.join_ok(move downloads)
         defer std.tasks.Task.join_ok(move midi_task)
         defer std.tasks.Task.join_ok(move player)
         defer jobs.close()
         defer commands.close()
-        pump(mut s,commands,bus,jobs,replies,gestures)?
+        if rune { rune_engine(mut s,commands,bus,jobs,replies)? }
+        else { pump(mut s,commands,bus,jobs,replies,gestures)? }
     }
 }

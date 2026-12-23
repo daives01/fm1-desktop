@@ -10,4 +10,8 @@ for name in arithmetic presets cartridge decode digest firmware hw hw_eq hw_fft 
 done
 cp web/*.blood "$stage/"
 BLOOD_PROJECT="$stage" scripts/blood.sh build fm1 --dev --opt 3 --target wasm32-unknown-unknown --emit cdylib -o "$PWD/dist/web/fm1.wasm"
-cp web/*.mjs web/index.html assets/icon.png dist/web/
+cp assets/fonts/Inter-* web/*.mjs web/index.html assets/icon.png dist/web/
+
+cargo build --manifest-path ui/Cargo.toml --locked --release --target wasm32-unknown-unknown
+wasm-bindgen --target web --no-typescript --remove-name-section --out-dir dist/web --out-name app \
+    ui/target/wasm32-unknown-unknown/release/fm1-desktop.wasm
