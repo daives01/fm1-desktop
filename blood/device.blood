@@ -4,12 +4,12 @@ namespace fm1
 pub struct Finish { pub shell: u32, pub rubber: u32, pub print: u32, pub ink: u32 }
 
 pub const PALETTE: [Finish; 6] = [
-    Finish { shell: 0xf66644, rubber: 0xb8503b, print: 0xffefe7, ink: 0x55231a },
-    Finish { shell: 0xece8e0, rubber: 0x33435c, print: 0x1d1d21, ink: 0xc6d5ed },
+    Finish { shell: 0xf56749, rubber: 0xb55342, print: 0xfff0e8, ink: 0x4a170d },
+    Finish { shell: 0xf3efe7, rubber: 0x45516a, print: 0x1d1d21, ink: 0xb3c3da },
     Finish { shell: 0x383839, rubber: 0x222324, print: 0xe4e4e4, ink: 0xd2d2d2 },
     Finish { shell: 0x303032, rubber: 0x79c9bd, print: 0xe8e8e8, ink: 0x1e4b44 },
     Finish { shell: 0xd6cec6, rubber: 0x2c3031, print: 0x26282a, ink: 0xc8cbcc },
-    Finish { shell: 0xb48ac8, rubber: 0x5b4b9c, print: 0xfbf7ff, ink: 0xefe9ff }
+    Finish { shell: 0xba93ca, rubber: 0x6253a3, print: 0xfbf7ff, ink: 0xefe9ff }
 ]
 
 @derive(Copy)
@@ -18,8 +18,58 @@ priv struct Device { x: f64, y: f64, k: f64, colors: Finish }
 priv fn Device.fit(v: View, s: Desktop) -> Device {
     let side = s.sidebar()
     let room = v.w - side
-    let k = std.num.min((room - 48.0) / 1030.0, (v.h - 36.0) / 814.0)
-    Device { x: side + (room-916.0*k)/2.0, y: (v.h-546.0*k)/2.0 + 42.0*k, k, colors: PALETTE[s.finish()] }
+    let ppm = std.num.min((room-48.0)/181.5,(v.h-36.0)/143.5)
+    Device { x: side+(room-161.5*ppm)/2.0, y: (v.h-81.5*ppm)/2.0, k: ppm*161.5/916.0, colors: PALETTE[s.finish()] }
+}
+
+priv fn Device.project(d: Device, x: f64, y: f64, w: f64, h: f64, z: f64) -> Rect {
+    let f = 640.0/(640.0-z)
+    d.r(458.0+(x-458.0)*f,1209.6+(y-1209.6)*f,w*f,h*f)
+}
+
+priv fn dots(c: u8) -> u64 {
+    match c {
+        65 => 0x3a31fc631
+        66 => 0x7a31f463e
+        67 => 0x3a308422e
+        69 => 0x7e10f421f
+        71 => 0x3a30bc62f
+        72 => 0x4631fc631
+        73 => 0x38842108e
+        75 => 0x4654c5251
+        76 => 0x42108421f
+        77 => 0x4775ac631
+        78 => 0x4639ace31
+        79 => 0x3a318c62e
+        80 => 0x7a31f4210
+        82 => 0x7a31f5251
+        83 => 0x3e107043e
+        84 => 0x7c8421084
+        89 => 0x462a21084
+        49 => 0x11842108e
+        50 => 0x3a211111f
+        51 => 0x7c441062e
+        52 => 0x08ca97c42
+        _ => 0
+    }
+}
+
+priv fn Device.legend(d: Device, x: f64, y: f64, label: str) needs { Window } {
+    let u = 13.0*0.72/7.0
+    let origin = x-(label.len().to_f64()*6.0-1.0)*u/2.0
+    for i in 0..label.len() {
+        let glyph = dots(label.byte(i))
+        for row in 0..7 {
+            let bits = (glyph >> (30-5*row))&31
+            let col: u64 = 0
+            while col < 5 {
+                if (bits&(16>>col)) == 0 { col += 1; continue }
+                let first = col
+                while col < 5 && bits&(16>>col) != 0 { col += 1 }
+                d.r(origin+(i*6+first).to_f64()*u,y+(row.to_f64()-3.5)*u,(col-first).to_f64()*u,1.03*u).fill(0.0,d.colors.print)
+            }
+        }
+    }
 }
 
 priv fn Device.r(d: Device, x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -28,40 +78,40 @@ priv fn Device.r(d: Device, x: f64, y: f64, w: f64, h: f64) -> Rect {
 
 priv fn Device.tray(d: Device, x: f64, y: f64, w: f64, h: f64, radius: f64) needs { Window } {
     let rect = d.r(x,y,w,h)
-    let c = mix(d.colors.shell, 0x17151a, 0.35)
-    rect.offset(0.0,d.k).edge(radius*d.k, 0xffffff, 0.34, 1.0)
-    rect.gradient(radius*d.k, mix(c,0x000000,0.07), mix(c,0xffffff,0.09))
-    rect.edge(radius*d.k, 0x100609, 0.38, d.k)
+    let c = mix(d.colors.rubber,0x160d11,0.09)
+    rect.fill(radius*d.k,mix(c,0x000000,0.28))
+    rect.inset(0.85*d.k).gradient(radius*d.k,c,mix(c,0xffffff,0.065))
+    rect.edge(radius*d.k,0x190911,0.17,d.k)
 }
 
 priv fn Device.knob(d: Device, s: Desktop, mut v: View, id: u64, x: f64, y: f64) needs { Window } {
     let k = d.k
     let name = NAMES[id].clone()
     let key = if id == 7 { "master" } else { "encoder-$id" }
-    d.r(x-49.0,y-53.0,98.0,15.0).mono(name, 12.0*k, 0.28, d.colors.print)
-    let cap = d.r(x-21.0,y-33.0,42.0,42.0)
+    d.legend(x,y-if id < 4 { 41.0 } else { 43.0 },name)
+    let cap = d.project(x-21.0,y-21.0,42.0,42.0,6.5)
     let r = cap.w/2.0
     let cx = cap.x+r
     let cy = cap.y+r
-    Window.shadow(11.0*k,15.0*k,5.0*k,0.43)
-    cap.offset(2.0*k,12.0*k).fill(r,0x111115)
+    Window.shadow(12.0*k,20.0*k,5.0*k,if d.colors.shell == PALETTE[1].shell { 0.26 } else { 0.38 })
+    d.r(x-21.0,y-21.0,42.0,42.0).fill(r,0x09090d)
     no_shadow()
-    for i in 0..12 {
-        let shift = (12-i).to_f64()*k
-        cap.offset(shift*0.16,shift).fill(r,0x131316)
+    for i in 0..6 {
+        let z = i.to_f64()*1.1
+        d.project(x-21.0,y-21.0,42.0,42.0,z).fill(r,0x09090d)
     }
-    cap.gradient(r,0x131316,0x242426)
-    cap.inset(1.1*k).gradient(r,0x777779,0x343438)
-    cap.inset(2.0*k).gradient(r,0x535356,0x424245)
-    for i in 0..8 { cap.inset((3.0+i.to_f64()*1.75)*k).edge(r,0xffffff,0.035,0.6*k) }
-    let angle = if id == 7 { (s.master.to_f64()/127.0-0.5)*4.712389 } else { s.angles[id] }
+    cap.fill(r,0x0c0b0d)
+    cap.inset(1.1*k).gradient(r,0xaaaaab,0x36363a)
+    cap.inset(1.6*k).gradient(r,0x424245,0x636366)
+    for i in 0..15 { cap.inset((2.1+i.to_f64()*1.03)*k).edge(r,0x09080a,0.29,0.7*k) }
+    let angle = if id == 7 { (s.master.to_f64()/127.0-0.5)*5.235987756 } else { s.angles[id] }
     let dx = angle.sin()
     let dy = -angle.cos()
-    Window.line(cx+dx*8.5*k,cy+dy*8.5*k,cx+dx*18.0*k,cy+dy*18.0*k,3.3*k,0xf1efea,1.0)
+    Window.line(cx+dx*9.0*k,cy+dy*9.0*k,cx+dx*17.75*k,cy+dy*17.75*k,3.6*k,0xf1efea,1.0)
     if s.focused == id.to_i32() || v.hover == key { cap.inset(-2.0*k).edge(r+2.0*k,0xffffff,0.85,1.2*k) }
     if id != 7 && s.protocol == 0 {
         for i in 0..7 {
-            if DIGITS[i] == id.to_i32() { cap.text("${i+1}",12.0*k,0.36,0xc2bfbc,1) }
+            if DIGITS[i] == id.to_i32() { cap.mono("${i+1}",12.6*k,0.36,0xb4b1b0) }
         }
     }
     v.hit(d.r(x-26.0,y-39.0,52.0,65.0),key,name,id.to_i32())
@@ -83,76 +133,107 @@ priv fn Device.pad(d: Device, s: Desktop, mut v: View, line: u64, base: Rect, la
     let held = s.held(line)
     let note = line >= 14
     let r = if note { base.w/2.0 } else { 10.0*k }
-    let rise = if held { 1.7*k } else { 6.0*k }
-    let cap = base.offset(0.0, -rise)
+    let lift = (if note { 3.2 } else { 2.6 })-if held { 1.3 } else { 0.0 }
+    let cap = d.project((base.x-d.x)/k,(base.y-d.y)/k,base.w/k,base.h/k,lift)
     let c = d.colors.rubber
-    let ink = d.colors.ink
     let light = s.leds[line]
-    let glow: f64 = if light == 2 { 0.86 } else if light == 1 { 0.26 } else if held { 0.2 } else { 0.0 }
-    let face = mix(c, 0xffce8a, glow * 0.66)
-    Window.shadow(rise*0.74,rise,5.0*k,if held { 0.28 } else { 0.51 })
-    base.fill(r,mix(c,0x0a0504,0.49))
+    let glow: f64 = if light == 2 { 1.0 } else if light == 1 { 0.47 } else { 0.0 }
+    let face = mix(c,0xffad89,glow*0.08)
+    let ink = mix(mix(d.colors.ink,face,0.30),0xffede2,glow)
+    let rise = base.y-cap.y
+    Window.shadow(rise*0.66,rise,5.6*k,if held { 0.26 } else { 0.52 })
+    base.fill(r,mix(c,0x090301,0.56))
     no_shadow()
-    cap.gradient(r,mix(face,0xffffff,0.13),mix(face,0x000000,0.25))
-    cap.inset(1.3*k).gradient(r,mix(face,0xffffff,0.20),mix(face,0x000000,0.12))
-    cap.inset(3.0*k).gradient(r,mix(face,0xffffff,0.08),face)
-    if v.hover == key { cap.edge(r,0xffffff,0.45,k) }
+    cap.offset(0.0,rise*0.72).fill(r,mix(c,0x0b0301,0.48))
+    cap.offset(0.0,rise*0.40).fill(r,mix(c,0x0d0502,0.35))
+    cap.gradient(r,mix(face,0x301208,0.08),mix(face,0x090201,0.32))
+    cap.inset(0.9*k).gradient(r-0.9*k,mix(face,0xffffff,0.10),mix(face,0x100301,0.24))
+    cap.inset(2.1*k).gradient(r-2.1*k,mix(face,0xffffff,0.15),mix(face,0x100301,0.12))
+    cap.inset(3.6*k).gradient(r-3.6*k,mix(face,0xffffff,0.067),mix(face,0x100301,0.035))
+    cap.inset(4.9*k).gradient(r-4.9*k,mix(face,0xffffff,0.045),mix(face,0xffffff,0.023))
+    if v.hover == key { cap.edge(r,0xffffff,0.36,k) }
+    if light == 2 { Window.shadow(0.0,0.0,3.4*k,0.55) }
     if note {
         let n = line-14
-        let mark = box_at(cap.x+cap.w/2.0-1.65*k,cap.y+10.0*k,3.3*k,22.0*k)
-        mark.fill(k, mix(mix(ink,face,0.33),0xfffabc,glow))
-        if light == 2 { mark.inset(-4.0*k).tint(4.0*k,0xffec7f,0.27) }
+        let mark = box_at(cap.x+cap.w/2.0-1.65*k,cap.y+12.0*k,3.3*k,22.0*k)
+        mark.fill(0.4*k,mix(mix(0x343333,face,0.42),0xffece3,glow))
+        if light == 2 { mark.inset(-4.0*k).tint(4.0*k,0xffc9bd,0.16) }
         if n >= 7 && n < 25 && s.protocol == 0 {
-            cap.text(std.text.upper(LETTERS[n-7]),16.0*k,0.3,ink,1)
+            cap.mono(std.text.upper(LETTERS[n-7]),15.8*k,0.3,mix(d.colors.ink,face,0.18))
         }
-        if sharp(n) { cap.offset(0.0,24.0*k).mono(pitch_label(n),8.5*k,0.26,ink) }
+        if sharp(n) { cap.offset(0.0,22.0*k).mono(pitch_label(n),8.4*k,0.23,ink) }
     } else if line == 12 {
         cap.offset(0.0,-7.0*k).mono("PLAY",9.0*k,0.26,ink)
         cap.offset(0.0,7.0*k).mono("STOP",9.0*k,0.26,ink)
         Window.line(cap.x+11.0*k,cap.y+cap.h/2.0,cap.x+cap.w-11.0*k,cap.y+cap.h/2.0,k,ink,0.72)
     } else { cap.mono(label,9.5*k,0.25,ink) }
+    if light == 2 { no_shadow() }
     v.hit(cap.inset(-2.0*k),key,label,line.to_i32())
 }
 
 priv fn Device.shell(d: Device, s: Desktop, mut v: View) needs { Window } {
     let k = d.k
-    let body = d.r(0.0,0.0,916.0,546.0)
+    let body = d.r(0.0,0.0,916.0,547.33)
     let color = d.colors.shell
     if s.chosen() is .Some(index) {
-        let cart = d.r(202.0,-125.0,286.0,148.0)
-        Window.shadow(9.0*k,15.0*k,14.0*k,0.45)
-        cart.fill(15.0*k,0x111114)
+        let name = s.entries[index].name
+        let cart = d.project(198.0,-153.1,293.0,200.0,-8.4)
+        Window.shadow(43.0*k,82.0*k,8.0*k,0.58)
+        cart.fill(14.0*k,0x0e0e12)
         no_shadow()
-        cart.inset(3.0*k).gradient(12.0*k,0x454448,0x222225)
-        let paper = d.r(221.0,-108.0,248.0,90.0)
-        paper.fill(6.0*k,0xe7e1d4)
-        d.r(221.0,-108.0,248.0,13.0).fill(4.0*k,stripe(s.entries[index].name))
-        d.r(233.0,-88.0,224.0,38.0).text(s.entries[index].name,19.0*k,0.4,0x232226,0)
-        d.r(233.0,-51.0,220.0,22.0).mono("FM-1    •    FIRMWARE",9.0*k,0.18,0x625c58)
-        v.hit(cart,"cartridge","Eject cartridge",-1)
+        cart.inset(1.7*k).gradient(12.0*k,0x676669,0x49484d)
+        for i in 0..32 {
+            let rib = box_at(cart.x+(6.0+8.8*i.to_f64())*k,cart.y+2.8*k,5.4*k,11.0*k)
+            rib.offset(k,0.0).fill(k,0x9f9b9b)
+            rib.fill(k,0x39383c)
+        }
+        let paper = d.project(220.2,-136.0,249.5,108.0,-8.4)
+        paper.fill(5.0*k,0xf1eadd)
+        box_at(paper.x,paper.y,17.0*k,paper.h).fill(0.0,mix(stripe(name),0xffffff,0.075))
+        let over = v.hover == "cartridge" || v.hover == "stop-session" || v.hover == "restart"
+        let shift = if over || !s.running { 10.0 } else { 2.0 }
+        let label = box_at(paper.x+29.0*k,paper.y-shift*k,paper.w-39.0*k,paper.h)
+        let size = std.num.clamp(375.0/std.num.max(name.len(),1).to_f64(),18.0,37.0)
+        label.text(name,size*k,0.34,0x393734,0)
+        if over { cart.edge(14.0*k,0xffffff,0.48,k) }
+        v.hit(box_at(cart.x,cart.y,cart.w,body.y-cart.y),"cartridge","Eject cartridge",-1)
+        let action = if s.running { "stop-session" } else { "restart" }
+        let title = if s.running { "Stop firmware" } else { "Start firmware" }
+        let control = box_at(paper.x+paper.w-118.0*k,paper.y+paper.h-32.0*k,114.0*k,28.0*k)
+        if over || !s.running {
+            control.fill(6.0*k,if v.hover == action { 0x37363a } else { 0x565459 })
+            control.text(title,13.0*k,0.28,LOUD,1)
+        }
+        v.hit(control,action,title,-1)
     }
-    Window.shadow(22.0*k,49.0*k,39.0*k,0.78)
-    body.offset(0.0,k*24.0).inset(2.0*k).fill(37.0*k,mix(color,0x050305,0.7))
+    Window.shadow(56.0*k,132.0*k,10.0*k,0.55)
+    body.inset(14.0*k).fill(34.0*k,0x0b0a0c)
     no_shadow()
-    for i in 0..22 {
-        let dy = (22-i).to_f64()
-        body.offset(0.0,k*dy).inset(dy*k*0.27).fill(38.0*k,mix(color,0x0b0606,0.48+dy*0.008))
+    Window.shadow(18.0*k,48.0*k,43.0*k,0.80)
+    d.project(0.0,0.0,916.0,547.33,-25.0).fill(36.0*k,0x0d0c0e)
+    no_shadow()
+    for i in 0..24 {
+        let z = (24-i).to_f64()
+        let side = mix(color,0x040001,0.50+z*0.006)
+        if color == PALETTE[0].shell { side = mix(0x832d0d,0x471504,z/28.0) }
+        d.project(0.0,0.0,916.0,547.33,-z*1.19).fill(38.0*k,side)
     }
-    body.gradient(39.0*k,mix(color,0xffffff,0.11),mix(color,0x000000,0.25))
-    body.inset(3.0*k).gradient(36.0*k,mix(color,0xffffff,0.55),mix(color,0x000000,0.13))
-    body.inset(5.0*k).gradient(34.0*k,mix(color,0xffffff,0.16),color)
+    body.gradient(39.0*k,mix(color,0x380f03,0.20),mix(color,0x100100,0.32))
+    body.inset(1.6*k).gradient(37.4*k,mix(color,0xffffff,0.03),mix(color,0x100100,0.16))
+    body.inset(3.4*k).gradient(35.6*k,mix(color,0xffffff,0.35),mix(color,0x100100,0.08))
+    body.inset(5.0*k).gradient(34.0*k,mix(color,0xffffff,0.14),color)
     d.tray(489.0,151.0,362.0,129.0,16.0)
     d.tray(53.0,236.0,142.0,44.0,9.0)
     d.tray(34.0,316.0,848.0,197.0,30.0)
-    let bezel = d.r(237.0,37.0,216.0,218.0)
+    let bezel = d.r(237.0,40.0,216.0,218.0)
     bezel.fill(26.0*k,0x101012)
-    bezel.inset(2.0*k).gradient(24.0*k,0x505052,0x363639)
-    let lcd = d.r(252.0,52.0,186.0,186.0)
+    bezel.inset(2.0*k).gradient(24.0*k,0x474645,0x434241)
+    let lcd = d.r(252.0,56.0,186.0,186.0)
     lcd.inset(-1.3*k).fill(1.0*k,0x1a191b)
     lcd.fill(0.0,0x101012)
     if !s.running && !s.icon {
         let message = if s.selected.is_empty() { "Insert a cartridge" } else { "Stopped" }
-        lcd.text(message,13.5*k,0.3,0x83979f,1)
+        lcd.text(message,10.6*k,0.3,0x70808a,1)
     }
     Window.lcd(lcd.x,lcd.y,lcd.w,lcd.h)
     v.hit(lcd,"display","Enlarge display",-1)
@@ -168,19 +249,19 @@ pub fn draw_device(s: Desktop, mut v: View) needs { Window } {
     }
     for line in 0..14 {
         let r = if line < 2 { d.r(59.0+66.0*line.to_f64(),241.0,64.0,34.0) }
-        else { d.r(504.5+57.2*((line-2)%6).to_f64(),167.5+58.0*((line-2)/6).to_f64(),47.0,45.0) }
+        else { d.r(504.5+57.2*((line-2)%6).to_f64(),164.5+58.0*((line-2)/6).to_f64(),47.0,45.0) }
         d.pad(s,mut v,line,r,LEGENDS[line],"panel-${BUTTONS[line]}")
     }
     let naturals: f64 = 0.0
     for n in 0..27 {
         let black = sharp(n)
         let x = 49.0 + 51.6 * (naturals - if black { 0.5 } else { 0.0 })
-        let r = d.r(x, if black { 330.0 } else { 427.0 },44.0,if black { 84.0 } else { 82.0 })
+        let r = d.r(x, if black { 328.0 } else { 425.0 },44.0,if black { 84.0 } else { 82.0 })
         d.pad(s,mut v,n+14,r,"Key ${n+53}","note-$n")
         if !black { naturals += 1.0 }
     }
     let seams: [f64; 4] = [252.0,406.0,612.0,766.0]
-    for x in seams { d.r(x-2.1,412.0,4.2,4.2).fill(2.1*d.k,d.colors.ink) }
+    for x in seams { d.r(x-2.5,412.5,5.0,5.0).tint(2.5*d.k,0x090704,0.37) }
 }
 
 @overflow(wrap)

@@ -9,6 +9,7 @@ pub service Window {
     fn access(x: f64, y: f64, w: f64, h: f64, label: [u8], index: i32)
     fn begin(w: f64, h: f64, scale: f64) -> i32
     fn rect(x: f64, y: f64, w: f64, h: f64, radius: f64, top: u32, bottom: u32, alpha: f64, stroke: f64)
+    fn grain()
     fn shadow(x: f64, y: f64, blur: f64, opacity: f64)
     fn line(x: f64, y: f64, x2: f64, y2: f64, width: f64, color: u32, alpha: f64)
     fn label(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, weight: f64, color: u32, align: u8, mono: u8)
@@ -69,13 +70,13 @@ pub fn mix(a: u32, b: u32, t: f64) -> u32 {
     result
 }
 
-pub const LOUD: u32 = 0xeeeae6
-pub const MUTED: u32 = 0xaaa5a0
-pub const GREEN: u32 = 0x65ff99
+pub const LOUD: u32 = 0xece7e2
+pub const MUTED: u32 = 0x9b9592
+pub const GREEN: u32 = 0x5dff8f
 pub const FAULT: u32 = 0xff8376
 pub const AMBER: u32 = 0xffbf57
 pub const SOFT: u32 = 0x343337
-pub const PANEL: u32 = 0x1b1a1d
+pub const PANEL: u32 = 0x1a191c
 
 @derive(std.Json)
 pub struct Hit {
@@ -107,7 +108,7 @@ pub fn View.pick(v: View, x: f64, y: f64) -> Option<Hit> {
 }
 
 pub fn View.button(mut v: View, r: Rect, key: str, text: str, index: i32, color: u32) needs { Window } {
-    r.fill(7.0, if v.hover == key { 0x414045 } else { 0x2b2a2d })
+    r.fill(7.0, if v.hover == key { 0x414045 } else { 0x28272a })
     r.text(text, 13.0, 0.26, color, 1)
     v.hit(r, key, text, index)
 }

@@ -141,4 +141,4 @@ pub fn Desktop.finish(s: Desktop) -> u64 {
 }
 
 pub fn Desktop.held(s: Desktop, line: u64) -> bool { s.down[line] || s.typed[line] || s.remote[line] || s.pulse[line] != 0 }
-pub fn Desktop.sidebar(s: Desktop) -> f64 { if !s.prefs.library { 0.0 } else if s.hub { 336.0 } else { 260.0 } }
+pub fn Desktop.sidebar(s: Desktop) -> f64 { if !s.prefs.library { 0.0 } else { 260.0 } }

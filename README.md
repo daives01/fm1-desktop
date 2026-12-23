@@ -24,7 +24,7 @@ FM1_HOME="$(mktemp -d)" FM1_NO_AU_INSTALL=1 FM1_NO_UPDATE_CHECK=1 \
   'dist/blood/FM-1 Desktop.app/Contents/MacOS/fm1-desktop'
 ```
 
-On first launch with an empty library, the app gets SLOOP from the Firmware Hub and starts it. Deleting SLOOP leaves it deleted. You can also drop a `.fwsc` in the window or use **Import firmware…**. Click a library entry to boot it. **Stop firmware** stops sound and saves the session. Click the entry again to restart.
+On first launch with an empty library, the app gets SLOOP from the Firmware Hub and starts it. Deleting SLOOP leaves it deleted. You can also drop a `.fwsc` in the window or use **Import firmware…**. Click a library entry to boot it. Hover over the cartridge and click **Stop firmware** to stop sound and save the session. Click **Start firmware** or the library entry to restart. Click the cartridge label to eject it.
 
 ## Play and record
 

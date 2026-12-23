@@ -15,6 +15,8 @@ pub extern service Quartz {
     fn translate(ctx: u64, x: f64, y: f64) = "CGContextTranslateCTM"
     fn scale(ctx: u64, x: f64, y: f64) = "CGContextScaleCTM"
     fn interpolation(ctx: u64, quality: i32) = "CGContextSetInterpolationQuality"
+    fn tile(ctx: u64, move r: Rect, image: u64) = "CGContextDrawTiledImage"
+    fn opacity(ctx: u64, value: f64) = "CGContextSetAlpha"
     fn image(ctx: u64, move r: Rect, image: u64) = "CGContextDrawImage"
     fn release_image(image: u64) = "CGImageRelease"
     fn fill_rgb(ctx: u64, r: f64, g: f64, b: f64, a: f64) = "CGContextSetRGBFillColor"
@@ -111,6 +113,13 @@ priv fn mac_color(rgb: u32, alpha: f64) -> [f64;4] {
 
 pub fn MacState.rectangle(s: MacState, r: Rect, radius: f64, top: u32, bottom: u32, alpha: f64, stroke: f64) needs { Quartz } {
     if s.canvas == 0 || r.w <= 0.0 || r.h <= 0.0 { return }
+    if radius == 0.0 && top == bottom && stroke == 0.0 {
+        let c = mac_color(top,alpha)
+        Quartz.fill_rgb(s.canvas,c[0],c[1],c[2],alpha)
+        let plain = r
+        Quartz.fill_rect(s.canvas,move plain)
+        return
+    }
     let corner = std.num.min(radius,std.num.min(r.w,r.h)*0.5)
     let rect = r
     let path = Quartz.round_rect(move rect,corner,corner,0)
@@ -135,10 +144,40 @@ pub fn MacState.rectangle(s: MacState, r: Rect, radius: f64, top: u32, bottom: u
         if gradient == 0 { return }
         Quartz.clip(ctx)
         let start = MacPoint { x: r.x, y: r.y }
-        let end = MacPoint { x: r.x+r.w*0.13, y: r.y+r.h }
+        let end = MacPoint { x: r.x+r.w*0.44, y: r.y+r.h }
         Quartz.linear(ctx,gradient,move start,move end,3)
         Quartz.release_gradient(gradient)
     }
+}
+
+@overflow(wrap)
+pub fn MacState.draw_grain(mut s: MacState) needs { Cocoa, Quartz } {
+    if s.canvas == 0 { return }
+    if s.grain == 0 {
+        let bytes = Vec.zeroed_u8(128*128*3)
+        let seed: u32 = 5
+        for i in 0..16384 {
+            seed = seed*1664525+1013904223
+            let v = (seed>>24).to_u8()
+            bytes[3*i] = v
+            bytes[3*i+1] = v
+            bytes[3*i+2] = v
+        }
+        let data = Quartz.bytes(0,bytes)
+        if data == 0 { return }
+        defer Cocoa.release_cf(data)
+        let provider = Quartz.provider(data)
+        if provider == 0 { return }
+        defer Quartz.release_provider(provider)
+        s.grain = Quartz.make_image(128,128,8,24,384,s.space,0,provider,0,0,0)
+        if s.grain == 0 { return }
+    }
+    Quartz.save(s.canvas)
+    Quartz.interpolation(s.canvas,1)
+    Quartz.opacity(s.canvas,0.013)
+    let tile = box_at(0.0,0.0,128.0/s.scale,128.0/s.scale)
+    Quartz.tile(s.canvas,move tile,s.grain)
+    Quartz.restore(s.canvas)
 }
 
 pub fn MacState.draw_shadow(s: MacState, x: f64, y: f64, blur: f64, opacity: f64) needs { Quartz } {

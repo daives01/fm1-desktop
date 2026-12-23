@@ -132,7 +132,7 @@ priv fn Desktop.mouse_line(mut s: Desktop, line: i32) {
 
 priv fn Desktop.scroll_list(mut s: Desktop, v: View, delta: f64) {
     let kinds = s.menu == .Kinds
-    let height: f64 = if kinds { 27.0 } else if s.hub { 64.0 } else { 31.0 }
+    let height: f64 = if kinds { 27.0 } else if s.hub { HUB_ROW } else { 31.0 }
     s.scrolling -= delta/height
     let n = s.scrolling.trunc().to_i32_sat()
     s.scrolling -= n.to_f64()
@@ -141,7 +141,7 @@ priv fn Desktop.scroll_list(mut s: Desktop, v: View, delta: f64) {
         let count = ((v.h-160.0)/height).floor().to_i32()
         s.kind_scroll = std.num.clamp(s.kind_scroll+n,0,std.num.max(0,s.kinds.len().to_i32()-count))
     } else {
-        let available = v.h - if s.hub { if s.expanded.is_empty() { 207.0 } else { 313.0 } } else { 186.0 }
+        let available = v.h - if s.hub { s.hub_top()+58.0+if s.expanded.is_empty() { 0.0 } else { HUB_DETAILS } } else { 186.0 }
         let max = std.num.max(0,s.visible().len().to_i32()-(available/height).floor().to_i32())
         s.scroll = std.num.clamp(s.scroll+n,0,max)
     }

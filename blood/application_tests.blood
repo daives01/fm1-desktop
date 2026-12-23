@@ -145,3 +145,35 @@ test "MIDI floods leave space for a panic after the queued notes and a firmware 
         assert path == "play.fwsc" && commands.try_recv() is .Ok(.Finish)
     } }
 }
+
+test "cartridge actions stay on the label and the Hub keeps the panel stationary" {
+    provide { std.Unsafe } { provide { std.sys.Host, MacWindow } {
+        let s = staged("fixture")?
+        let v = View { w: 900.0, h: 600.0 }
+        paint(s,mut v,"",1.0)?
+        let screen = box_at(0.0,0.0,0.0,0.0)
+        let cart = screen
+        let control = screen
+        for hit in v.targets {
+            if hit.key == "display" { screen = hit.rect }
+            if hit.key == "cartridge" { cart = hit.rect }
+            if hit.key == "stop-session" { control = hit.rect }
+        }
+        assert screen.w > 0.0 && cart.y > 0.0 && cart.y+cart.h < screen.y
+        assert (cart.x+cart.w/2.0-screen.x-screen.w/2.0).abs() < 2.0
+        let x = control.x+control.w/2.0
+        let y = control.y+control.h/2.0
+        assert cart.contains(x,y)
+        s.pointer(mut v,4,x,y,0.0,0)?
+        assert v.hover == "stop-session"
+        s.pointer(mut v,2,x,y,0.0,0)?
+        assert !s.running && !s.selected.is_empty()
+        paint(s,mut v,"",1.0)?
+        s.pointer(mut v,2,x,y,0.0,0)?
+        assert s.running
+        s.browse(true)
+        paint(s,mut v,"",1.0)?
+        let .Some(hit) = v.pick(screen.x+screen.w/2.0,screen.y+screen.h/2.0) else { fail Error { message: "Display hit missing" } }
+        assert hit.key == "display" && hit.rect.x == screen.x && hit.rect.w == screen.w
+    } }
+}

@@ -2,55 +2,64 @@ namespace fm1
 
 pub fn popover(r: Rect) needs { Window } {
     Window.shadow(1.0,9.0,26.0,0.54)
-    r.fill(14.0,0x242327)
+    r.fill(14.0,PANEL)
     no_shadow()
-    r.edge(14.0,0xffffff,0.13,1.0)
+    r.edge(14.0,0xffffff,0.09,1.0)
 }
 
 priv fn toggle_label(on: bool) -> str { if on { "On" } else { "Off" } }
 
 priv fn option(mut v: View, y: f64, key: str, name: str, note: str) needs { Window } {
-    let row = box_at(v.w-275.0,y,254.0,31.0)
-    if v.hover == key { row.fill(6.0,0x3c3b40) }
-    box_at(row.x+10.0,y,164.0,31.0).text(name,13.0,0.17,LOUD,0)
-    box_at(row.x+152.0,y,92.0,31.0).text(note,12.0,0.2,if note == "On" { GREEN } else { MUTED },2)
+    let row = box_at(v.w-248.0,y,236.0,31.0)
+    if v.hover == key { row.fill(6.0,0x333236) }
+    let toggle = note == "On" || note == "Off"
+    box_at(row.x+10.0,y,if toggle || note.is_empty() || note == "↗" { 184.0 } else { 122.0 },31.0).text(name,13.0,0.24,LOUD,0)
+    if toggle {
+        let on = note == "On"
+        let track = box_at(row.x+198.0,y+7.5,28.0,16.0)
+        track.fill(8.0,if on { LOUD } else { 0x373639 })
+        box_at(track.x+if on { 14.0 } else { 2.0 },track.y+2.0,12.0,12.0).fill(6.0,if on { 0x19181b } else { LOUD })
+    } else {
+        box_at(row.x+132.0,y,94.0,31.0).text(note,12.5,0.16,MUTED,2)
+    }
     v.hit(row,key,"$name $note",-1)
 }
 
-priv fn group(mut v: View, y: f64, name: str) needs { Window } {
-    box_at(v.w-265.0,y,235.0,24.0).text(name,11.0,0.4,MUTED,0)
+priv fn divider(v: View, y: f64) needs { Window } {
+    Window.line(v.w-248.0,y,v.w-12.0,y,1.0,0xffffff,0.07)
 }
 
 priv fn draw_options(s: Desktop, mut v: View) needs { Window } {
     let extra: f64 = if s.latest.is_empty() { 0.0 } else { 31.0 }
-    let r = box_at(v.w-282.0,44.0,268.0,425.0+extra)
+    let r = box_at(v.w-254.0,44.0,248.0,376.0+extra)
     popover(r)
     v.hit(r,"popover","Options",-1)
-    group(mut v,52.0,"INSTRUMENT")
-    option(mut v,76.0,"mirror","Mirror to FM-1",toggle_label(s.prefs.mirror))
-    option(mut v,107.0,"finishes","Finish","${s.prefs.finish}  ›")
-    option(mut v,138.0,"motion","Reduce motion",toggle_label(s.prefs.reduceMotion))
-    option(mut v,169.0,"eject","Eject cartridge","⏏")
-    group(mut v,209.0,"RECORDING")
-    option(mut v,233.0,"format","WAV format",if s.prefs.recordFloat { "32-bit float" } else { "24-bit PCM" })
-    option(mut v,264.0,"wait","Wait for sound",toggle_label(s.prefs.recordWaitForSound))
+    option(mut v,50.0,"finishes","Finish","${s.prefs.finish}   ›")
+    divider(v,85.5)
+    option(mut v,90.0,"mirror","Mirror to FM-1",toggle_label(s.prefs.mirror))
+    option(mut v,121.0,"motion","Reduce motion",toggle_label(s.prefs.reduceMotion))
+    option(mut v,152.0,"developer","Developer mode",toggle_label(s.dev))
+    divider(v,187.5)
+    box_at(v.w-238.0,190.0,213.0,24.0).text("Recording",11.0,0.18,MUTED,0)
     let folder = std.path.file_name(s.prefs.recordFolder) ?? "Choose…"
-    option(mut v,295.0,"folder","Save recordings to",folder)
-    group(mut v,335.0,"FM-1 DESKTOP")
-    option(mut v,359.0,"developer","Developer mode",toggle_label(s.dev))
-    option(mut v,390.0,"data","Show app data","↗")
-    option(mut v,421.0,"help","Keyboard shortcuts","↗")
-    if extra > 0.0 { option(mut v,452.0,"release","New version available",s.latest) }
+    option(mut v,212.0,"folder","Save to","$folder   ›")
+    option(mut v,243.0,"format","Format",if s.prefs.recordFloat { "WAV 32-bit float" } else { "WAV 24-bit" })
+    option(mut v,274.0,"wait","Start on first sound",toggle_label(s.prefs.recordWaitForSound))
+    divider(v,310.5)
+    option(mut v,316.0,"eject","Eject cartridge","⏏")
+    option(mut v,347.0,"data","Show app data","↗")
+    option(mut v,378.0,"help","Keyboard shortcuts","↗")
+    if extra > 0.0 { option(mut v,409.0,"release","New version",s.latest) }
 }
 
 priv fn finishes(s: Desktop, mut v: View) needs { Window } {
-    let r = box_at(v.w-282.0,44.0,268.0,315.0)
+    let r = box_at(v.w-254.0,44.0,248.0,315.0)
     popover(r)
     v.hit(r,"popover","Finishes",-1)
     option(mut v,52.0,"options-back","‹   Finish","")
     for i in 0..6 {
         let y = 89.0+i.to_f64()*43.0
-        let row = box_at(v.w-275.0,y,254.0,41.0)
+        let row = box_at(v.w-248.0,y,236.0,41.0)
         let key = "finish-$i"
         if v.hover == key || s.finish() == i { row.fill(7.0,0x38373b) }
         let c = PALETTE[i]
@@ -60,7 +69,7 @@ priv fn finishes(s: Desktop, mut v: View) needs { Window } {
         box_at(base.x+4.0,y+21.0,34.0,8.0).fill(2.0,c.rubber)
         box_at(base.x+10.0,y+11.0,9.0,8.0).fill(1.0,0x141417)
         box_at(row.x+64.0,y,150.0,41.0).text(FINISHES[i],13.0,0.21,LOUD,0)
-        if s.finish() == i { box_at(row.x+218.0,y,26.0,41.0).text("✓",15.0,0.3,GREEN,1) }
+        if s.finish() == i { box_at(row.x+202.0,y,26.0,41.0).text("✓",15.0,0.3,GREEN,1) }
         v.hit(row,key,FINISHES[i],i.to_i32())
     }
 }

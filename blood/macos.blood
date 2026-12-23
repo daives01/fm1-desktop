@@ -17,6 +17,7 @@ pub struct MacState {
     queue: u64 = 0
     control: u64 = 0
     canvas: u64 = 0
+    grain: u64 = 0
     fonts: u64 = 0
     space: u64 = 0
     accessible: u64 = 0
@@ -128,6 +129,7 @@ priv fn close_mac(move state: Mutex<MacState>) needs { Cocoa, Quartz } {
     }
     if s.frame.lcd != 0 { Quartz.release_image(s.frame.lcd) }
     if s.frame.face != 0 { Quartz.release_image(s.frame.face) }
+    if s.grain != 0 { Quartz.release_image(s.grain) }
     if s.canvas != 0 { Quartz.release_context(s.canvas) }
     if s.space != 0 { Quartz.release_space(s.space) }
     Cocoa.release(s.accessible)
@@ -156,6 +158,7 @@ pub layer WindowLayer: Window needs { Cocoa, Quartz, MacMethods, std.Unsafe } {
     fn rect(x: f64, y: f64, w: f64, h: f64, radius: f64, top: u32, bottom: u32, alpha: f64, stroke: f64) {
         state.with { mut s => s.rectangle(box_at(x,y,w,h),radius,top,bottom,alpha,stroke) }
     }
+    fn grain() { state.with { mut s => s.draw_grain() } }
     fn shadow(x: f64, y: f64, blur: f64, opacity: f64) {
         state.with { mut s => s.draw_shadow(x,y,blur,opacity) }
     }
