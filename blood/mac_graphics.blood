@@ -7,6 +7,11 @@ pub extern service Quartz {
     @c_symbol("kCGColorSpaceSRGB") fn srgb() -> std.ffi.Ptr<u64>
     fn space(name: u64) -> u64 = "CGColorSpaceCreateWithName"
     fn release_space(space: u64) = "CGColorSpaceRelease"
+    fn data(ctx: u64) -> u64 = "CGBitmapContextGetData"
+    fn row_bytes(ctx: u64) -> u64 = "CGBitmapContextGetBytesPerRow"
+    fn pixel_width(ctx: u64) -> u64 = "CGBitmapContextGetWidth"
+    fn pixel_height(ctx: u64) -> u64 = "CGBitmapContextGetHeight"
+    fn clear(ctx: u64, move r: Rect) = "CGContextClearRect"
     fn bitmap(data: u64, width: u64, height: u64, bits: u64, row: u64, space: u64, flags: u32) -> u64 = "CGBitmapContextCreate"
     fn snapshot(ctx: u64) -> u64 = "CGBitmapContextCreateImage"
     fn release_context(ctx: u64) = "CGContextRelease"
@@ -51,6 +56,7 @@ pub extern service Quartz {
 
     @c_symbol("kCTFontWeightTrait") fn weight_key() -> std.ffi.Ptr<u64>
     @c_symbol("kCTFontTraitsAttribute") fn traits_key() -> std.ffi.Ptr<u64>
+    @c_symbol("kCTKernAttributeName") fn kern_key() -> std.ffi.Ptr<u64>
     @c_symbol("kCTFontAttributeName") fn font_key() -> std.ffi.Ptr<u64>
     @c_symbol("kCTForegroundColorFromContextAttributeName") fn foreground_key() -> std.ffi.Ptr<u64>
     fn system_font(kind: u32, size: f64, language: u64) -> u64 = "CTFontCreateUIFontForLanguage"
@@ -214,6 +220,7 @@ pub fn MacState.present(s: MacState, all: bool) needs { Cocoa, std.Unsafe } {
     let storage = mac_frames(s.view)
     if storage.is_null() { return }
     storage.write(s.frame)
+    if !all && s.frame.display.w == 0.0 { return }
     if all {
         Cocoa.set(objc(),s.view,Cocoa.sel(c"setAccessibilityChildren:"),s.accessible)
         Cocoa.flag(objc(),s.view,Cocoa.sel(c"setNeedsDisplay:"),1)

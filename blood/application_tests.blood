@@ -177,3 +177,28 @@ test "cartridge actions stay on the label and the Hub keeps the panel stationary
         assert hit.key == "display" && hit.rect.x == screen.x && hit.rect.w == screen.w
     } }
 }
+
+test "dragging the seated cartridge away ejects it and dropping into the slot loads it" {
+    provide { std.Unsafe } { provide { std.sys.Host, MacWindow } {
+        let s = staged("fixture")?
+        let v = View {}
+        v.hit(box_at(550.0,60.0,200.0,120.0),"cartridge","Eject cartridge",-1)
+        v.hit(box_at(16.0,90.0,230.0,30.0),"firmware-0","Checkerboard",0)
+        s.pointer(mut v,2,650.0,100.0,0.0,0)?
+        assert s.running && s.seated_grab
+        s.pointer(mut v,4,700.0,140.0,0.0,0)?
+        assert s.over_slot
+        s.pointer(mut v,3,700.0,140.0,0.0,0)?
+        assert s.running && !s.seated_grab
+        s.pointer(mut v,2,650.0,100.0,0.0,0)?
+        s.pointer(mut v,4,1080.0,530.0,0.0,0)?
+        assert !s.over_slot
+        s.pointer(mut v,3,1080.0,530.0,0.0,0)?
+        assert !s.running && s.selected.is_empty()
+        s.pointer(mut v,2,50.0,98.0,0.0,0)?
+        s.pointer(mut v,4,660.0,150.0,0.0,0)?
+        assert s.over_slot
+        s.pointer(mut v,3,660.0,150.0,0.0,0)?
+        assert s.running && s.selected == s.entries[0].key
+    } }
+}

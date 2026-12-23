@@ -154,3 +154,32 @@ test "LCD snapshots preserve RGB scanlines and omit incomplete frames" {
         assert std.bytes.load_u32_be(image,end+8) == 0x49454e44
     }
 }
+
+test "Metal draws the orange plate and animates the cartridge across target resizes" {
+    provide { std.Unsafe } { provide { Cocoa, Quartz, MacBitmapTest } {
+        let pool = Cocoa.pool()
+        defer Cocoa.drain(pool)
+        let s = staged("fixture")?
+        let v = View {}
+        let mac = MacState {}
+        let dev = Cocoa.metal_device()
+        if dev != 0 {
+            Cocoa.release(dev)
+            for scale in [1.0f64,2.0f64] {
+                assert mac.begin_canvas(v.w,v.h,scale) == 1
+                assert mac.gpu.prepare(mac.canvas,(v.w-s.sidebar())*scale,scale)
+                mac.gpu.decal(mac.canvas,false)
+                mac.gpu.decal(mac.canvas,true)
+                v.rig.scale = scale.to_f32()
+                advance_rig(s,mut v,if scale == 1.0 { 0.016 } else { 1.0 })
+                assert v.rig.moving == (scale == 1.0)
+                assert mac.gpu.render(mac.canvas,v.rig.globals,v.rig.parts,v.rig.meshes)
+                let px = MacBitmapTest.bytes(mac.canvas)
+                let i = (scale*400.0).to_u64()*MacBitmapTest.stride(mac.canvas)+(scale*550.0).to_u64()*4
+                assert px.read_at(i) > 200 && px.read_at(i+1) < 160 && px.read_at(i+3) == 255
+                assert mac.end_canvas("") == 1
+            }
+        }
+        close_mac(Mutex.new(move mac))
+    } }
+}

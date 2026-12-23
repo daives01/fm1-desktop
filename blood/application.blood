@@ -48,7 +48,7 @@ pub fn Desktop.collect(mut s: Desktop, bus: Mutex<Updates>) needs { Window, std.
         (std.mem.take(mut u.screen),std.mem.take(mut u.echoes),std.mem.replace(mut u.selection,-1),std.mem.take(mut u.saved))
     }
     if !saved.is_empty() { s.saved = saved.clone(); s.notice_for("Recording saved") }
-    if !pixels.is_empty() && s.running && s.pending.is_empty() { Window.pixels(rgb(pixels)) }
+    if !pixels.is_empty() && s.running && s.pending.is_empty() { Window.pixels(rgb(pixels)); s.dirty = true }
     for e in echoes { s.echo(e) }
     if selection >= 0 { s.start(selection.to_u64()) }
 }
@@ -81,6 +81,7 @@ priv fn pump(mut s: Desktop, commands: std.sync.Channel<Command>, bus: Mutex<Upd
     let values: [f64;4] = [0.0;4]
     let data: [u8;8192] = [0;8192]
     let index: u64 = 0
+    let painted: u64 = 0
     let last: u64 = 0
     let check_release = (std.sys.Env.var("FM1_NO_UPDATE_CHECK") ?? "") != "1"
     let start = now()
@@ -101,14 +102,26 @@ priv fn pump(mut s: Desktop, commands: std.sync.Channel<Command>, bus: Mutex<Upd
             let _ = jobs.try_send(Job { op: ":release", dev: s.dev })
         }
         s.flush(commands,bus)
-        if time >= last + 13000000 { s.tick_ui(time); last = time }
-        if s.dirty { paint(s,mut v,"",1.0)?; s.dirty = false }
+        if time >= last + 13000000 {
+            s.tick_ui(time)
+            if v.metal && v.rig.moving { s.dirty = true }
+            last = time
+        }
+        if s.dirty {
+            if painted != 0 {
+                let elapsed = (time-painted).to_f32()/1000000000.0
+                v.delta = if elapsed > 0.05 && !v.rig.moving { 1.0/60.0 } else { std.num.min(elapsed,0.05) }
+            }
+            paint(s,mut v,"",1.0)?
+            s.dirty = false
+            painted = time
+        }
         if index < gestures.len() && time-start >= gestures[index].at {
             s.drive(mut v,gestures[index],time)?
             index += 1
             continue
         }
-        let kind = Window.event(mut values,mut data,0.012)
+        let kind = Window.event(mut values,mut data,if v.metal && v.rig.moving { 0.003 } else { 0.012 })
         if kind == 9 || kind < 0 { break }
         if kind == 0 { continue }
         let text = std.text.from_utf8_lossy(data[0..values[3].to_u64()])

@@ -3,10 +3,10 @@ Package {
     version: "0.1.1"
     entry: "fm1.main"
     ffi: Ffi {
-        symbols: ["fm1_panel_*", "fm1_input_packets", "fm1_output_render", "@indirect", "objc_*", "sel_registerName", "class_add*", "CG*", "CT*", "kCG*", "kCT*", "NS*", "renamex_np", "UTTypeData", "__atomic_*", "calloc", "free", "memcpy", "memset", "shm_open", "shm_unlink", "ftruncate", "fstat", "close", "mmap", "munmap", "pthread_jit_write_protect_np", "sys_icache_invalidate", "clock_gettime_nsec_np", "Audio*", "MIDI*", "kMIDI*", "CF*", "kCF*"]
+        symbols: ["fm1_panel_*", "fm1_input_packets", "fm1_output_render", "@indirect", "MTLCreateSystemDefaultDevice", "objc_*", "sel_registerName", "class_add*", "CG*", "CT*", "kCG*", "kCT*", "NS*", "renamex_np", "UTTypeData", "__atomic_*", "calloc", "free", "memcpy", "memset", "shm_open", "shm_unlink", "ftruncate", "fstat", "close", "mmap", "munmap", "pthread_jit_write_protect_np", "sys_icache_invalidate", "clock_gettime_nsec_np", "Audio*", "MIDI*", "kMIDI*", "CF*", "kCF*"]
         macos: Link {
             libs: ["objc"]
-            frameworks: ["AppKit", "CoreGraphics", "CoreText", "ImageIO", "UniformTypeIdentifiers", "Foundation", "CoreAudio", "AudioToolbox", "AudioUnit", "CoreMIDI", "CoreFoundation", "Security"]
+            frameworks: ["AppKit", "Metal", "CoreGraphics", "CoreText", "ImageIO", "UniformTypeIdentifiers", "Foundation", "CoreAudio", "AudioToolbox", "AudioUnit", "CoreMIDI", "CoreFoundation", "Security"]
         }
     }
 }

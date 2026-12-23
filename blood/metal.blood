@@ -1,0 +1,284 @@
+namespace fm1
+
+priv fn metal_error(error: u64) needs { Cocoa } {
+    if error == 0 { return }
+    let data = ns1(ns(error,c"localizedDescription"),c"dataUsingEncoding:",4)
+    if data != 0 { Cocoa.set(objc(),ns(Cocoa.cls(c"NSFileHandle"),c"fileHandleWithStandardError"),Cocoa.sel(c"writeData:"),data) }
+}
+
+priv fn shader_library(device: u64) -> u64 needs { Cocoa } {
+    let err: u64 = 0
+    let lib = Cocoa.library(objc(),device,Cocoa.sel(c"newLibraryWithSource:options:error:"),ns_text(DESK_SHADER),0,mut err)
+    if lib == 0 { metal_error(err) }
+    lib
+}
+
+@repr(C) @derive(Copy)
+pub struct MtlRegion {
+    x: u64 = 0
+    y: u64 = 0
+    z: u64 = 0
+    w: u64
+    h: u64
+    depth: u64 = 1
+}
+
+priv const DEPTH32: u64 = 252
+priv const RGBA16F: u64 = 115
+priv const RGBA8: u64 = 70
+
+priv struct Targets {
+    label_w: u64 = 0
+    label_h: u64 = 0
+    full: u64 = 0
+    w: u64 = 0
+    h: u64 = 0
+    depth: u64 = 0
+    color: u64 = 0
+    resolved: u64 = 0
+    result: u64 = 0
+    print: u64 = 0
+    labels: u64 = 0
+}
+
+priv fn Targets.close(t: Targets) needs { Cocoa } {
+    Cocoa.release(t.depth)
+    Cocoa.release(t.color)
+    Cocoa.release(t.resolved)
+    Cocoa.release(t.result)
+    Cocoa.release(t.print)
+    Cocoa.release(t.labels)
+}
+
+pub struct MetalDesk {
+    tried: bool = false
+    ready: bool = false
+    device: u64 = 0
+    queue: u64 = 0
+    shadow: u64 = 0
+    scene: u64 = 0
+    blit: u64 = 0
+    depth: u64 = 0
+    map: u64 = 0
+    vertices: u64 = 0
+    indices: u64 = 0
+    starts: Vec<u32> = []
+    counts: Vec<u32> = []
+    targets: Targets = Targets {}
+}
+
+pub fn MetalDesk.close(g: MetalDesk) needs { Cocoa } {
+    g.targets.close()
+    Cocoa.release(g.vertices)
+    Cocoa.release(g.indices)
+    Cocoa.release(g.map)
+    Cocoa.release(g.depth)
+    Cocoa.release(g.shadow)
+    Cocoa.release(g.scene)
+    Cocoa.release(g.blit)
+    Cocoa.release(g.queue)
+    Cocoa.release(g.device)
+}
+
+priv fn mset(obj: u64, name: std.ffi.CStr, value: u64) needs { Cocoa } {
+    Cocoa.set(objc(),obj,Cocoa.sel(name),value)
+}
+
+priv fn attachment(desc: u64) -> u64 needs { Cocoa } {
+    ns1(ns(desc,c"colorAttachments"),c"objectAtIndexedSubscript:",0)
+}
+
+priv fn pipeline(dev: u64, lib: u64, vertex: str, fragment: str, format: u64) -> u64 needs { Cocoa } {
+    let desc = ns_new(c"MTLRenderPipelineDescriptor")
+    defer Cocoa.release(desc)
+    let vs = ns1(lib,c"newFunctionWithName:",ns_text(vertex))
+    defer Cocoa.release(vs)
+    mset(desc,c"setVertexFunction:",vs)
+    if format != 0 {
+        let fs = ns1(lib,c"newFunctionWithName:",ns_text(fragment))
+        mset(desc,c"setFragmentFunction:",fs)
+        Cocoa.release(fs)
+        mset(attachment(desc),c"setPixelFormat:",format)
+    }
+    if format != RGBA8 { mset(desc,c"setDepthAttachmentPixelFormat:",DEPTH32) }
+    if format == RGBA16F { mset(desc,c"setRasterSampleCount:",4) }
+    let err: u64 = 0
+    let state = Cocoa.pipeline(objc(),dev,Cocoa.sel(c"newRenderPipelineStateWithDescriptor:error:"),desc,mut err)
+    if state == 0 { metal_error(err) }
+    state
+}
+
+priv fn texture(dev: u64, w: u64, h: u64, format: u64, usage: u64, shared: bool, multi: bool) -> u64 needs { Cocoa } {
+    let desc = ns_new(c"MTLTextureDescriptor")
+    defer Cocoa.release(desc)
+    mset(desc,c"setWidth:",w)
+    mset(desc,c"setHeight:",h)
+    mset(desc,c"setPixelFormat:",format)
+    mset(desc,c"setUsage:",usage)
+    mset(desc,c"setStorageMode:",if shared { 0 } else if multi { 3 } else { 2 })
+    if multi {
+        mset(desc,c"setTextureType:",4)
+        mset(desc,c"setSampleCount:",4)
+    }
+    ns1(dev,c"newTextureWithDescriptor:",desc)
+}
+
+priv fn buffer(dev: u64, data: [f32]) -> u64 needs { Cocoa } {
+    Cocoa.floats(objc(),dev,Cocoa.sel(c"newBufferWithBytes:length:options:"),data,data.len()*4,0)
+}
+
+priv fn MetalDesk.setup(mut g: MetalDesk) needs { Cocoa } {
+    g.tried = true
+    let dev = Cocoa.metal_device()
+    if dev == 0 { return }
+    g.device = dev
+    let lib = shader_library(dev)
+    if lib == 0 { return }
+    defer Cocoa.release(lib)
+    g.queue = ns(dev,c"newCommandQueue")
+    g.shadow = pipeline(dev,lib,"vs_shadow","",0)
+    g.scene = pipeline(dev,lib,"vs_main","fs_main",RGBA16F)
+    g.blit = pipeline(dev,lib,"vs_blit","fs_blit",RGBA8)
+    let desc = ns_new(c"MTLDepthStencilDescriptor")
+    defer Cocoa.release(desc)
+    mset(desc,c"setDepthCompareFunction:",1)
+    Cocoa.flag(objc(),desc,Cocoa.sel(c"setDepthWriteEnabled:"),1)
+    g.depth = ns1(dev,c"newDepthStencilStateWithDescriptor:",desc)
+    g.map = texture(dev,2048,2048,DEPTH32,5,false,false)
+    let mesh = DeskMesh.build()
+    g.vertices = buffer(dev,mesh.vertices)
+    g.indices = Cocoa.indices(objc(),dev,Cocoa.sel(c"newBufferWithBytes:length:options:"),mesh.indices,mesh.indices.len()*4,0)
+    g.starts = move mesh.starts
+    g.counts = move mesh.counts
+    g.ready = g.queue != 0 && g.shadow != 0 && g.scene != 0 && g.blit != 0 && g.depth != 0 &&
+        g.map != 0 && g.vertices != 0 && g.indices != 0
+}
+
+pub fn MetalDesk.prepare(mut g: MetalDesk, ctx: u64, room: f64, scale: f64) -> bool needs { Cocoa, Quartz } {
+    if ctx == 0 || room <= 0.0 { return false }
+    let w = room.ceil().to_u64()
+    let full = Quartz.pixel_width(ctx)
+    let h = Quartz.pixel_height(ctx)
+    if w > full || full > 16384 || h > 16384 || full*h > 22000000 || Quartz.data(ctx) == 0 { return false }
+    let pool = Cocoa.pool()
+    defer Cocoa.drain(pool)
+    if !g.tried { g.setup() }
+    if !g.ready { return false }
+    let label_w = std.num.min(full,(308.0*scale).ceil().to_u64())
+    let label_h = std.num.min(h,(407.0*scale).ceil().to_u64())
+    if g.targets.w == w && g.targets.h == h && g.targets.full == full &&
+        g.targets.label_w == label_w && g.targets.label_h == label_h { return true }
+    g.targets.close()
+    g.targets = Targets {}
+    let dev = g.device
+    let t = Targets {
+        full, w, h, label_w, label_h,
+        depth: texture(dev,w,h,DEPTH32,4,false,true),
+        color: texture(dev,w,h,RGBA16F,4,false,true),
+        resolved: texture(dev,w,h,RGBA16F,5,false,false),
+        result: texture(dev,w,h,RGBA8,4,true,false),
+        print: texture(dev,full,h,RGBA8,1,true,false),
+        labels: texture(dev,label_w,label_h,RGBA8,1,true,false)
+    }
+    if t.depth == 0 || t.color == 0 || t.resolved == 0 || t.result == 0 || t.print == 0 || t.labels == 0 {
+        t.close()
+        return false
+    }
+    g.targets = move t
+    true
+}
+
+// SAFETY: The current canvas stays alive from prepare through render. Both uploads
+// use subrectangles of its premultiplied RGBA buffer and the actual padded stride.
+// Metal copies the source before replaceRegion returns.
+pub fn MetalDesk.decal(g: MetalDesk, ctx: u64, labels: bool) needs { Cocoa, Quartz } {
+    let t = g.targets
+    let r = MtlRegion { w: if labels { t.label_w } else { t.full }, h: if labels { t.label_h } else { t.h } }
+    let tex = if labels { t.labels } else { t.print }
+    Cocoa.upload(objc(),tex,Cocoa.sel(c"replaceRegion:mipmapLevel:withBytes:bytesPerRow:"),move r,0,Quartz.data(ctx),Quartz.row_bytes(ctx))
+    if !labels {
+        let clear = box_at(-1.0,-1.0,310.0,409.0)
+        Quartz.clear(ctx,move clear)
+    }
+}
+
+priv fn pass_target(slot: u64, tex: u64, store: u64) needs { Cocoa } {
+    mset(slot,c"setTexture:",tex)
+    mset(slot,c"setLoadAction:",2)
+    mset(slot,c"setStoreAction:",store)
+}
+
+priv fn MetalDesk.encode(g: MetalDesk, cmd: u64, globals: u64, parts: u64, meshes: [u32], shadow: bool) -> bool needs { Cocoa } {
+    let desc = ns(Cocoa.cls(c"MTLRenderPassDescriptor"),c"renderPassDescriptor")
+    if shadow {
+        pass_target(ns(desc,c"depthAttachment"),g.map,1)
+    } else {
+        pass_target(ns(desc,c"depthAttachment"),g.targets.depth,0)
+        pass_target(attachment(desc),g.targets.color,2)
+        mset(attachment(desc),c"setResolveTexture:",g.targets.resolved)
+    }
+    let enc = ns1(cmd,c"renderCommandEncoderWithDescriptor:",desc)
+    if enc == 0 { return false }
+    mset(enc,c"setRenderPipelineState:",if shadow { g.shadow } else { g.scene })
+    mset(enc,c"setDepthStencilState:",g.depth)
+    // SAFETY: The mesh owns six floats per vertex. Each instance occupies nine
+    // float4s and the camera occupies thirteen, checked before encoding either pass.
+    let vertex = Cocoa.sel(c"setVertexBuffer:offset:atIndex:")
+    Cocoa.set3(objc(),enc,vertex,g.vertices,0,0)
+    Cocoa.set3(objc(),enc,vertex,parts,0,1)
+    Cocoa.set3(objc(),enc,vertex,globals,0,2)
+    if shadow {
+        Cocoa.bias(objc(),enc,Cocoa.sel(c"setDepthBias:slopeScale:clamp:"),2.0,2.0,0.0)
+    } else {
+        Cocoa.set3(objc(),enc,Cocoa.sel(c"setFragmentBuffer:offset:atIndex:"),globals,0,0)
+        let bind = Cocoa.sel(c"setFragmentTexture:atIndex:")
+        Cocoa.set2(objc(),enc,bind,g.targets.print,0)
+        Cocoa.set2(objc(),enc,bind,g.targets.labels,1)
+        Cocoa.set2(objc(),enc,bind,g.map,2)
+    }
+    let draw = Cocoa.sel(c"drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:")
+    let k: u64 = 0
+    while k < meshes.len() {
+        let id = meshes[k].to_u64()
+        let start = k
+        k += 1
+        while k < meshes.len() && meshes[k] == meshes[start] { k += 1 }
+        Cocoa.indexed(objc(),enc,draw,3,g.counts[id].to_u64(),1,g.indices,g.starts[id].to_u64()*4,k-start,0,start)
+    }
+    Cocoa.call(objc(),enc,Cocoa.sel(c"endEncoding"))
+    true
+}
+
+pub fn MetalDesk.render(g: MetalDesk, ctx: u64, globals: [f32], parts: [f32], meshes: [u32]) -> bool needs { Cocoa, Quartz } {
+    if !g.ready || ctx == 0 || globals.len() != 52 || parts.len() != meshes.len()*36 || meshes.is_empty() { return false }
+    let t = g.targets
+    if t.w == 0 || t.full != Quartz.pixel_width(ctx) || t.h != Quartz.pixel_height(ctx) { return false }
+    for id in meshes { if id.to_u64() >= g.counts.len() { return false } }
+    let pool = Cocoa.pool()
+    defer Cocoa.drain(pool)
+    let uniform = buffer(g.device,globals)
+    defer Cocoa.release(uniform)
+    let instances = buffer(g.device,parts)
+    defer Cocoa.release(instances)
+    if uniform == 0 || instances == 0 { return false }
+    let cmd = ns(g.queue,c"commandBuffer")
+    if !g.encode(cmd,uniform,instances,meshes,true) || !g.encode(cmd,uniform,instances,meshes,false) { return false }
+    let desc = ns(Cocoa.cls(c"MTLRenderPassDescriptor"),c"renderPassDescriptor")
+    pass_target(attachment(desc),t.result,1)
+    let enc = ns1(cmd,c"renderCommandEncoderWithDescriptor:",desc)
+    if enc == 0 { return false }
+    mset(enc,c"setRenderPipelineState:",g.blit)
+    Cocoa.set3(objc(),enc,Cocoa.sel(c"setFragmentBuffer:offset:atIndex:"),uniform,0,0)
+    Cocoa.set2(objc(),enc,Cocoa.sel(c"setFragmentTexture:atIndex:"),t.resolved,0)
+    Cocoa.set3(objc(),enc,Cocoa.sel(c"drawPrimitives:vertexStart:vertexCount:"),4,0,4)
+    Cocoa.call(objc(),enc,Cocoa.sel(c"endEncoding"))
+    Cocoa.call(objc(),cmd,Cocoa.sel(c"commit"))
+    Cocoa.call(objc(),cmd,Cocoa.sel(c"waitUntilCompleted"))
+    if ns(cmd,c"status") != 4 { metal_error(ns(cmd,c"error")); return false }
+    let area = MtlRegion { w: t.w, h: t.h }
+    // SAFETY: The pass finished successfully, and prepare checked the buffer and
+    // scene width. The offset leaves exactly t.w RGBA pixels on each canvas row.
+    let data = Quartz.data(ctx)+(t.full-t.w)*4
+    Cocoa.download(objc(),t.result,Cocoa.sel(c"getBytes:bytesPerRow:fromRegion:mipmapLevel:"),data,Quartz.row_bytes(ctx),move area,0)
+    true
+}

@@ -65,6 +65,7 @@ pub struct Desktop {
     pub drag_y: f64 = 0.0
     pub wheel: [f64; 8] = [0.0; 8]
     pub goal: [f64; 8] = [0.0; 8]
+    pub seated_grab: bool = false
     pub grab: i32 = -1
     pub grab_x: f64 = 0.0
     pub grab_y: f64 = 0.0

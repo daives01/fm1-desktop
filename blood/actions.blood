@@ -165,9 +165,13 @@ pub fn Desktop.pointer(mut s: Desktop, mut v: View, kind: i32, x: f64, y: f64, d
     if kind == 3 {
         if s.grab >= 0 {
             let index = s.grab.to_u64()
-            if s.over_slot || key == "firmware-$index" { s.start(index) }
+            let into = over_slot(v,s,x,y)
+            if s.seated_grab {
+                if !into || (x-s.grab_x).abs()+(y-s.grab_y).abs() <= 4.0 { s.halt(true) }
+            } else if into || key == "firmware-$index" { s.start(index) }
             s.dirty = true
         }
+        s.seated_grab = false
         s.grab = -1
         s.over_slot = false
         s.dragged = -1
@@ -182,7 +186,7 @@ pub fn Desktop.pointer(mut s: Desktop, mut v: View, kind: i32, x: f64, y: f64, d
             if key.starts_with("note-") { s.mouse_line(hit.index) }
             else if s.mouse < 41 { s.mouse_line(41) }
         } else if s.grab >= 0 {
-            s.over_slot = x > s.sidebar()+36.0 && y > 36.0 && y < v.h-48.0
+            s.over_slot = over_slot(v,s,x,y)
             s.dirty = true
         }
         return
@@ -192,6 +196,15 @@ pub fn Desktop.pointer(mut s: Desktop, mut v: View, kind: i32, x: f64, y: f64, d
     s.dirty = true
     if pad { s.mouse_line(hit.index) }
     else if knob { s.focused = hit.index; s.dragged = hit.index; s.drag_y = y }
-    else if key.starts_with("firmware-") { s.grab = hit.index; s.grab_x = x; s.grab_y = y }
+    else if key.starts_with("firmware-") || key == "cartridge" {
+        s.seated_grab = key == "cartridge"
+        s.grab = hit.index
+        if s.seated_grab {
+            let .Some(index) = s.chosen() else { s.seated_grab = false; return }
+            s.grab = index.to_i32()
+        }
+        s.grab_x = x
+        s.grab_y = y
+    }
     else { s.trigger(hit,time)? }
 }

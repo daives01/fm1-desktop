@@ -63,9 +63,14 @@ priv fn draw_sidebar(s: Desktop, mut v: View) needs { Window } {
 pub fn paint(s: Desktop, mut v: View, dest: str, density: f64) needs { Window } fails { Error } {
     if Window.begin(v.w,v.h,density) == 0 { fail Error { message: "Could not create drawing context" } }
     v.targets.clear()
-    box_at(0.0,0.0,v.w,v.h).gradient(0.0,0x252427,0x222124)
-    draw_device(s,mut v)
-    Window.grain()
+    v.metal = false
+    if s.icon || !draw_metal(s,mut v) {
+        v.targets.clear()
+        v.metal = false
+        box_at(0.0,0.0,v.w,v.h).gradient(0.0,0x252427,0x222124)
+        draw_device(s,mut v)
+        Window.grain()
+    }
     if s.icon {
         if Window.end(dest) == 0 { fail Error { message: "Could not render $dest" } }
         return

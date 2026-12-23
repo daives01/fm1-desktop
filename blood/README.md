@@ -34,6 +34,17 @@ blood/.native/fm1-desktop run MySynth.fwsc --for 3 --out /tmp/fm1-run
 
 `--scene` uses an in-memory library and no save directory. Repeat `--firmware` to add cartridges to the scene. The first one boots for three seconds on a virtual clock before the UI script starts. Use `--tree` for the current hit targets and `--script` to replay actions like [the library switch test](../scripts/switch.json). `--window-script` drives the live window and can play sound. Firmware scripts for `run` have a [separate format](../docs/DEBUGGING.md).
 
+### Metal rendering
+
+The desktop calls Metal through Blood's Objective-C bindings. macOS compiles [the embedded Metal Shading Language shaders](desk_shader.blood) on first use. The desk uses a 2048 × 2048 shadow map, a 4× multisampled HDR pass and a tone mapping pass. AppKit composites the result with the library, controls and menus. The app keeps the Core Graphics renderer for the icon, unavailable GPU resources and oversized canvases above 22 million pixels or 16,384 pixels on either axis.
+
+A still scene without a script or timeline starts with the springs settled. Supply `--frames N` to capture frame N at 60 Hz. Frame 1 starts at time zero. Script actions after the capture time are left out. Select **Reduce motion** in the options menu to snap controls and cartridges into place. The `metal` field in a saved scene tree identifies which renderer produced the frame.
+
+```sh
+blood/.native/fm1-desktop --scene fixture --frames 6 --snap /tmp/entering.png
+blood/.native/fm1-desktop --scene fixture --frames 60 --snap /tmp/seated.png --tree /tmp/seated.json
+```
+
 `FM1_DEV=1` or **Developer mode** in the options menu enables session logging. Open **Diagnostics** to see the output rate, underruns, block timing and mirror counters. Events append to `Dev/events.ndjson` and rotate at 8 MiB. The Blood firmware event uses `backend` for the emulator type, reserving `kind` for the event name.
 
 ## Verification
@@ -81,6 +92,7 @@ The profiler runs at 48 kHz with four seconds of warm-up and eight seconds of me
 | MIDI and the hardware mirror | [midi.blood](midi.blood), [link.blood](link.blood), [wire.blood](wire.blood), [codec.blood](codec.blood) |
 | Offline runs and diagnostics | [run.blood](run.blood), [diagnostics.blood](diagnostics.blood), [script.blood](script.blood), [scene.blood](scene.blood), [simulation.blood](simulation.blood) |
 | AppKit, accessibility and graphics | [macos.blood](macos.blood), [mac_app.blood](mac_app.blood), [mac_events.blood](mac_events.blood), [mac_files.blood](mac_files.blood), [mac_graphics.blood](mac_graphics.blood), [mac_text.blood](mac_text.blood) |
+| Metal, geometry and animation | [metal.blood](metal.blood), [desk_shader.blood](desk_shader.blood), [desk_mesh.blood](desk_mesh.blood), [desk_rig.blood](desk_rig.blood) |
 | Packages, flash and panel | [cartridge.blood](cartridge.blood), [presets.blood](presets.blood), [sectors.blood](sectors.blood), [spiflash.blood](spiflash.blood), [matrix.blood](matrix.blood) |
 | Dual-core emulator | [machine.blood](machine.blood), [processor.blood](processor.blood), [decode.blood](decode.blood), [arithmetic.blood](arithmetic.blood), [memory.blood](memory.blood) |
 | Native translation | [arm64.blood](arm64.blood), [code_memory.blood](code_memory.blood) |

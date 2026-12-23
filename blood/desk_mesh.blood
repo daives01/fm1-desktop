@@ -1,0 +1,114 @@
+namespace fm1
+
+pub struct DeskMesh {
+    pub vertices: Vec<f32> = []
+    pub indices: Vec<u32> = []
+    pub starts: Vec<u32> = []
+    pub counts: Vec<u32> = []
+}
+
+pub fn desk_mm(pixels: f32) -> f32 { pixels*161.5/916.0 }
+
+priv fn DeskMesh.vertex(mut g: DeskMesh, x: f32, y: f32, z: f32, nx: f32, ny: f32, nz: f32) {
+    g.vertices.push(x)
+    g.vertices.push(y)
+    g.vertices.push(z)
+    g.vertices.push(nx)
+    g.vertices.push(ny)
+    g.vertices.push(nz)
+}
+
+priv fn DeskMesh.triangle(mut g: DeskMesh, a: u32, b: u32, c: u32) {
+    g.indices.push(a)
+    g.indices.push(b)
+    g.indices.push(c)
+}
+
+priv fn DeskMesh.rounded(mut g: DeskMesh, w: f32, h: f32, radius: f32, z0: f32, z1: f32, bevel: f32) {
+    let base = (g.vertices.len()/6).to_u32()
+    let first = g.indices.len().to_u32()
+    let hw = w/2.0
+    let hh = h/2.0
+    let r = std.num.clamp(radius,0.01,std.num.min(hw,hh))
+    let b = std.num.clamp(bevel,0.0,std.num.min(r,z1-z0))
+    let n = std.num.clamp((r*3.0).ceil().to_u32(),4,24)
+    let quarter: f32 = 1.5707963267948966
+    let outline: Vec<[f32;4]> = []
+    for corner in 0..4 {
+        let x = if corner == 0 || corner == 3 { hw-r } else { r-hw }
+        let y = if corner < 2 { hh-r } else { r-hh }
+        for j in 0u32..n+1 {
+            let a = (corner.to_f32()+j.to_f32()/n.to_f32())*quarter
+            outline.push([x,y,a.cos(),a.sin()])
+        }
+    }
+    let count = outline.len().to_u32()
+    for ring in 0..8 {
+        let t: f32 = if ring < 2 { 0.0 } else { (ring-1).to_f32()/6.0*quarter }
+        let c = t.cos()
+        let s = t.sin()
+        let z = if ring == 0 { z0 } else { z1-b+b*s }
+        let radial = r-b*(1.0-c)
+        for o in outline {
+            g.vertex(o[0]+o[2]*radial,o[1]+o[3]*radial,z,o[2]*c,o[3]*c,s)
+        }
+    }
+    for ring in 0u32..7 {
+        let start = base+ring*count
+        for j in 0u32..count {
+            let a = start+j
+            let next = start+(j+1)%count
+            g.triangle(a,next,next+count)
+            g.triangle(a,next+count,a+count)
+        }
+    }
+    let center = (g.vertices.len()/6).to_u32()
+    g.vertex(0.0,0.0,z1,0.0,0.0,1.0)
+    let last = base+7*count
+    for j in 0u32..count { g.triangle(center,last+j,last+(j+1)%count) }
+    g.starts.push(first)
+    g.counts.push(g.indices.len().to_u32()-first)
+}
+
+pub fn DeskMesh.build() -> DeskMesh {
+    let g = DeskMesh {}
+    g.vertex(-500.0,-500.0,-28.6,0.0,0.0,1.0)
+    g.vertex(660.0,-500.0,-28.6,0.0,0.0,1.0)
+    g.vertex(660.0,600.0,-28.6,0.0,0.0,1.0)
+    g.vertex(-500.0,600.0,-28.6,0.0,0.0,1.0)
+    g.triangle(0,1,2)
+    g.triangle(0,2,3)
+    g.starts.push(0)
+    g.counts.push(6)
+    g.rounded(161.5,96.5,desk_mm(40.0),-28.6,0.0,1.8)
+    g.rounded(desk_mm(362.0),desk_mm(129.0),desk_mm(16.0),-1.2,0.35,0.35)
+    g.rounded(desk_mm(142.0),desk_mm(44.0),desk_mm(9.0),-1.2,0.35,0.35)
+    g.rounded(desk_mm(848.0),desk_mm(197.0),desk_mm(30.0),-1.2,0.35,0.35)
+    g.rounded(desk_mm(216.0),desk_mm(218.0),desk_mm(26.0),-0.5,0.7,0.5)
+    let knob = desk_mm(42.0)
+    g.rounded(knob,knob,knob/2.0,0.0,6.5,0.6)
+    g.rounded(desk_mm(47.0),desk_mm(45.0),desk_mm(45.0)*0.24,-1.0,2.6,1.0)
+    g.rounded(desk_mm(64.0),desk_mm(34.0),desk_mm(34.0)*0.3,-1.0,2.6,1.0)
+    g.rounded(desk_mm(44.0),desk_mm(82.0),desk_mm(44.0)/2.0,-1.0,3.2,1.5)
+    g.rounded(desk_mm(44.0),desk_mm(84.0),desk_mm(44.0)/2.0,-1.0,3.2,1.5)
+    g.rounded(52.0,40.0,2.4,-7.0,0.0,0.9)
+    g
+}
+
+test "desk meshes use the original fillet tessellation and global triangle indices" {
+    let g = DeskMesh.build()
+    assert g.vertices.len() == 4271*6
+    assert g.starts.len() == 12 && g.counts.len() == 12 && g.indices.len() == 23946
+    let vertex: u32 = 0
+    let index: u32 = 0
+    for i in 0..g.starts.len() {
+        assert g.starts[i] == index && g.counts[i]%3 == 0
+        let end = vertex+if i == 0 { 4 } else { 8*(g.counts[i]/45)+1 }
+        for j in index.to_u64()..(index+g.counts[i]).to_u64() {
+            assert g.indices[j] >= vertex && g.indices[j] < end
+        }
+        vertex = end
+        index += g.counts[i]
+    }
+    assert vertex.to_u64()*6 == g.vertices.len() && index.to_u64() == g.indices.len()
+}

@@ -117,8 +117,22 @@ pub fn staged(name: str) -> Desktop fails { Error } {
 
 priv fn save_tree(s: Desktop, v: View, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     make_parent(path)?
-    let data = "{\"text\":${quote(s.status)},\"selected\":${quote(s.selected)},\"targets\":${std.json.encode(v.targets)}}\n"
+    let data = "{\"metal\":${v.metal},\"text\":${quote(s.status)},\"selected\":${quote(s.selected)},\"targets\":${std.json.encode(v.targets)}}\n"
     std.sys.Fs.write_atomic(path,data)?
+}
+
+priv fn scene_time(frames: u64) -> u64 {
+    (std.num.clamp(frames,1,360000)-1)*1000000000/60
+}
+
+test "scene frame one starts the insertion at time zero" {
+    let s = staged("fixture")?
+    let v = View {}
+    advance_rig(s,mut v,scene_time(1).to_f32()/1000000000.0)
+    assert v.rig.parts[55*36+13] == -77.0
+    advance_rig(s,mut v,scene_time(2).to_f32()/1000000000.0)
+    assert (v.rig.parts[55*36+13]+74.912315).abs() < 0.0001
+    assert scene_time(61) == 1000000000 && scene_time(0) == 0
 }
 
 pub fn scene(args: [str]) needs { Window, JitMemory, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Error, std.sys.IoError } {
@@ -132,7 +146,7 @@ pub fn scene(args: [str]) needs { Window, JitMemory, std.sys.Fs, std.sys.Clock, 
     let scale: f64 = 2.0
     let timeline: Vec<u64> = []
     let gestures: Vec<Gesture> = []
-    let end: u64 = 0
+    let frame_time: Option<u64> = .None
     let i: u64 = 1
     while i < args.len() {
         if i+1 >= args.len() { fail Error { message: SCENE_USAGE } }
@@ -143,7 +157,7 @@ pub fn scene(args: [str]) needs { Window, JitMemory, std.sys.Fs, std.sys.Clock, 
             "--tree" => tree = value.clone()
             "--tree-at" => { for t in value.split(",") { timeline.push(seconds(t)?) } }
             "--script" => gestures = read_gestures(value)?
-            "--frames" => end = std.num.min(std.num.parse_u64(value) ?? 0,360000)*1000000000/60
+            "--frames" => frame_time = .Some(scene_time(std.num.parse_u64(value) ?? 0))
             "--width" => v.w = std.num.parse_f64(value) ?? 0.0
             "--height" => v.h = std.num.parse_f64(value) ?? 0.0
             "--scale" => scale = std.num.parse_f64(value) ?? 0.0
@@ -168,6 +182,8 @@ pub fn scene(args: [str]) needs { Window, JitMemory, std.sys.Fs, std.sys.Clock, 
     let fw = Firmware.boot(SYNTH,"",48000)?
     defer fw.close()
     s.advance_scene(mut fw,mut clock,0)?
+    let end = frame_time ?? 0
+    v.delta = if frame_time.is_none() && gestures.is_empty() && timeline.is_empty() { 1.0 } else { 0.0 }
     paint(s,mut v,"",scale)?
     let next: u64 = 0
     let at: u64 = 0
@@ -175,16 +191,21 @@ pub fn scene(args: [str]) needs { Window, JitMemory, std.sys.Fs, std.sys.Clock, 
         let final = n == timeline.len()
         let target = if final { std.num.max(at,end) } else { timeline[n] }
         if target < at { fail Error { message: "Specify --tree-at times in order" } }
-        while next < gestures.len() && (final || gestures[next].at <= target) {
+        while next < gestures.len() && ((final && frame_time.is_none()) || gestures[next].at <= target) {
             s.advance_scene(mut fw,mut clock,gestures[next].at-at)?
+            if v.metal {
+                advance_rig(s,mut v,(gestures[next].at-at).to_f32()/1000000000.0)
+            }
             at = gestures[next].at
             s.tick_ui(at)
             s.drive(mut v,gestures[next],at)?
             s.advance_scene(mut fw,mut clock,0)?
+            v.delta = 0.0
             paint(s,mut v,"",scale)?
             next += 1
         }
         s.advance_scene(mut fw,mut clock,std.num.max(at,target)-at)?
+        v.delta = (std.num.max(at,target)-at).to_f32()/1000000000.0
         at = std.num.max(at,target)
         s.tick_ui(at)
         s.advance_scene(mut fw,mut clock,0)?

@@ -1,14 +1,14 @@
 namespace fm1
 
-pub fn MacState.attributes(s: MacState, size: f64, weight: f64, mono: u8) -> u64 needs { Cocoa, Quartz, std.Unsafe } {
+pub fn MacState.attributes(s: MacState, size: f64, weight: f64, face: u8) -> u64 needs { Cocoa, Quartz, std.Unsafe } {
     let units = (size*32.0).round()
     let quantized = units/32.0
-    let number = units*1000.0+(weight*100.0).round()*2.0+mono.to_f64()
+    let number = units*1000.0+(weight*100.0).round()*3.0+face.to_f64()
     let key = Cocoa.from_real(objc(),Cocoa.cls(c"NSNumber"),Cocoa.sel(c"numberWithDouble:"),number)
     let cached = ns1(s.fonts,c"objectForKey:",key)
     if cached != 0 { return cached }
     if ns(s.fonts,c"count") >= 256 { Cocoa.call(objc(),s.fonts,Cocoa.sel(c"removeAllObjects")) }
-    let base = Quartz.system_font(if mono != 0 { 1 } else { 2 },quantized,0)
+    let base = Quartz.system_font(if face == 1 { 1 } else { 2 },quantized,0)
     if base == 0 { return 0 }
     defer Cocoa.release_cf(base)
     let bold = Cocoa.from_real(objc(),Cocoa.cls(c"NSNumber"),Cocoa.sel(c"numberWithDouble:"),weight)
@@ -23,6 +23,10 @@ pub fn MacState.attributes(s: MacState, size: f64, weight: f64, mono: u8) -> u64
     let put = Cocoa.sel(c"setObject:forKey:")
     Cocoa.set2(objc(),attrs,put,font,Quartz.font_key().read())
     Cocoa.set2(objc(),attrs,put,ns_yes(),Quartz.foreground_key().read())
+    if face == 2 {
+        let spacing = Cocoa.from_real(objc(),Cocoa.cls(c"NSNumber"),Cocoa.sel(c"numberWithDouble:"),size*0.02)
+        Cocoa.set2(objc(),attrs,put,spacing,Quartz.kern_key().read())
+    }
     Cocoa.set2(objc(),s.fonts,put,attrs,key)
     attrs
 }
@@ -47,12 +51,12 @@ priv fn mac_line(text: [u8], style: u64) -> u64 needs { Quartz, Cocoa } {
     Quartz.text_line(attributed)
 }
 
-pub fn MacState.draw_label(s: MacState, r: Rect, text: [u8], size: f64, weight: f64, rgb: u32, align: u8, mono: u8)
+pub fn MacState.draw_label(s: MacState, r: Rect, text: [u8], size: f64, weight: f64, rgb: u32, align: u8, face: u8)
     needs { Cocoa, Quartz, std.Unsafe } {
     if text.is_empty() || r.w <= 0.0 || r.h <= 0.0 || s.canvas == 0 { return }
     let pool = Cocoa.pool()
     defer Cocoa.drain(pool)
-    let style = s.attributes(size,weight,mono)
+    let style = s.attributes(size,weight,face)
     if style == 0 { return }
     let line = mac_line(text,style)
     if line == 0 { return }

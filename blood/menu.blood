@@ -75,7 +75,7 @@ priv fn finishes(s: Desktop, mut v: View) needs { Window } {
 }
 
 pub fn draw_overlays(s: Desktop, mut v: View) needs { Window } {
-    if s.grab >= 0 && s.grab.to_u64() < s.entries.len() && ((s.pointer_x-s.grab_x).abs()+(s.pointer_y-s.grab_y).abs() > 4.0) {
+    if !v.metal && s.grab >= 0 && s.grab.to_u64() < s.entries.len() && ((s.pointer_x-s.grab_x).abs()+(s.pointer_y-s.grab_y).abs() > 4.0) {
         let entry = s.entries[s.grab.to_u64()]
         let block = box_at(s.pointer_x-82.0,s.pointer_y-39.0,164.0,78.0)
         popover(block)

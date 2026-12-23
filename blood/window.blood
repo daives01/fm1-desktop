@@ -9,10 +9,13 @@ pub service Window {
     fn access(x: f64, y: f64, w: f64, h: f64, label: [u8], index: i32)
     fn begin(w: f64, h: f64, scale: f64) -> i32
     fn rect(x: f64, y: f64, w: f64, h: f64, radius: f64, top: u32, bottom: u32, alpha: f64, stroke: f64)
+    fn prepare_gpu(room: f64) -> f64
+    fn gpu_decal(labels: bool)
+    fn gpu_draw(globals: [f32], parts: [f32], meshes: [u32]) -> bool
     fn grain()
     fn shadow(x: f64, y: f64, blur: f64, opacity: f64)
     fn line(x: f64, y: f64, x2: f64, y2: f64, width: f64, color: u32, alpha: f64)
-    fn label(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, weight: f64, color: u32, align: u8, mono: u8)
+    fn label(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, weight: f64, color: u32, align: u8, face: u8)
     fn paragraph(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, color: u32)
     fn flatten()
     fn lcd(x: f64, y: f64, w: f64, h: f64)
@@ -89,6 +92,9 @@ pub struct Hit {
 pub struct View {
     pub w: f64 = 1280.0
     pub h: f64 = 800.0
+    pub rig: DeskRig = DeskRig {}
+    pub metal: bool = false
+    pub delta: f32 = 0.016666667
     pub hover: str = ""
     pub targets: Vec<Hit> = []
 }

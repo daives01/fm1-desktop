@@ -3,6 +3,7 @@ namespace fm1
 pub fn Desktop.release(mut s: Desktop) {
     s.mouse = -1
     s.dragged = -1
+    s.seated_grab = false
     s.grab = -1
     s.over_slot = false
     s.down = [false; 41]
@@ -19,6 +20,7 @@ pub fn Desktop.release_local(mut s: Desktop) {
     }
     s.mouse = -1
     s.dragged = -1
+    s.seated_grab = false
     s.grab = -1
     s.over_slot = false
     s.dirty = true

@@ -11,6 +11,7 @@ priv struct MacFrame {
 }
 
 pub struct MacState {
+    gpu: MetalDesk = MetalDesk {}
     app: u64 = 0
     window: u64 = 0
     view: u64 = 0
@@ -26,6 +27,16 @@ pub struct MacState {
 }
 
 pub extern service Cocoa {
+    @indirect fn floats(imp: u64, dev: u64, sel: u64, @ptr data: [f32], length: u64, options: u64) -> u64
+    @indirect fn indices(imp: u64, dev: u64, sel: u64, @ptr data: [u32], length: u64, options: u64) -> u64
+    @indirect fn upload(imp: u64, tex: u64, sel: u64, move area: MtlRegion, level: u64, data: u64, row: u64)
+    @indirect fn download(imp: u64, tex: u64, sel: u64, data: u64, row: u64, move area: MtlRegion, level: u64)
+    @indirect fn bias(imp: u64, enc: u64, sel: u64, bias: f32, slope: f32, clamp: f32)
+    @indirect fn set3(imp: u64, target: u64, sel: u64, a: u64, b: u64, c: u64)
+    @indirect fn indexed(imp: u64, enc: u64, sel: u64, primitive: u64, count: u64, kind: u64, buf: u64, offset: u64, instances: u64, vertex: u64, base: u64)
+    fn metal_device() -> u64 = "MTLCreateSystemDefaultDevice"
+    @indirect fn library(imp: u64, device: u64, sel: u64, source: u64, options: u64, mut error: u64) -> u64
+    @indirect fn pipeline(imp: u64, device: u64, sel: u64, descriptor: u64, mut error: u64) -> u64
     fn pool() -> u64 = "objc_autoreleasePoolPush"
     fn drain(p: u64) = "objc_autoreleasePoolPop"
     fn release(obj: u64) = "objc_release"
@@ -119,6 +130,7 @@ priv fn close_mac(move state: Mutex<MacState>) needs { Cocoa, Quartz } {
     let s = Mutex.into_inner(move state)
     let pool = Cocoa.pool()
     defer Cocoa.drain(pool)
+    s.gpu.close()
     if s.view != 0 {
         Cocoa.set(objc(),s.app,Cocoa.sel(c"setDelegate:"),0)
         Cocoa.set(objc(),s.window,Cocoa.sel(c"setDelegate:"),0)
@@ -158,6 +170,15 @@ pub layer WindowLayer: Window needs { Cocoa, Quartz, MacMethods, std.Unsafe } {
     fn rect(x: f64, y: f64, w: f64, h: f64, radius: f64, top: u32, bottom: u32, alpha: f64, stroke: f64) {
         state.with { mut s => s.rectangle(box_at(x,y,w,h),radius,top,bottom,alpha,stroke) }
     }
+    fn prepare_gpu(room: f64) -> f64 {
+        state.with { mut s => if s.gpu.prepare(s.canvas,room*s.scale,s.scale) { s.scale } else { 0.0 } }
+    }
+    fn gpu_decal(labels: bool) {
+        state.with { mut s => s.gpu.decal(s.canvas,labels) }
+    }
+    fn gpu_draw(globals: [f32], parts: [f32], meshes: [u32]) -> bool {
+        state.with { mut s => s.gpu.render(s.canvas,globals,parts,meshes) }
+    }
     fn grain() { state.with { mut s => s.draw_grain() } }
     fn shadow(x: f64, y: f64, blur: f64, opacity: f64) {
         state.with { mut s => s.draw_shadow(x,y,blur,opacity) }
@@ -165,8 +186,8 @@ pub layer WindowLayer: Window needs { Cocoa, Quartz, MacMethods, std.Unsafe } {
     fn line(x: f64, y: f64, x2: f64, y2: f64, width: f64, color: u32, alpha: f64) {
         state.with { mut s => s.draw_line(x,y,x2,y2,width,color,alpha) }
     }
-    fn label(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, weight: f64, color: u32, align: u8, mono: u8) {
-        state.with { mut s => s.draw_label(box_at(x,y,w,h),text,size,weight,color,align,mono) }
+    fn label(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, weight: f64, color: u32, align: u8, face: u8) {
+        state.with { mut s => s.draw_label(box_at(x,y,w,h),text,size,weight,color,align,face) }
     }
     fn paragraph(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, color: u32) {
         state.with { mut s => s.draw_paragraph(box_at(x,y,w,h),text,size,color) }

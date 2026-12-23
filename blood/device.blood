@@ -18,13 +18,21 @@ priv struct Device { x: f64, y: f64, k: f64, colors: Finish }
 priv fn Device.fit(v: View, s: Desktop) -> Device {
     let side = s.sidebar()
     let room = v.w - side
-    let ppm = std.num.min((room-48.0)/181.5,(v.h-36.0)/143.5)
+    let ppm = std.num.max(1.0,std.num.min((room-48.0)/181.5,(v.h-36.0)/143.5))
     Device { x: side+(room-161.5*ppm)/2.0, y: (v.h-81.5*ppm)/2.0, k: ppm*161.5/916.0, colors: PALETTE[s.finish()] }
+}
+
+pub fn over_slot(v: View, s: Desktop, x: f64, y: f64) -> bool {
+    let d = Device.fit(v,s)
+    let mm = d.k*916.0/161.5
+    let dy = (y-d.y)/mm
+    (x-d.x-345.0*d.k).abs() < 52.0*0.85*mm && dy >= -60.0 && dy < 24.0
 }
 
 priv fn Device.project(d: Device, x: f64, y: f64, w: f64, h: f64, z: f64) -> Rect {
     let f = 640.0/(640.0-z)
-    d.r(458.0+(x-458.0)*f,1209.6+(y-1209.6)*f,w*f,h*f)
+    let eye = 213.25*916.0/161.5
+    d.r(458.0+(x-458.0)*f,eye+(y-eye)*f,w*f,h*f)
 }
 
 priv fn dots(c: u8) -> u64 {
@@ -59,6 +67,8 @@ priv fn Device.legend(d: Device, x: f64, y: f64, label: str) needs { Window } {
     let origin = x-(label.len().to_f64()*6.0-1.0)*u/2.0
     for i in 0..label.len() {
         let glyph = dots(label.byte(i))
+        let used: u64 = 0
+        let left = origin+(i*6).to_f64()*u
         for row in 0..7 {
             let bits = (glyph >> (30-5*row))&31
             let col: u64 = 0
@@ -66,7 +76,21 @@ priv fn Device.legend(d: Device, x: f64, y: f64, label: str) needs { Window } {
                 if (bits&(16>>col)) == 0 { col += 1; continue }
                 let first = col
                 while col < 5 && bits&(16>>col) != 0 { col += 1 }
-                d.r(origin+(i*6+first).to_f64()*u,y+(row.to_f64()-3.5)*u,(col-first).to_f64()*u,1.03*u).fill(0.0,d.colors.print)
+                if col-first < 2 { continue }
+                for n in first..col { used = used | (1 << (34-5*row-n)) }
+                d.r(left+(first.to_f64()+0.1)*u,y+(row.to_f64()-3.525)*u,((col-first).to_f64()-0.2)*u,1.05*u).fill(0.0,d.colors.print)
+            }
+        }
+        for col in 0..5 {
+            let row: u64 = 0
+            while row < 7 {
+                let first = row
+                while row < 7 && ((glyph ^ used) & (1 << (34-5*row-col))) != 0 { row += 1 }
+                if row == first { row += 1; continue }
+                let vertical = row-first > 1
+                let dx = if vertical { -0.025 } else { 0.1 }
+                let dy = if vertical { 0.1 } else { -0.025 }
+                d.r(left+(col.to_f64()+dx)*u,y+(first.to_f64()-3.5+dy)*u,(1.0-2.0*dx)*u,((row-first).to_f64()-2.0*dy)*u).fill(0.0,d.colors.print)
             }
         }
     }
@@ -90,6 +114,10 @@ priv fn Device.knob(d: Device, s: Desktop, mut v: View, id: u64, x: f64, y: f64)
     let key = if id == 7 { "master" } else { "encoder-$id" }
     d.legend(x,y-if id < 4 { 41.0 } else { 43.0 },name)
     let cap = d.project(x-21.0,y-21.0,42.0,42.0,6.5)
+    if v.metal {
+        v.hit(cap,key,name,id.to_i32())
+        return
+    }
     let r = cap.w/2.0
     let cx = cap.x+r
     let cy = cap.y+r
@@ -133,8 +161,20 @@ priv fn Device.pad(d: Device, s: Desktop, mut v: View, line: u64, base: Rect, la
     let held = s.held(line)
     let note = line >= 14
     let r = if note { base.w/2.0 } else { 10.0*k }
-    let lift = (if note { 3.2 } else { 2.6 })-if held { 1.3 } else { 0.0 }
+    let lift = (if note { 3.2 } else { 2.6 })-if held && !v.metal { 1.3 } else { 0.0 }
     let cap = d.project((base.x-d.x)/k,(base.y-d.y)/k,base.w/k,base.h/k,lift)
+    if v.metal {
+        let ink = if s.finish() == 1 { 0x9fb0c8 } else { d.colors.ink }
+        if note {
+            if sharp(line-14) { base.offset(0.0,22.0*k).mono(pitch_label(line-14),8.4*k,0.23,ink) }
+        } else if line == 12 {
+            base.offset(0.0,-7.0*k).mono("PLAY",9.5*k,0.23,ink)
+            base.offset(0.0,7.0*k).mono("STOP",9.5*k,0.23,ink)
+            Window.line(base.x+11.15*k,base.y+base.h/2.0,base.x+base.w-11.15*k,base.y+base.h/2.0,k,ink,1.0)
+        } else { base.mono(label,if line < 2 { 9.0*k } else { 9.5*k },0.23,ink) }
+        v.hit(cap,key,label,line.to_i32())
+        return
+    }
     let c = d.colors.rubber
     let light = s.leds[line]
     let glow: f64 = if light == 2 { 1.0 } else if light == 1 { 0.47 } else { 0.0 }
@@ -241,7 +281,16 @@ priv fn Device.shell(d: Device, s: Desktop, mut v: View) needs { Window } {
 
 pub fn draw_device(s: Desktop, mut v: View) needs { Window } {
     let d = Device.fit(v,s)
-    d.shell(s,mut v)
+    if v.metal {
+        let lcd = d.r(252.0,56.0,186.0,186.0)
+        Window.lcd(lcd.x,lcd.y,lcd.w,lcd.h)
+        Window.flatten()
+        if !s.running {
+            let message = if s.selected.is_empty() { "Insert a cartridge" } else { "Stopped" }
+            lcd.text(message,10.23*d.k,0.3,0x70808a,1)
+        }
+        v.hit(d.project(252.0,56.0,186.0,186.0,0.7),"display","Enlarge display",-1)
+    } else { d.shell(s,mut v) }
     let xs: [f64; 8] = [516.0,618.0,721.0,824.0,172.0,172.0,76.0,74.0]
     for id in 0..8 {
         let y: f64 = if id == 5 || id == 6 { 182.0 } else { 85.0 }
@@ -270,4 +319,73 @@ pub fn stripe(name: str) -> u32 {
     let h: u32 = 2166136261
     for i in 0..name.len() { h = (h ^ name.byte(i).to_u32()) * 16777619 }
     colors[(h % 7).to_u64()]
+}
+
+pub fn advance_rig(s: Desktop, mut v: View, elapsed: f32) {
+    let rig = std.mem.replace(mut v.rig,DeskRig {})
+    let remaining = std.num.min(elapsed,2.0f32)
+    while true {
+        let step = std.num.min(remaining,1.0f32/60.0)
+        rig.update(s,v,step)
+        remaining -= step
+        if !rig.moving || remaining < 0.000001 { break }
+    }
+    v.rig = move rig
+}
+
+priv fn Device.hints(d: Device, s: Desktop, mut v: View) needs { Window } {
+    let k = d.k
+    for hit in v.targets {
+        if hit.key.starts_with("encoder-") || hit.key == "master" {
+            if hit.index == s.focused || hit.key == v.hover {
+                hit.rect.inset(-2.0*k).edge(hit.rect.w,0xffffff,0.85,1.2*k)
+            }
+            if s.protocol == 0 {
+                for i in 0..7 {
+                    if DIGITS[i] == hit.index { hit.rect.mono("${i+1}",hit.rect.w*0.3,0.3,0xb4b1b0) }
+                }
+            }
+        }
+        if s.protocol == 0 && hit.key.starts_with("note-") && hit.index >= 21 && hit.index < 39 {
+            hit.rect.mono(std.text.upper(LETTERS[hit.index.to_u64()-21]),hit.rect.w*0.36,0.3,mix(d.colors.ink,d.colors.rubber,0.45))
+        }
+    }
+    if !s.seated_grab && v.rig.labels[0] >= 0 {
+        let px = 916.0/161.5
+        let cart = d.project(345.0-26.0*px,-27.0*px,52.0*px,27.0*px,-1.4)
+        v.hit(cart,"cartridge","Eject cartridge",-1)
+        let action = if s.running { "stop-session" } else { "restart" }
+        let title = if s.running { "Stop firmware" } else { "Start firmware" }
+        let control = box_at(cart.x+cart.w-142.0*k,cart.y+cart.h-55.0*k,114.0*k,28.0*k)
+        if v.hover == "cartridge" || v.hover == action || !s.running {
+            control.fill(6.0*k,if v.hover == action { 0x37363a } else { 0x565459 })
+            control.text(title,13.0*k,0.28,LOUD,1)
+        }
+        v.hit(control,action,title,-1)
+    }
+}
+
+pub fn draw_metal(s: Desktop, mut v: View) -> bool needs { Window } {
+    let scale = Window.prepare_gpu(v.w-s.sidebar())
+    if scale == 0.0 { return false }
+    v.metal = true
+    v.rig.scale = scale.to_f32()
+    let elapsed = v.delta
+    advance_rig(s,mut v,elapsed)
+    draw_device(s,mut v)
+    Window.gpu_decal(false)
+    for j in 0..3 {
+        let id = v.rig.labels[j]
+        if id < 0 { continue }
+        let name = s.entries[id.to_u64()].name
+        let y = j.to_f64()*137.0
+        box_at(0.0,y,308.0,133.0).fill(7.98,0xebe5d8)
+        box_at(0.0,y,21.56,133.0).fill(0.0,stripe(name))
+        Window.label(36.96,y-1.0,255.64,133.0,name,47.0,0.32,0x1d1b19,0,2)
+    }
+    Window.gpu_decal(true)
+    if !Window.gpu_draw(v.rig.globals,v.rig.parts,v.rig.meshes) { return false }
+    let d = Device.fit(v,s)
+    d.hints(s,mut v)
+    true
 }

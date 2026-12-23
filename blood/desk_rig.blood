@@ -1,0 +1,313 @@
+namespace fm1
+
+@derive(Copy)
+priv struct DeskSpring { x: f32 = 0.0, v: f32 = 0.0 }
+
+priv fn DeskSpring.follow(mut f: DeskSpring, target: f32, omega: f32, dt: f32, eps: f32, calm: bool) -> bool {
+    if calm {
+        f.x = target
+        f.v = 0.0
+        return false
+    }
+    let x = f.x-target
+    let e = (-omega*dt).exp()
+    let slope = f.v+omega*x
+    f.x = target+(x+slope*dt)*e
+    f.v = (f.v-omega*slope*dt)*e
+    (f.x-target).abs() >= eps || f.v.abs() >= eps*10.0
+}
+
+priv struct DeskCart {
+    key: str
+    pos: [DeskSpring;3] = [DeskSpring {};3]
+    leaving: bool = false
+}
+
+pub struct DeskRig {
+    pub moving: bool = false
+    pub scale: f32 = 1.0
+    pub globals: Vec<f32> = []
+    pub parts: Vec<f32> = []
+    pub meshes: Vec<u32> = []
+    pub labels: [i32;3] = [-1;3]
+    press: [DeskSpring;41] = [DeskSpring {};41]
+    knobs: [DeskSpring;8] = [DeskSpring {};8]
+    carts: Vec<DeskCart> = []
+    selected: str = ""
+    previous: str = ""
+}
+
+priv fn desk_four(mut out: Vec<f32>, x: f32, y: f32, z: f32, w: f32) {
+    out.push(x)
+    out.push(y)
+    out.push(z)
+    out.push(w)
+}
+
+priv fn desk_shadows(mut g: Vec<f32>) {
+    let len: f32 = (0.42f32*0.42+0.62f32*0.62+1.0).sqrt()
+    let f: [f32;3] = [0.42/len,0.62/len,-1.0/len]
+    desk_four(mut g,-f[0],-f[1],-f[2],0.92)
+    let rl = (f[1]*f[1]+f[0]*f[0]).sqrt()
+    let r: [f32;3] = [f[1]/rl,-f[0]/rl,0.0]
+    let u: [f32;3] = [r[1]*f[2],-r[0]*f[2],r[0]*f[1]-r[1]*f[0]]
+    let axes: [[f32;3];3] = [r,u,f]
+    for k in 0..3 {
+        let a = axes[k]
+        let lo: f32 = 1000.0
+        let hi: f32 = -1000.0
+        for i in 0..8 {
+            let x: f32 = if i&4 == 0 { -120.0 } else { 280.0 }
+            let y: f32 = if i&2 == 0 { -150.0 } else { 210.0 }
+            let z: f32 = if i&1 == 0 { -29.6 } else { 60.0 }
+            let dot = x*a[0]+y*a[1]+z*a[2]
+            lo = std.num.min(lo,dot)
+            hi = std.num.max(hi,dot)
+        }
+        let range = if k == 2 { hi-lo } else { (hi-lo)/2.0 }
+        let origin = if k == 2 { lo } else { (hi+lo)/2.0 }
+        desk_four(mut g,a[0]/range,a[1]/range,a[2]/range,-origin/range)
+    }
+}
+
+priv fn DeskRig.camera(mut r: DeskRig, s: Desktop, v: View) -> [f32;3] {
+    let side = s.sidebar().to_f32()
+    let w = v.w.to_f32()-side
+    let h = v.h.to_f32()
+    let ppm = std.num.max(1.0,std.num.min((w-48.0)/181.5,(h-36.0)/143.5))
+    let x = side+(w-161.5*ppm)/2.0
+    let y = (h-143.5*ppm)/2.0+31.0*ppm
+    let k = r.scale
+    r.globals.clear()
+    desk_four(mut r.globals,80.75,213.25,640.0,0.0)
+    desk_four(mut r.globals,(x-side)*k,y*k,ppm*k,0.0)
+    desk_four(mut r.globals,(w*k).ceil(),(h*k).ceil(),560.0,708.6)
+    desk_shadows(mut r.globals)
+    desk_four(mut r.globals,x*k,y*k,ppm*k,1.0)
+    desk_four(mut r.globals,(v.w.to_f32()*k).ceil(),(h*k).ceil(),0.0,1.0/2048.0)
+    for j in 0..3 { desk_four(mut r.globals,0.0,j.to_f32()*137.0*k,308.0*k,133.0*k) }
+    desk_four(mut r.globals,-22.0,-17.0,44.0,19.0)
+    [x,y,ppm]
+}
+
+priv fn desk_linear(byte: u32) -> f32 {
+    let c = (byte&255).to_f32()/255.0
+    if c <= 0.04045 { c/12.92 } else { ((c+0.055)/1.055).pow(2.4) }
+}
+
+priv fn desk_color(rgb: u32) -> [f32;3] {
+    [desk_linear(rgb>>16),desk_linear(rgb>>8),desk_linear(rgb)]
+}
+
+priv fn DeskRig.part(mut r: DeskRig, mesh: u32, at: [f32;3], kind: f32, color: [f32;3], rough: f32) -> u64 {
+    let start = r.parts.len()
+    r.meshes.push(mesh)
+    desk_four(mut r.parts,1.0,0.0,0.0,0.0)
+    desk_four(mut r.parts,0.0,1.0,0.0,0.0)
+    desk_four(mut r.parts,0.0,0.0,1.0,0.0)
+    desk_four(mut r.parts,at[0],at[1],at[2],1.0)
+    desk_four(mut r.parts,color[0],color[1],color[2],rough)
+    desk_four(mut r.parts,kind,0.0,0.0,0.0)
+    desk_four(mut r.parts,at[0],at[1],0.0,0.0)
+    desk_four(mut r.parts,0.0,0.0,0.0,0.0)
+    desk_four(mut r.parts,0.0,0.0,0.0,0.0)
+    start
+}
+
+priv fn DeskRig.rotate(mut r: DeskRig, i: u64, yaw: f32, pitch: f32, roll: f32) {
+    let sy = yaw.sin()
+    let cy = yaw.cos()
+    let sp = pitch.sin()
+    let cp = pitch.cos()
+    let sr = roll.sin()
+    let cr = roll.cos()
+    r.parts[i] = cy*cr-sy*sp*sr
+    r.parts[i+1] = sy*cr+cy*sp*sr
+    r.parts[i+2] = -cp*sr
+    r.parts[i+4] = -sy*cp
+    r.parts[i+5] = cy*cp
+    r.parts[i+6] = sp
+    r.parts[i+8] = cy*sr+sy*sp*cr
+    r.parts[i+9] = sy*sr-cy*sp*cr
+    r.parts[i+10] = cp*cr
+}
+
+priv fn desk_light(led: u8) -> f32 {
+    match led { 2 => 1.0, 1 => 0.1, _ => 0.0 }
+}
+
+priv fn DeskRig.controls(mut r: DeskRig, s: Desktop, dt: f32, rubber: [f32;3]) {
+    let calm = s.prefs.reduceMotion
+    let order: [u64;8] = [7,4,6,5,0,1,2,3]
+    let xs: [f32;8] = [74.0,172.0,76.0,172.0,516.0,618.0,721.0,824.0]
+    let black = desk_color(0x1c1c1e)
+    for k in 0..8 {
+        let id = order[k]
+        let angle = if id == 7 { (s.master.to_f32()/127.0-0.5)*5.235987756 } else { s.goal[id].to_f32() }
+        if r.knobs[k].follow(angle,30.0,dt,0.002,calm) { r.moving = true }
+        let y: f32 = if k == 2 || k == 3 { 182.0 } else { 85.0 }
+        let base = r.part(6,[desk_mm(xs[k]),desk_mm(y),0.0],3.0,black,0.55)
+        let yaw = r.knobs[k].x
+        r.rotate(base,yaw,0.0,0.0)
+        r.parts[base+32] = desk_mm(42.0)/2.0
+    }
+    let naturals: f32 = 0.0
+    for k in 0..41 {
+        let line = if k < 14 { (k+2)%14 } else { k }
+        let target: f32 = if s.held(line) { 1.3 } else { 0.0 }
+        if r.press[line].follow(target,70.0,dt,0.01,calm) { r.moving = true }
+        let z = -r.press[line].x
+        if k < 14 {
+            let x: f32 = if line < 2 { 91.0+66.0*line.to_f32() } else { 528.0+57.2*(k%6).to_f32() }
+            let y: f32 = if line < 2 { 258.0 } else if k < 6 { 187.0 } else { 245.0 }
+            let i = r.part(if line < 2 { 8 } else { 7 },[desk_mm(x),desk_mm(y),z],2.0,rubber,0.6)
+            r.parts[i+22] = desk_light(s.leds[line])
+            if line == 13 { r.parts[i+23] = 1.0 }
+            r.parts[i+33] = 1.0
+        } else {
+            let sharp_key = match (line-14)%12 { 1 | 3 | 5 | 8 | 10 => true, _ => false }
+            let x = 71.0+51.6*(naturals-if sharp_key { 0.5 } else { 0.0 })
+            let y: f32 = if sharp_key { 370.0 } else { 466.0 }
+            let i = r.part(if sharp_key { 10 } else { 9 },[desk_mm(x),desk_mm(y),z],2.0,rubber,0.62)
+            r.parts[i+22] = desk_light(s.leds[line])
+            r.parts[i+26] = desk_mm(44.0)
+            r.parts[i+27] = desk_mm(if sharp_key { 84.0 } else { 82.0 })
+            r.parts[i+32] = 1.0
+            if !sharp_key { naturals += 1.0 }
+        }
+    }
+}
+
+priv fn DeskRig.ensure_cart(mut r: DeskRig, key: str, at: [f32;3]) {
+    if key.is_empty() { return }
+    for c in r.carts { if c.key == key { return } }
+    let cart = DeskCart { key: key.clone() }
+    for axis in 0..3 { cart.pos[axis].x = at[axis] }
+    r.carts.push(move cart)
+}
+
+priv fn DeskRig.cartridges(mut r: DeskRig, s: Desktop, camera: [f32;3], dt: f32) {
+    let calm = s.prefs.reduceMotion
+    if r.selected != s.selected {
+        if !r.selected.is_empty() { r.previous = r.selected.clone() }
+        r.selected = s.selected.clone()
+    }
+    let dragging = s.grab >= 0 && s.grab.to_u64() < s.entries.len() &&
+        (s.pointer_x-s.grab_x).abs()+(s.pointer_y-s.grab_y).abs() > 4.0
+    let held = if dragging { s.entries[s.grab.to_u64()].key.clone() } else { "" }
+    r.labels = [-1;3]
+    for i in 0..s.entries.len() {
+        let key = s.entries[i].key
+        if key == s.selected { r.labels[0] = i.to_i32() }
+        if key == held { r.labels[1] = i.to_i32() }
+        if key == r.previous { r.labels[2] = i.to_i32() }
+    }
+    let home: [f32;3] = [desk_mm(345.0),-7.0,-8.4]
+    let f: f32 = 640.0/(640.0-26.0)
+    let x = 80.75+((s.pointer_x.to_f32()-camera[0])/camera[2]-80.75)/f
+    let y = 213.25+((s.pointer_y.to_f32()-camera[1])/camera[2]-213.25)/f
+    if dragging { r.ensure_cart(held,[x,y,19.0]) }
+    if r.labels[0] >= 0 && s.selected != held { r.ensure_cart(s.selected,[home[0],home[1]-70.0,home[2]+14.0]) }
+    for cart in mut r.carts {
+        let grabbed = cart.key == held
+        let seated = !grabbed && cart.key == s.selected && r.labels[0] >= 0
+        cart.leaving = !grabbed && !seated
+        let target = home
+        let speed: f32 = 16.0
+        if grabbed {
+            if s.over_slot {
+                target = [home[0],home[1]-15.0,home[2]+3.0]
+                speed = 26.0
+            } else {
+                target = [x,y+4.0,19.0]
+                speed = 34.0
+            }
+        } else if !seated {
+            target = [cart.pos[0].x,-260.0,30.0]
+            speed = 7.0
+        }
+        if !calm && !seated { r.moving = true }
+        for axis in 0..3 {
+            if cart.pos[axis].follow(target[axis],speed,dt,0.02,calm) { r.moving = true }
+        }
+    }
+    r.carts.retain { c => !c.leaving || (!calm && c.pos[1].x >= -200.0) }
+    let plastic = desk_color(0x2d2c32)
+    for j in 0..r.carts.len() {
+        let p = r.carts[j].pos
+        let grab = r.carts[j].key == held
+        let leaving = r.carts[j].leaving
+        let last = r.carts[j].key == r.previous
+        let i = r.part(11,[p[0].x,p[1].x,p[2].x],6.0,plastic,0.34)
+        if grab || leaving {
+            let pitch = std.num.clamp(p[1].v*0.0016,-0.22,0.22)
+            let roll = -std.num.clamp(p[0].v*0.0016,-0.22,0.22)
+            r.rotate(i,0.0,pitch,roll)
+        }
+        r.parts[i+26] = 52.0
+        r.parts[i+27] = 40.0
+        r.parts[i+32] = if grab { 1.0 } else if !leaving { 0.0 } else if last { 2.0 } else { -1.0 }
+    }
+}
+
+pub fn DeskRig.update(mut r: DeskRig, s: Desktop, v: View, dt: f32) {
+    let step = std.num.clamp(dt,0.0,0.05)
+    r.moving = false
+    r.parts.clear()
+    r.meshes.clear()
+    let camera = r.camera(s,v)
+    let finish = s.finish()
+    let shells: [u32;6] = [0xe2542b,0xece8e0,0x2e2f2f,0x2a2a2b,0xd6cec6,0xb48ac8]
+    let pads: [u32;6] = [0xa9432f,0x33435c,0x1f2020,0x79c9bd,0x2c3031,0x5b4b9c]
+    let body = desk_color(shells[finish])
+    let rubber = desk_color(pads[finish])
+    let tray: [f32;3] = [rubber[0]*0.8,rubber[1]*0.8,rubber[2]*0.8]
+    let _ = r.part(0,[0.0,0.0,0.0],5.0,desk_color(0x232226),0.92)
+    let plate = r.part(1,[80.75,48.25,0.0],1.0,body,0.4)
+    r.parts[plate+21] = 0.3
+    let _ = r.part(2,[desk_mm(670.0),desk_mm(215.5),0.0],2.0,tray,0.7)
+    let _ = r.part(3,[desk_mm(124.0),desk_mm(258.0),0.0],2.0,tray,0.7)
+    let _ = r.part(4,[desk_mm(458.0),desk_mm(414.5),0.0],2.0,tray,0.7)
+    let bezel = r.part(5,[desk_mm(345.0),desk_mm(149.0),0.0],4.0,desk_color(0x060708),0.06)
+    r.parts[bezel+34] = desk_mm(186.0)/2.0
+    r.controls(s,step,rubber)
+    r.cartridges(s,camera,step)
+}
+
+test "desk springs follow keys, cartridge pickup, seating and ejection at 60 Hz" {
+    let s = staged("fixture")?
+    let v = View {}
+    let r = DeskRig { scale: 2.0 }
+    s.goal[0] = 1.0
+    s.down[21] = true
+    s.leds[13] = 1
+    s.leds[17] = 2
+    r.update(s,v,1.0/60.0)
+    assert r.globals.len() == 52 && r.globals[8] == 2040.0 && r.globals[32] == 2560.0
+    assert r.moving && r.parts.len() == 56*36 && r.meshes[55] == 11
+    assert (r.parts[55*36+13]+74.912315).abs() < 0.0001
+    assert r.parts[25*36+22] == 0.1 && r.parts[31*36+22] == 1.0
+    for _ in 0..41 { r.update(s,v,1.0/60.0) }
+    assert !r.moving && (r.parts[55*36+13]+7.0).abs() < 0.02
+    assert (r.knobs[4].x-1.0).abs() < 0.002 && (r.press[21].x-1.3).abs() < 0.01
+    s.grab = 0
+    s.pointer_x = 560.0
+    s.pointer_y = 245.0
+    for _ in 0..20 { r.update(s,v,1.0/60.0) }
+    assert r.labels[1] == 0 && r.meshes.len() == 57 && r.parts[56*36+32] == 1.0
+    s.over_slot = true
+    for _ in 0..14 { r.update(s,v,1.0/60.0) }
+    assert r.parts[56*36+13] < 0.0 && r.parts[56*36+14] < 0.0
+    s.grab = -1
+    s.selected = s.entries[0].key.clone()
+    r.update(s,v,1.0/60.0)
+    assert r.labels[0] == 0 && r.labels[2] == 1
+    assert r.parts[55*36+32] == 2.0 && r.parts[56*36+32] == 0.0
+    for _ in 0..90 { r.update(s,v,1.0/60.0) }
+    assert !r.moving && r.meshes.len() == 56
+    s.prefs.reduceMotion = true
+    s.selected = ""
+    s.down[21] = false
+    r.update(s,v,1.0/60.0)
+    assert !r.moving && r.press[21].x == 0.0 && r.meshes.len() == 55
+}
