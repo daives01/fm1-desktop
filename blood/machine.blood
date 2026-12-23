@@ -105,6 +105,7 @@ priv fn Cpu.primary(mut cpu: Cpu, mut b: Board, mut jit: Translator, n: u32) -> 
             if ran != 0 {
                 done += ran
                 b.io.cycles += (ran-1).to_u64()
+                if b.fault != BAD_PC || (solo && b.released) || b.waiting[0] != 0 { break }
                 continue
             }
         }

@@ -4,7 +4,7 @@ namespace fm1
 pub struct SkipArm { start: u32, middle: u32, end: u32 }
 
 pub struct Cpu {
-    r: [u32; 20] = [0;20]
+    r: [u32; 24] = [0;24]
     s: [u32; 16] = [0;16]
     pc: u32
     id: u32 = 0

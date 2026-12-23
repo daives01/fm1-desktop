@@ -100,8 +100,21 @@ pub fn Translator.execute(mut t: Translator, mut cpu: Cpu, mut b: Board, budget:
     if t.slots[slot] == 0 { t.translate(mut b,cpu.pc,slot) }
     let entry = t.slots[slot]
     if entry <= 1 { return 0 }
+    cpu.r[20] = if cpu.enabled { 1 } else { 0 }
+    cpu.r[21] = if b.io.any() { 1 } else { 0 }
+    cpu.r[22] = b.p33.con & ~0x12
+    cpu.r[23] = b.p33.dat
     let result = JitMemory.enter(entry,mut cpu.r,mut b.ram,b.xip,budget,t.slots,stop,cpu.flags,b.executable)
     cpu.pc = result.to_u32()
     cpu.flags = cpu.r[19]
-    budget-(result>>32).to_u32()
+    cpu.enabled = cpu.r[20] != 0
+    let left = (result>>32).to_u32()
+    let ran = budget-(left&0x7fffffff)
+    if left>>31 != 0 && b.core == 0 && ran < budget {
+        b.io.cycles += ran.to_u64()
+        cpu.step(mut b)
+        b.io.cycles -= ran.to_u64()
+        return ran+1
+    }
+    ran
 }

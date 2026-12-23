@@ -58,3 +58,29 @@ test "a guest RAM write and a flash update invalidate translated instructions" {
         assert run_block(mut m,XIP_BASE) == 1 && m.cpu.r[0] == 4
     } }
 }
+
+test "translated power reads and interrupt enables respect pending interrupts and short budgets" {
+    provide { std.Unsafe } { provide { JitMemory } {
+        let rom = Vec.zeroed_u8(16)
+        rom.put_u32_le(0,0x60100060)
+        rom.put_u32_le(4,0x00616112)
+        rom.put_u32_le(8,1)
+        let cart = Cartridge { entry: XIP_BASE, xip: move rom, flash: Vec.zeroed_u8(FLASH_SIZE), chip: 0, identity: "test" }
+        let m = Machine.boot(move cart)
+        defer m.finish()
+        m.cpu.r[1] = P33_CON
+        m.board.p33.con = 0x113
+        m.board.p33.dat = 0x76543210
+        assert run_block(mut m,XIP_BASE) == 4
+        assert m.cpu.enabled && m.cpu.pc == XIP_BASE+8
+        assert m.cpu.r[0] == 0x101 && m.cpu.r[2] == 0x76543210
+        m.cpu.pc = XIP_BASE
+        m.board.io.pending = 1
+        m.board.p33.dat = 42
+        assert m.jit.execute(mut m.cpu,mut m.board,3,0) == 0
+        assert m.cpu.enabled && m.cpu.pc == XIP_BASE
+        assert m.jit.execute(mut m.cpu,mut m.board,32,0) == 4
+        assert m.cpu.enabled && m.cpu.pc == XIP_BASE+8 && m.cpu.r[2] == 42
+        assert m.board.io.cycles == 0
+    } }
+}

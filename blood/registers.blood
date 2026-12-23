@@ -132,6 +132,7 @@ priv fn signal_unit(addr: u32) -> bool {
 }
 
 pub fn Board.io_read(mut b: Board, addr: u32) -> u32 {
+    if addr == P33_CON || addr == P33_DAT { return b.p33.read(addr) }
     if signal_unit(addr) { return b.hw_read(addr,b.io.cycles) }
     let v = b.regs[reg_index(addr)]
     if addr >= 0x11c00 && addr < 0x11c20 { return b.spi.read(addr) }
@@ -150,7 +151,6 @@ pub fn Board.io_read(mut b: Board, addr: u32) -> u32 {
             b.random = x
             if addr == 0x13b00 { x.to_u32() } else { (x>>32).to_u32() }
         }
-        0x13e08 | 0x13e0c => b.p33.read(addr)
         _ => b.io.read_register(addr,b.core,v)
     }
 }
@@ -283,6 +283,11 @@ priv fn Board.spi_transfer(mut b: Board, addr: u32, v: u32) {
 }
 
 pub fn Board.io_write(mut b: Board, addr: u32, v: u32) {
+    if addr == P33_CON || addr == P33_DAT {
+        b.regs[reg_index(addr)] = v
+        b.power(addr,v)
+        return
+    }
     if addr >= 0x11c00 && addr < 0x11c20 {
         b.spi.write(addr,v,mut b.flash)
         b.sync_flash()
@@ -312,7 +317,6 @@ pub fn Board.io_write(mut b: Board, addr: u32, v: u32) {
             b.sync_flash()
             b.io.next_due = 0
         }
-        0x13e08 | 0x13e0c => b.power(addr,v)
         0x11d00 => {
             if v&0x4000 != 0 || v&0x2000 == 0 { b.io.irq(16,false) }
             if v&0x2000 == 0 { b.io.spi1_at = NEVER }

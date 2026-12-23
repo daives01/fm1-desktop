@@ -44,6 +44,7 @@ priv fn ArmBlock.constant(mut a: ArmBlock, reg: u32, value: u32) {
 }
 
 priv fn ArmBlock.read(mut a: ArmBlock, dst: u32, guest: u32) {
+    if guest != ZERO && a.code.len() != 0 && a.code[a.code.len()-1] == (0xb9000000|(guest<<10)|dst) { return }
     if guest == ZERO { a.emit(0x2a1f03e0|dst) }
     else { a.emit(0xb9400000|(guest<<10)|dst) }
 }
@@ -86,12 +87,15 @@ priv fn ArmBlock.exit(mut a: ArmBlock, dest: u32) {
 
 priv fn ArmBlock.finish(mut a: ArmBlock) {
     // SAFETY: The first comparison checks the budget for the whole straight-line
-    // block. Side exits deduct only the instructions already committed.
+    // block. The first two guards stop for budget and secondary probing.
+    // Later guards set bit 31 of the remaining budget for one interpreter
+    // step. Both cores run slices of at most 1048576 instructions.
     a.code[0] = 0x7100007f|(a.count<<10)
     for j in 0..a.exits.len() {
         let e = a.exits[j]
         a.code[e.index] |= (a.code.len()-e.index).to_u32()<<5
         if e.restore { a.read(6,19) }
+        if j >= 2 { a.emit(0x32010063) } // orr w3,w3,#0x80000000
         if e.spent != 0 { a.emit(0x51000063|(e.spent<<10)) }
         a.exit(e.pc)
     }
@@ -129,12 +133,22 @@ pub fn ArmBlock.prelude(length: u32) -> Vec<u32> {
     move a.code
 }
 
+priv fn ArmBlock.slot(mut a: ArmBlock, target: u32, slot: u32) {
+    // SAFETY: link validates the constant slot. Reload it on every visit
+    // so that invalidated RAM blocks cannot be entered through stale links.
+    a.constant(9,slot)
+    a.emit(0xf8695889) // ldr x9,[x4,w9,uxtw #3]
+    a.emit(0xf100053f)
+    a.emit(0x54000049) // b.ls +8
+    a.emit(0xd61f0120)
+    a.exit(target)
+}
+
 @overflow(wrap)
 priv fn ArmBlock.link(mut a: ArmBlock, target: u32, dispatch: [u64], arena: u64) {
     if target-RAM_BASE < 1048576 && target&1 == 0 {
         if target == a.start { a.branch(a.base); return }
-        a.constant(8,target)
-        a.branch(DISPATCH)
+        a.slot(target,524288+((target-RAM_BASE)>>1))
         return
     }
     let delta = target-XIP_BASE
@@ -143,8 +157,7 @@ priv fn ArmBlock.link(mut a: ArmBlock, target: u32, dispatch: [u64], arena: u64)
         if target == a.start { a.branch(a.base); return }
         if p >= arena && p-arena < ARENA_SIZE { a.branch(((p-arena)>>2).to_u32()); return }
         if p == 1 { a.exit(target); return }
-        a.constant(8,target)
-        a.branch(DISPATCH)
+        a.slot(target,delta>>1)
     } else { a.exit(target) }
 }
 
@@ -241,10 +254,16 @@ priv fn ArmBlock.unary(mut a: ArmBlock, i: Insn) -> bool {
             if i.k == 1 { return false }
             a.emit(0x5ac01129)
         }
+        .Absolute => {
+            a.emit(0x7100013f)
+            a.emit(0x5a895529)
+            a.emit(0x531f7d2a)
+            a.emit(0x4b0a0129)
+        }
         .Negate => a.emit(0x4b0903e9)
         _ => return false
     }
-    if i.op != .Negate { a.nz(9) }
+    if i.op != .Negate && i.op != .Absolute { a.nz(9) }
     a.write(i.d,9)
     true
 }
@@ -252,8 +271,7 @@ priv fn ArmBlock.unary(mut a: ArmBlock, i: Insn) -> bool {
 // SAFETY: w11 is an untrusted guest address. Check every byte of the transfer
 // before using a pointer. The comparison is unsigned to reject underflow.
 priv fn ArmBlock.address(mut a: ArmBlock, width: u32, writable: bool) {
-    a.constant(15,RAM_BASE)
-    a.emit(0x4b0f016c)  // sub w12,w11,w15
+    a.emit(0x520a096c)  // eor w12,w11,#0x01c00000
     if width == 2 { a.emit(0x121f798c) }
     a.constant(14,1048576-width)
     a.emit(0x6b0e019f)  // cmp w12,w14
@@ -281,7 +299,20 @@ priv fn ArmBlock.address(mut a: ArmBlock, width: u32, writable: bool) {
     if width == 2 { a.emit(0x121f798c) }
     a.constant(14,a.size-width)
     a.emit(0x6b0e019f)
-    a.guard(8)
+    if width == 4 {
+        let rom = a.code.len()
+        a.emit(0x54000009)
+        a.constant(15,P33_CON)
+        a.emit(0x4b0f016c)
+        a.emit(0x7100119f)
+        a.guard(8)
+        a.emit(0x7200059f)
+        a.guard(1)
+        a.plus(12,12,88)
+        a.emit(0xaa0003ed)
+        a.emit(0x14000004)
+        a.code[rom] |= (a.code.len()-rom).to_u32()<<5
+    } else { a.guard(8) }
     a.emit(0xaa0203ed)  // mov x13,x2
     a.emit(0x14000002)
     a.code[ram] |= (a.code.len()-ram).to_u32()<<5
@@ -443,6 +474,15 @@ priv fn ArmBlock.simple(mut a: ArmBlock, i: Insn) -> bool {
             a.write(i.d,9)
         }
         .Left | .Right | .Arithmetic => return a.shift(i)
+        .Dsp => {
+            if i.v&0xeffe != 0xe434 { return false }
+            a.read(9,i.a)
+            a.read(10,i.b)
+            a.emit(0x6b0a013f)
+            let cond:u32 = if i.v&65536 == 0 { 2 } else { 10 }
+            a.emit(0x1a8a0129|((cond^(i.v&1))<<12))
+            a.write(i.d,9)
+        }
         .Float => return a.fpu(i)
         .Read | .Write => return a.memory(i)
         .Modify => return a.modify(i)
@@ -559,6 +599,16 @@ pub fn ArmBlock.compile(mut a: ArmBlock, b: Board, at: u32, offset: u32, table: 
         } else if i.pair { false }
         else { match i.op {
             .Call | .Jump | .Compare | .Decrement | .Predicate => a.control(i,b,table,arena)
+            .Enable => {
+                if i.v != 0 {
+                    a.read(9,21)
+                    a.emit(0x7100013f)
+                    a.guard(1)
+                }
+                a.constant(9,i.v)
+                a.write(20,9)
+                true
+            }
             _ => a.simple(i)
         } }
         if !ok {
