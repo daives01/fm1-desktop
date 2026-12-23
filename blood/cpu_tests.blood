@@ -84,3 +84,162 @@ test "translated power reads and interrupt enables respect pending interrupts an
         assert m.board.io.cycles == 0
     } }
 }
+
+priv fn test_program(words: [u32]) -> Machine needs { JitMemory } {
+    let rom = Vec.zeroed_u8(words.len()*4+16)
+    for i in 0..words.len() { rom.put_u32_le(i*4,words[i]) }
+    rom.put_u32_le(words.len()*4,1)
+    Machine.boot(Cartridge { entry: XIP_BASE, xip: move rom, flash: Vec.zeroed_u8(FLASH_SIZE), chip: 0, identity: "test" })
+}
+
+test "translated shifts, divides and double word operations agree at boundaries" {
+    provide { std.Unsafe } { provide { JitMemory } {
+        let ops: [u32;13] = [0x2512e1c8,0x2510e1c8,0x2513e1c8,0x2510e1f4,0x2511e1f4,0x2510e1f8,0x3510e1f8,0x3510e1fc,0x2510e1fe,0x280ee1d0,0x2c0ee1d0,0x200ee1d0,0x2510e1fc]
+        let amounts: [u32;9] = [0,1,8,31,32,33,255,256,0xffffffff]
+        for j in 0..ops.len() {
+            let m = test_program([ops[j]])
+            defer m.finish()
+            let pc = XIP_BASE
+            let op = m.board.instruction(pc)
+            assert op.size == 4
+            for n in amounts {
+                let fast = Cpu { pc, flags: 3 }
+                let slow = Cpu { pc, flags: 3 }
+                fast.r[1] = 0x80000000
+                fast.r[2] = 0x87654321
+                fast.r[3] = 0xabcdef01
+                fast.r[5] = n
+                slow.r = fast.r
+                slow.step(mut m.board)
+                let k = 0u32
+                for _ in 0..4 {
+                    k = m.jit.execute(mut fast,mut m.board,1,0)
+                    if k != 0 { break }
+                }
+                assert k == 1
+                compare_core(slow,fast)
+            }
+        }
+    } }
+}
+
+test "translated predicates take one arm and preserve the faulting instruction boundary" {
+    provide { std.Unsafe } { provide { JitMemory } {
+        let m = test_program([0x1000e8b0,0x23406000])
+        defer m.finish()
+        assert run_block(mut m,XIP_BASE) == 1 && m.cpu.pc == XIP_BASE+6
+        m.cpu.pc = XIP_BASE
+        m.cpu.r[0] = RAM_BASE
+        m.board.store(RAM_BASE,4,57)
+        assert m.jit.execute(mut m.cpu,mut m.board,2,0) == 2
+        assert m.cpu.pc == XIP_BASE+8 && m.cpu.r[0] == 57
+        m.cpu.pc = XIP_BASE
+        m.cpu.r[0] = RAM_BASE
+        assert m.jit.execute(mut m.cpu,mut m.board,1,0) == 1
+        assert m.cpu.pc == XIP_BASE+4 && m.cpu.skips.len() == 1
+        m.cpu.step(mut m.board)
+        assert m.cpu.pc == XIP_BASE+8 && m.cpu.r[0] == 57 && m.cpu.skips.is_empty()
+    } }
+}
+
+test "translated timer reads include block offset and secondary reads still poll" {
+    provide { std.Unsafe } { provide { JitMemory } {
+        let m = test_program([0x60102140])
+        defer m.finish()
+        m.cpu.r[1] = 0x10804
+        m.board.io.t4_control = 1
+        m.board.io.cycles = 99
+        m.board.io.in_isr = true
+        assert run_block(mut m,XIP_BASE) == 2 && m.cpu.r[0] == 10
+        m.board.core = 1
+        m.cpu.pc = XIP_BASE
+        assert m.jit.execute(mut m.cpu,mut m.board,2,0) == 1
+        m.cpu.step(mut m.board)
+        assert m.cpu.r[0] == 9 && m.board.io.aux_read == 99
+    } }
+}
+
+test "translated polling preserves writes and never skips a changing counter" {
+    provide { std.Unsafe } { provide { JitMemory } {
+        let m = test_program([0x9ef76090,0x9ef721c0])
+        defer m.finish()
+        m.cpu.r[0] = 77
+        m.cpu.r[1] = RAM_BASE
+        m.run(20000)?
+        assert m.board.load(RAM_BASE,4) == 77 && m.cpu.pc == XIP_BASE
+        m.cpu.pc += 4
+        m.run(20000)?
+        assert m.cpu.r[0] == 10077 && m.board.io.cycles == 40000
+    } }
+}
+
+test "translated forward jumps link warmed destinations and expire on flash replacement" {
+    provide { std.Unsafe } { provide { JitMemory } {
+        let m = test_program([0x00018104,0x00012140])
+        defer m.finish()
+        assert run_block(mut m,XIP_BASE) == 1 && m.cpu.pc == XIP_BASE+4
+        assert run_block(mut m,XIP_BASE+4) == 1
+        assert run_block(mut m,XIP_BASE) == 2 && m.cpu.r[0] == 1
+        m.board.flash.put_u32_le(16384,0x00018104)
+        m.board.flash.put_u32_le(16388,0x00012240)
+        m.board.mirror(16384,16392)
+        assert run_block(mut m,XIP_BASE) == 1 && m.cpu.pc == XIP_BASE+4
+        assert run_block(mut m,XIP_BASE+4) == 1 && m.cpu.r[0] == 2
+    } }
+}
+
+test "translated interrupt priority and port shadows agree with single stepping" {
+    provide { std.Unsafe } { provide { JitMemory } {
+        let words: [u32;5] = [0x0b00e064,0x2b80e064,0x3b00e064,0x644164c6,0x615761d7]
+        let m = test_program(words)
+        let slow = test_program(words)
+        defer m.finish()
+        slow.finish()
+        for _ in 0..5 {
+            let fast = Cpu { pc: XIP_BASE }
+            fast.levels.push(3)
+            fast.s[11] = 0x100
+            fast.r[2] = 0x200
+            fast.r[4] = P33_DAT-16
+            fast.r[5] = 0x13100-4
+            fast.r[6] = 0x53
+            fast.r[7] = 0x350
+            slow.cpu = Cpu { pc: XIP_BASE }
+            slow.cpu.levels.push(3)
+            slow.cpu.s[11] = 0x100
+            slow.cpu.r = fast.r
+            for _ in 0..7 { slow.cpu.step(mut slow.board) }
+            let n = m.jit.execute(mut fast,mut m.board,7,0)
+            for _ in n.to_u64()..7 { fast.step(mut m.board) }
+            compare_core(fast,slow.cpu)
+            assert m.board.p33.dat == slow.board.p33.dat && m.board.p33.con == slow.board.p33.con
+            assert m.board.regs == slow.board.regs
+            assert fast.r[1] == 0x53 && fast.r[7] == m.board.io.adc_control
+            assert m.board.io.adc_control == slow.board.io.adc_control
+        }
+    } }
+}
+
+test "translated paired port store uses the pre-pair source value" {
+    provide { std.Unsafe } { provide { JitMemory } {
+        let m = test_program([0x4408f1b1,0x000160d1])
+        defer m.finish()
+        m.cpu.r[1] = 0x350
+        m.cpu.r[4] = 0
+        m.cpu.r[5] = 0x13100
+        assert run_block(mut m,XIP_BASE) == 2
+        assert m.cpu.r[1] == 0 && m.board.io.adc_control == 0x3d0
+        assert m.cpu.pc == XIP_BASE+6 && !m.cpu.pending
+    } }
+}
+
+test "translated multi-instruction true arm charges only its own instructions" {
+    provide { std.Unsafe } { provide { JitMemory } {
+        let m = test_program([0xa000e831,0x21c22142,0x224221c2,0x00012342])
+        defer m.finish()
+        assert run_block(mut m,XIP_BASE) == 4
+        assert m.cpu.r[2] == 3 && m.cpu.pc == XIP_BASE+14
+        m.cpu.r[1] = 1
+        assert run_block(mut m,XIP_BASE) == 1 && m.cpu.pc == XIP_BASE+10
+    } }
+}

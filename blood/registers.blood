@@ -133,6 +133,7 @@ priv fn signal_unit(addr: u32) -> bool {
 
 pub fn Board.io_read(mut b: Board, addr: u32) -> u32 {
     if addr == P33_CON || addr == P33_DAT { return b.p33.read(addr) }
+    if addr == 0x50000 || addr == 0x501c0 || addr == 0x11804 || addr == 0x11900 { return b.regs[reg_index(addr)] }
     if signal_unit(addr) { return b.hw_read(addr,b.io.cycles) }
     let v = b.regs[reg_index(addr)]
     if addr >= 0x11c00 && addr < 0x11c20 { return b.spi.read(addr) }
@@ -204,17 +205,6 @@ priv fn Peripheral.write_register(mut p: Peripheral, addr: u32, v: u32) {
         0x12e0c => p.dac_mode = v&255
         0x12e1c => p.dac_addr = v
         0x12e20 => p.dac_words = v&65535
-        0x13100 => {
-            let status = p.adc_control&128
-            if v&64 != 0 {
-                status = if v&16 != 0 { 128 } else { 0 }
-                if status != 0 { p.matrix.sample = p.matrix.convert((v>>8)&15,p.cycles) }
-                let pending = p.pending
-                p.irq(24,v&48 == 48)
-                if pending != p.pending { p.next_due = 0 }
-            }
-            p.adc_control = (v&0xffffff7f)|status
-        }
         0x1eef0ec => {
             if v&64 != 0 { p.irq(3,false) }
             if p.tick_control&1 == 0 && v&1 != 0 {
@@ -282,7 +272,29 @@ priv fn Board.spi_transfer(mut b: Board, addr: u32, v: u32) {
     }
 }
 
+priv fn Peripheral.write_adc(mut p: Peripheral, v: u32) {
+    let status = p.adc_control&128
+    if v&64 != 0 {
+        status = if v&16 != 0 { 128 } else { 0 }
+        if status != 0 { p.matrix.sample = p.matrix.convert((v>>8)&15,p.cycles) }
+        let pending = p.pending
+        p.irq(24,v&48 == 48)
+        if pending != p.pending { p.next_due = 0 }
+    }
+    p.adc_control = (v&0xffffff7f)|status
+}
+
 pub fn Board.io_write(mut b: Board, addr: u32, v: u32) {
+    if addr == 0x13100 {
+        b.regs[reg_index(addr)] = v
+        b.io.write_adc(v)
+        return
+    }
+    if addr == 0x50000 || addr == 0x501c0 {
+        b.regs[reg_index(addr)] = v
+        b.io.matrix.gpio(addr,v,b.io.cycles)
+        return
+    }
     if addr == P33_CON || addr == P33_DAT {
         b.regs[reg_index(addr)] = v
         b.power(addr,v)

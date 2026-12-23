@@ -84,6 +84,48 @@ priv fn Board.blocked(mut b: Board, wait: u32) -> bool {
     b.load(wait,1) != 0
 }
 
+// SAFETY: Only skip whole rounds before the next deadline. Device
+// accesses, lock operations and stores outside tracked RAM stop the
+// probe. A repeating PC alone is insufficient: verify the architectural
+// state and the original contents of every touched RAM word.
+priv fn Cpu.poll_round(mut cpu: Cpu, mut b: Board, room: u32) -> u32 {
+    b.probe_after = b.io.cycles+b.retry
+    if cpu.pending || cpu.rep_end != 0 || !cpu.skips.is_empty() || b.io.any() { return 0 }
+    b.retry = std.num.min(1048576,b.retry*2)
+    let start = cpu.pc
+    let regs = cpu.r
+    let special = cpu.s
+    let flags = cpu.flags
+    let enabled = cpu.enabled
+    b.saved.clear()
+    b.probing = true
+    let count: u32 = 0
+    defer {
+        b.probing = false
+        if b.probe_after > b.io.cycles { b.probe_after += count.to_u64()*48 }
+    }
+    while count < 96 && count < room/2 {
+        let op = b.instruction(cpu.pc)
+        match op.op {
+            .Lock | .Unlock | .TestSet | .Idle | .Trap | .Invalid | .InterruptReturn => break
+            _ => ()
+        }
+        if count != 0 { b.io.cycles += 1 }
+        cpu.step_decoded(mut b,op)
+        count += 1
+        if !b.probing || b.fault != BAD_PC || b.reset != 0 || b.io.next_due <= b.io.cycles || b.io.any() { break }
+        if cpu.pc != start || cpu.pending || cpu.rep_end != 0 || !cpu.skips.is_empty() { continue }
+        if cpu.r != regs || cpu.s != special || cpu.flags != flags || cpu.enabled != enabled { break }
+        for e in b.saved { if b.load(RAM_BASE+e.offset.to_u32(),4) != e.old { return count } }
+        let extra = ((room-count)/count)*count
+        b.io.cycles += extra.to_u64()
+        b.probe_after = b.io.cycles
+        b.retry = 256
+        return count+extra
+    }
+    count
+}
+
 priv fn Cpu.primary(mut cpu: Cpu, mut b: Board, mut jit: Translator, n: u32) -> u32 needs { JitMemory } {
     b.core = 0
     if b.paused[0] && b.released && b.reset == 0 {
@@ -101,6 +143,14 @@ priv fn Cpu.primary(mut cpu: Cpu, mut b: Board, mut jit: Translator, n: u32) -> 
         b.io.in_isr = !cpu.levels.is_empty()
         if b.io.next_due > b.io.cycles {
             let room = std.num.min((n-done).to_u64(),b.io.next_due-b.io.cycles).to_u32()
+            if room >= 1024 && jit.base != 0 && b.io.cycles >= b.probe_after && cpu.levels.is_empty() {
+                let steps = cpu.poll_round(mut b,room)
+                if steps != 0 {
+                    done += steps
+                    if b.fault != BAD_PC || (solo && b.released) || b.waiting[0] != 0 { break }
+                    continue
+                }
+            }
             let ran = jit.execute(mut cpu,mut b,room,0)
             if ran != 0 {
                 done += ran

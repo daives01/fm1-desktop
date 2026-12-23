@@ -4,7 +4,7 @@ namespace fm1
 pub struct SkipArm { start: u32, middle: u32, end: u32 }
 
 pub struct Cpu {
-    r: [u32; 24] = [0;24]
+    r: [u32; 35] = [0;35]
     s: [u32; 16] = [0;16]
     pc: u32
     id: u32 = 0
@@ -203,6 +203,12 @@ priv fn Cpu.reset_arm(mut cpu: Cpu, middle: u32) {
     cpu.skips.retain { arm => arm.middle != middle }
 }
 
+pub fn Board.modify(mut bus: Board, addr: u32, op: Op, rhs: u32) {
+    let old = if op == .Move { 0 } else { bus.load(addr,4) }
+    let discard: u32 = 0
+    bus.store(addr,4,math_op(mut discard,op,old,rhs))
+}
+
 @overflow(wrap)
 priv fn Cpu.exec(mut cpu: Cpu, mut bus: Board, i: Insn) -> bool {
     let next = cpu.pc+i.size
@@ -227,12 +233,7 @@ priv fn Cpu.exec(mut cpu: Cpu, mut bus: Board, i: Insn) -> bool {
             cpu.pc = if i.a == ZERO { next+i.x } else { a }
             return true
         }
-        .Modify => {
-            let addr = a+i.x
-            let old = if i.modify == .Move { 0 } else { bus.load(addr,4) }
-            let discard: u32 = 0
-            bus.store(addr,4,math_op(mut discard,i.modify,old,b))
-        }
+        .Modify => bus.modify(a+i.x,i.modify,b)
         .MoveLow | .MoveHigh | .ByteWrite | .Extend | .Invert | .Negate | .Absolute | .Reverse | .CountZeros | .Saturate | .Rotate | .Extract | .Insert | .Divide => {
             cpu.r[d] = unary_op(mut cpu.flags,i,a,b,cpu.r[d])
         }
@@ -299,6 +300,18 @@ priv fn Cpu.exec(mut cpu: Cpu, mut bus: Board, i: Insn) -> bool {
     false
 }
 
+@overflow(wrap)
+pub fn Cpu.store_pair(mut cpu: Cpu, mut bus: Board, first: Insn, store: Insn) {
+    // SAFETY: The ALU operation cannot trap or access a device. Capture
+    // both store operands before committing its result. The caller has
+    // reserved two uninterrupted cycles and paid the store's timestamp.
+    let addr = cpu.r[store.a]+store.v
+    let value = cpu.r[store.d]
+    let _ = cpu.exec(mut bus,first)
+    bus.store(addr,4,value)
+    cpu.pc += first.size+store.size
+}
+
 priv fn Cpu.paired(mut cpu: Cpu, mut bus: Board, i: Insn) -> bool {
     let before = cpu.r
     let jumped = cpu.exec(mut bus,i)
@@ -324,10 +337,14 @@ priv fn Cpu.paired(mut cpu: Cpu, mut bus: Board, i: Insn) -> bool {
     jumped
 }
 
-@overflow(wrap)
 pub fn Cpu.step(mut cpu: Cpu, mut bus: Board) {
+    let i = bus.instruction(cpu.pc)
+    cpu.step_decoded(mut bus,i)
+}
+
+@overflow(wrap)
+pub fn Cpu.step_decoded(mut cpu: Cpu, mut bus: Board, i: Insn) {
     let at = cpu.pc
-    let i = bus.instruction(at)
     let next = at+i.size
     let jumped = if cpu.pending || i.pair { cpu.paired(mut bus,i) } else { cpu.exec(mut bus,i) }
     if !jumped { cpu.pc = next }

@@ -12,7 +12,14 @@ pub struct Decoded {
     op: Insn = Insn {}
 }
 
+@derive(Copy)
+pub struct SavedWord { offset: u64, old: u32 }
+
 pub struct Board {
+    probing: bool = false
+    probe_after: u64 = 0
+    retry: u64 = 2048
+    saved: Vec<SavedWord> = []
     ram: Vec<u8> = Vec.zeroed_u8(1048576)
     overlay: Vec<u8> = Vec.zeroed_u8(524288)
     sram: Vec<u8> = Vec.zeroed_u8(262144)
@@ -110,6 +117,7 @@ priv fn Board.read_word(mut bus: Board, addr: u32) -> u32 {
     if x+16384 < FLASH_SIZE { return tail_word(bus.flash,x+16384) }
     if addr-OVL_BASE < bus.overlay.len() { return tail_word(bus.overlay,(addr-OVL_BASE).to_u64()) }
     if addr-SRAM2_BASE < bus.sram.len() { return tail_word(bus.sram,(addr-SRAM2_BASE).to_u64()) }
+    bus.probing = false
     bus.io_read(addr)
 }
 
@@ -131,6 +139,16 @@ priv fn patch_word(mut mem: Vec<u8>, at: u64, v: u32) {
 @overflow(wrap)
 pub fn Board.store(mut bus: Board, addr: u32, width: u32, value: u32) {
     let off = (addr-RAM_BASE).to_u64()
+    if bus.probing {
+        if off < bus.ram.len() {
+            let word = off & ~3
+            if width >= 4 && off != word { bus.probing = false }
+            else {
+                let known = for e in bus.saved { if e.offset == word { break true } } else { false }
+                if !known { bus.saved.push(SavedWord { offset: word, old: tail_word(bus.ram,word) }) }
+            }
+        } else { bus.probing = false }
+    }
     if off < bus.ram.len() {
         if bus.executable[off>>6] != 0 || bus.executable[(off>>6)+1] != 0 { bus.code_write = true }
         if width == 1 { bus.ram[off] = value.to_u8(); return }
