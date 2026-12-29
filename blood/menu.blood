@@ -21,7 +21,7 @@ priv fn option(mut v: View, y: f64, key: str, name: str, note: str) needs { Wind
         track.fill(8.0,if on { LOUD } else { 0x373639 })
         box_at(track.x+if on { 14.0 } else { 2.0 },track.y+2.0,12.0,12.0).fill(6.0,if on { 0x19181b } else { LOUD })
     } else {
-        box_at(row.x+132.0,y,94.0,row.h).text(note,13.0,0.2,MUTED,2)
+        box_at(row.x+114.0,y,112.0,row.h).text(note,13.0,0.2,MUTED,2)
     }
     v.hit(row,key,"$name $note",-1)
 }
@@ -31,6 +31,24 @@ priv fn divider(v: View, y: f64) needs { Window } {
 }
 
 priv fn draw_options(s: Desktop, mut v: View) needs { Window } {
+    if WEB {
+        let r = box_at(v.w-254.0,44.0,248.0,266.0)
+        popover(r)
+        v.hit(r,"popover","Options",-1)
+        option(mut v,50.0,"finishes","Finish","${s.prefs.finish}   ›")
+        let c = PALETTE[s.finish()]
+        box_at(v.w-138.0,58.0,14.0,14.0).gradient(7.0,c.shell,c.rubber)
+        option(mut v,81.0,"motion","Reduce motion",toggle_label(s.prefs.reduceMotion))
+        divider(v,116.5)
+        box_at(v.w-238.0,121.0,213.0,24.0).text("Recording",11.0,0.18,MUTED,0)
+        option(mut v,144.0,"format","Format",if s.prefs.recordFloat { "WAV 32-bit float" } else { "WAV 24-bit" })
+        option(mut v,175.0,"wait","Start on first sound",toggle_label(s.prefs.recordWaitForSound))
+        divider(v,210.5)
+        option(mut v,215.0,"download","Get the Mac app","↗")
+        option(mut v,246.0,"source","Source code","↗")
+        option(mut v,277.0,"support","Buy me a coffee","↗")
+        return
+    }
     let offset: f64 = if s.prefs.mirror { 14.0 } else { 0.0 }
     let extra: f64 = if s.latest.is_empty() { 0.0 } else { 31.0 }
     let r = box_at(v.w-254.0,44.0,248.0,356.0+offset+extra)
@@ -38,7 +56,7 @@ priv fn draw_options(s: Desktop, mut v: View) needs { Window } {
     v.hit(r,"popover","Options",-1)
     option(mut v,50.0,"finishes","Finish","${s.prefs.finish}   ›")
     let color = PALETTE[s.finish()]
-    box_at(v.w-109.0,58.0,14.0,14.0).gradient(7.0,color.shell,color.rubber)
+    box_at(v.w-138.0,58.0,14.0,14.0).gradient(7.0,color.shell,color.rubber)
     divider(v,85.5)
     option(mut v,90.0,"mirror","Mirror to FM-1",toggle_label(s.prefs.mirror))
     if s.prefs.mirror {
@@ -62,13 +80,15 @@ priv fn draw_options(s: Desktop, mut v: View) needs { Window } {
 }
 
 priv fn finishes(s: Desktop, mut v: View) needs { Window } {
-    let r = box_at(v.w-254.0,44.0,248.0,315.0)
+    let step = std.num.min(43.0,(v.h-107.0)/6.0)
+    let r = box_at(v.w-254.0,44.0,248.0,57.0+6.0*step)
     popover(r)
     v.hit(r,"popover","Finishes",-1)
     option(mut v,52.0,"options-back","‹   Finish","")
     for i in 0..6 {
-        let y = 89.0+i.to_f64()*43.0
-        let row = box_at(v.w-248.0,y,236.0,41.0)
+        let top = 89.0+i.to_f64()*step
+        let y = top+(step-43.0)/2.0
+        let row = box_at(v.w-248.0,top,236.0,step-2.0)
         let key = "finish-$i"
         if v.hover == key || s.finish() == i { row.fill(7.0,0x38373b) }
         let c = PALETTE[i]
@@ -84,7 +104,7 @@ priv fn finishes(s: Desktop, mut v: View) needs { Window } {
 }
 
 pub fn draw_overlays(s: Desktop, mut v: View) needs { Window } {
-    if !v.metal && s.grab >= 0 && s.grab.to_u64() < s.entries.len() && ((s.pointer_x-s.grab_x).abs()+(s.pointer_y-s.grab_y).abs() > 4.0) {
+    if !v.gpu && s.grab >= 0 && s.grab.to_u64() < s.entries.len() && ((s.pointer_x-s.grab_x).abs()+(s.pointer_y-s.grab_y).abs() > 4.0) {
         let entry = s.entries[s.grab.to_u64()]
         let block = box_at(s.pointer_x-82.0,s.pointer_y-39.0,164.0,78.0)
         popover(block)
@@ -94,6 +114,7 @@ pub fn draw_overlays(s: Desktop, mut v: View) needs { Window } {
         if s.over_slot { block.edge(14.0,GREEN,1.0,2.0) }
     }
     if s.menu == .Closed { return }
+    v.targets.clear()
     let all = box_at(0.0,0.0,v.w,v.h)
     v.hit(all,"dismiss","Close",-1)
     match s.menu {
@@ -104,13 +125,13 @@ pub fn draw_overlays(s: Desktop, mut v: View) needs { Window } {
         .Screen => {
             Window.flatten()
             all.tint(0.0,0x060608,0.8)
-            let size = std.num.min(720.0,std.num.min(v.w,v.h)-126.0)
+            let size = std.num.min(720.0,std.num.min(v.w-56.0,v.h-112.0))
             let lcd = box_at((v.w-size)/2.0,(v.h-size)/2.0,size,size)
             popover(lcd.inset(-18.0))
             lcd.fill(0.0,0x101012)
             Window.lcd(lcd.x,lcd.y,size,size)
             v.hit(lcd,"close-screen","Close enlarged display",-1)
-            box_at(lcd.x,lcd.y+size+25.0,size,24.0).text("Click anywhere or press Esc to close",12.0,0.15,MUTED,1)
+            box_at(12.0,lcd.y+size+25.0,v.w-24.0,24.0).text("Click anywhere or press Esc to close",12.0,0.15,MUTED,1)
         }
         .Closed => {}
     }

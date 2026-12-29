@@ -15,6 +15,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 644 docs/COMPATIBILITY.md "$app/Contents/Resources/COMPATIBILITY.md"
 install -m 644 LICENSE "$app/Contents/Resources/LICENSE"
 install -m 644 blood/LICENSE.blood.txt "$app/Contents/Resources/LICENSE.blood.txt"
+install -m 644 blood/UNICODE-LICENSE.txt "$app/Contents/Resources/UNICODE-LICENSE.txt"
 install -m 644 blood/LICENSE.fm1-emu "$app/Contents/Resources/LICENSE.fm1-emu"
 install -m 644 assets/fonts/Inter-* "$app/Contents/Resources/"
 iconset="$work/AppIcon.iconset"
@@ -24,9 +25,7 @@ for size in 16 32 128 256 512; do
   sips -z $((size * 2)) $((size * 2)) assets/icon.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
-cargo build --locked --manifest-path ui/Cargo.toml --release
-install -m 755 "$binary" "$app/Contents/MacOS/fm1-engine"
-install -m 755 ui/target/release/fm1-desktop "$app/Contents/MacOS/fm1-desktop"
+install -m 755 "$binary" "$app/Contents/MacOS/fm1-desktop"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -45,10 +44,8 @@ plutil -lint "$app/Contents/Info.plist"
 mkdir -p "$app/Contents/PlugIns"
 scripts/build-au.sh "${FM1_BUILD_PROFILE:-blood}" "$app/Contents/PlugIns"
 if [ -n "${SIGN_ID:-}" ]; then
-  codesign --force --timestamp --options runtime --entitlements scripts/entitlements.plist --sign "$SIGN_ID" "$app/Contents/MacOS/fm1-engine"
   codesign --force --timestamp --options runtime --entitlements scripts/entitlements.plist --sign "$SIGN_ID" "$app"
 else
-  codesign --force --sign - "$app/Contents/MacOS/fm1-engine"
   codesign --force --sign - "$app"
 fi
 codesign --verify --deep --strict "$app"

@@ -1,5 +1,7 @@
 namespace fm1
 
+pub const WEB: bool = false
+
 @repr(C) @derive(Copy)
 priv struct MacPoint { x: f64, y: f64 }
 
@@ -164,9 +166,22 @@ pub layer WindowLayer: Window needs { Cocoa, Quartz, MacMethods, std.Unsafe } {
         let (app,queue) = state.with { mut s => (s.app,s.queue) }
         next_event(app,queue,mut values,mut data,wait)
     }
+    fn edit(r: Rect, field: ui.TextField, hint: str) {
+        state.with { mut s => s.draw_editor(r,field,hint) }
+    }
+    fn field_at(r: Rect, field: ui.TextField, x: f64) -> u64 {
+        state.with { mut s => s.field_at(r,field,x) }
+    }
+    fn copy(text: str) -> bool {
+        let pool = Cocoa.pool()
+        defer Cocoa.drain(pool)
+        let board = ns(Cocoa.cls(c"NSPasteboard"),c"generalPasteboard")
+        let _ = ns(board,c"clearContents")
+        Cocoa.test2(objc(),board,Cocoa.sel(c"setString:forType:"),ns_text(text),Cocoa.paste_string().read()) != 0
+    }
     fn picker(folder: u8) { state.with { mut s => s.pick_files(folder != 0) } }
     fn reveal(path: [u8], link: u8) { mac_reveal(path,link != 0) }
-    fn access(x: f64, y: f64, w: f64, h: f64, label: [u8], index: i32) {
+    fn access(x: f64, y: f64, w: f64, h: f64, _key: [u8], label: [u8], index: i32) {
         state.with { mut s => s.add_control(box_at(x,y,w,h),label,index) }
     }
     fn begin(w: f64, h: f64, scale: f64) -> i32 { state.with { mut s => s.begin_canvas(w,h,scale) } }

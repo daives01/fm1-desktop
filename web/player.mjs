@@ -1,82 +1,136 @@
-let context, worker, nextTime, frame, error = ""
+export function playerHost(view, event, files) {
+  let context, worker, nextTime, frame, response
+  const chunks = []
 
-globalThis.fm1_stop = () => {
-  worker?.terminate()
-  worker = null
-  context?.close()
-  context = null
-  frame = null
-}
-
-function fail(message) {
-  fm1_stop()
-  error = message
-}
-
-globalThis.fm1_error = () => {
-  const message = error
-  error = ""
-  return message
-}
-
-globalThis.fm1_frame = () => {
-  const result = frame
-  frame = null
-  return result ?? new Uint8Array()
-}
-
-globalThis.fm1_start = bytes => {
-  fm1_stop()
-  error = ""
-  if (!bytes.length || bytes.length > 64 * 1024 * 1024) return fail("Choose a package up to 64 MiB.")
-  try {
-    context = new AudioContext()
-    nextTime = 0
-    const current = worker = new Worker("./worker.mjs", {type:"module"})
-    current.onerror = event => { if (worker === current) fail(event.message || "Emulator failed") }
-    current.onmessage = event => { if (worker === current) render(event.data) }
-    const data = bytes.slice().buffer
-    current.postMessage(data, [data])
-  } catch (e) {
-    fail(e.message)
+  function stop() {
+    worker?.terminate()
+    worker = null
+    if (context) {
+      context.onstatechange = null
+      context.close()
+    }
+    context = null
+    frame = null
   }
-}
 
-for (const event of ["pointerdown", "keydown"]) {
-  window.addEventListener(event, () => {
-    if (context?.state === "suspended") context.resume()
-  })
-}
-
-globalThis.fm1_input = (kind, id, value) => {
-  worker?.postMessage((kind << 16) | (id << 8) | (Math.max(-127, Math.min(127, value)) & 255))
-}
-
-function render({screen, leds, audio, error}) {
-  if (error) return fail(error)
-  frame = new Uint8Array(41 + 4 * screen.length)
-  frame.set(leds)
-  for (let i = 0; i < screen.length; i++) {
-    const pixel = screen[i]
-    const p = 41 + 4*i
-    frame[p] = (pixel >> 11) * 255 / 31
-    frame[p+1] = ((pixel >> 5) & 63) * 255 / 63
-    frame[p+2] = (pixel & 31) * 255 / 31
-    frame[p+3] = 255
+  function fail(message) {
+    stop()
+    event(15,0,0,0,message)
   }
-  const buffer = context.createBuffer(2, audio.length / 2, 44100)
-  for (let c = 0; c < 2; c++) {
-    const samples = buffer.getChannelData(c)
-    for (let i = 0; i < samples.length; i++) samples[i] = audio[2*i+c]
+
+  function audio(samples) {
+    const buffer = context.createBuffer(2, samples.length/2, 44100)
+    for (let c=0; c<2; c++) {
+      const channel = buffer.getChannelData(c)
+      for (let i=0; i<channel.length; i++) channel[i] = samples[2*i+c]
+    }
+    const source = context.createBufferSource()
+    source.buffer = buffer
+    source.connect(context.destination)
+    nextTime = Math.max(context.currentTime + 0.005, nextTime)
+    source.start(nextTime)
+    nextTime += buffer.duration
   }
-  const source = context.createBufferSource()
-  source.buffer = buffer
-  source.connect(context.destination)
-  nextTime = Math.max(context.currentTime + 0.005, nextTime)
-  source.start(nextTime)
-  nextTime += buffer.duration
-  const current = worker
-  const delay = (nextTime - context.currentTime - 0.08) * 1000
-  if (delay <= 0) current.postMessage("next")
-  else setTimeout(() => { if (current === worker) current.postMessage("next") }, delay)
+
+  function resume() {
+    if (context?.state === "suspended" || context?.state === "interrupted") context.resume().catch(() => {})
+  }
+
+  function requestFrame(current) {
+    if (worker !== current) return
+    const delay = (nextTime - context.currentTime - 0.08) * 1000
+    if (delay <= 0) current.postMessage("next")
+    else if (context.state === "suspended" || context.state === "interrupted") {
+      context.onstatechange = () => {
+        if (worker === current && context.state === "running") {
+          context.onstatechange = null
+          requestFrame(current)
+        }
+      }
+    } else setTimeout(() => requestFrame(current),Math.ceil(delay))
+  }
+
+  async function download(url,limit) {
+    const result = await fetch(url,{credentials:"omit",referrerPolicy:"no-referrer",signal:AbortSignal.timeout(120000)})
+    if (!result.ok) throw Error("Firmware Hub returned HTTP " + result.status)
+    const reader = result.body.getReader()
+    let size = 0
+    const chunks = []
+    for (;;) {
+      const {done,value} = await reader.read()
+      if (done) break
+      size += value.length
+      if (size > limit) {
+        await reader.cancel()
+        throw Error("Firmware Hub download exceeded its size limit.")
+      }
+      chunks.push(value)
+    }
+    response = chunks
+    event(20,size)
+  }
+
+  const imports = {
+    fm1_fetch(p,n,limit) {
+      download(view.text(p,n),limit).catch(error => event(21,0,0,0,error.message))
+    },
+    fm1_receive(p,n) {
+      const dest = view.bytes(p,n)
+      let offset = 0
+      for (const chunk of response) { dest.set(chunk,offset); offset += chunk.length }
+      response = null
+    },
+    fm1_read(p,n,b,m) {
+      const bytes = files.get(view.text(p,n))
+      if (bytes?.byteLength !== m) return false
+      view.bytes(b,m).set(new Uint8Array(bytes))
+      return true
+    },
+    fm1_store(p,n,b,m) { files.set(view.text(p,n),view.bytes(b,m).slice().buffer) },
+    fm1_start(p,n) {
+      stop()
+      const bytes = files.get(view.text(p,n))
+      if (!bytes) return fail("The file is no longer available. Import it again.")
+      try {
+        context = new AudioContext()
+        resume()
+        nextTime = 0
+        const current = worker = new Worker("./worker.mjs", {type:"module"})
+        current.onerror = e => { if (worker === current) fail(e.message || "Emulator failed") }
+        current.onmessage = ({data}) => {
+          if (worker !== current) return
+          if (data.error) return fail(data.error)
+          frame = data
+          audio(frame.audio)
+          event(16)
+        }
+        const copy = bytes.slice(0)
+        current.postMessage(copy,[copy])
+      } catch (e) { fail(e.message) }
+    },
+    fm1_stop: stop,
+    fm1_input(value) { worker?.postMessage(value) },
+    fm1_discard(p,n) { files.delete(view.text(p,n)) },
+    fm1_frame(p,n,l,m,a,k) {
+      if (!frame) return 0
+      const redraw = frame.screen.length > 0
+      if (redraw) view.shorts(p,n).set(frame.screen)
+      view.bytes(l,m).set(frame.leds)
+      view.floats(a,k).set(frame.audio)
+      frame = null
+      requestFrame(worker)
+      return redraw ? 2 : 1
+    },
+    fm1_write(p,n) { chunks.push(view.bytes(p,n).slice()) },
+    fm1_save(p,n,h,m) {
+      const wav = new Blob([view.bytes(h,m), ...chunks], {type:"audio/wav"})
+      chunks.length = 0
+      const link = document.createElement("a")
+      link.download = view.text(p,n)
+      link.href = URL.createObjectURL(wav)
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+    },
+  }
+  return { imports, resume, stop }
 }

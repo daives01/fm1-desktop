@@ -1,0 +1,114 @@
+namespace fm1
+
+priv const EMPTY_RECT: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+
+pub struct Layout {
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    pub library: bool = false
+    pub stacked: bool = false
+    pub drawer: bool = false
+    pub desk: Rect = EMPTY_RECT
+    pub rail: Rect = EMPTY_RECT
+    pub search: Rect = EMPTY_RECT
+    pub list: Rect = EMPTY_RECT
+    pub import_file: Rect = EMPTY_RECT
+    pub hub: Rect = EMPTY_RECT
+}
+
+priv fn library_layout(mut v: ui.View<u64>, stacked: bool) {
+    v.col("library",ui.Box { w: if stacked { .Fill } else { .Fixed(260.0) }, h: .Fill }) { mut v =>
+        v.spacer("title",.Fill,.Fixed(if stacked { 12.0 } else { 48.0 }))
+        v.col("body",ui.Box { w: .Fill, h: .Fill, gap: 12.0 }.with_pad_xy(12.0,0.0)) { mut v =>
+            v.surface("search",2,.Fill,.Fixed(30.0))
+            v.surface("list",3,.Fill,.Fill)
+        }
+        v.row("actions",ui.Box { w: .Fill, h: .Fixed(54.0), gap: 8.0 }.with_pad_all(12.0)) { mut v =>
+            v.surface("import",4,.Fill,.Fill)
+            v.surface("hub",5,.Fill,.Fill)
+        }
+    }
+}
+
+priv fn arrange(p: Layout, mut v: ui.View<u64>) {
+    let fill = ui.Box { w: .Fill, h: .Fill }
+    if p.stacked {
+        let height = std.num.min(p.height-286.0,p.width*0.81+56.0)
+        v.col("root",fill) { mut v =>
+            v.surface("instrument",1,.Fill,.Fixed(height.to_f32()))
+            library_layout(mut v,true)
+        }
+    } else if p.drawer {
+        v.stack("root",fill) { mut v =>
+            v.surface("instrument",1,.Fill,.Fill)
+            library_layout(mut v,false)
+        }
+    } else {
+        v.row("root",fill) { mut v =>
+            if p.library { library_layout(mut v,false) }
+            v.surface("instrument",1,.Fill,.Fill)
+        }
+    }
+}
+
+priv fn placement(scene: ui.Scene<u64>, slot: u32) -> Rect {
+    let .Some(p) = scene.surface(slot) else { return box_at(0.0,0.0,0.0,0.0) }
+    box_at(p.rect.x.to_f64(),p.rect.y.to_f64(),p.rect.w.to_f64(),p.rect.h.to_f64())
+}
+
+pub fn drawer_size(w: f64, h: f64) -> bool {
+    (w < 760.0 && h < w*0.72+300.0) || (w < 1000.0 && h < 480.0)
+}
+
+pub fn View.arrange(mut v: View, library: bool) {
+    if v.layout.width == v.w && v.layout.height == v.h && v.layout.library == library { return }
+    let drawer = library && drawer_size(v.w,v.h)
+    let stacked = library && v.w < 760.0 && !drawer
+    let p = Layout { width: v.w, height: v.h, library, stacked, drawer }
+    let scene = ui.Scene.open<u64>(24,v.w.to_f32(),v.h.to_f32())
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(p,mut shell,ui.OutlineText {},arrange)
+    p.desk = placement(scene,1)
+    if library {
+        p.search = placement(scene,2)
+        p.list = placement(scene,3)
+        p.import_file = placement(scene,4)
+        p.hub = placement(scene,5)
+        let top = if stacked { p.desk.h } else { 0.0 }
+        p.rail = box_at(0.0,top,p.search.w+24.0,v.h-top)
+    }
+    v.layout = move p
+}
+
+pub fn View.camera(v: View) -> [f64;3] {
+    let r = v.layout.desk
+    let compact = r.w < 600.0
+    let margin: f64 = if compact { 18.0 } else { 48.0 }
+    let top: f64 = if compact { 36.0 } else { 0.0 }
+    let ppm = std.num.max(0.1,std.num.min((r.w-margin)/181.5,(r.h-top-36.0)/143.5))
+    [r.x+(r.w-161.5*ppm)/2.0,r.y+top+(r.h-top-81.5*ppm)/2.0,ppm]
+}
+
+test "Blood UI splits, folds, stacks and overlays the library without covering the desktop instrument" {
+    let v = View {}
+    v.arrange(true)
+    assert v.layout.desk.x == 260.0 && v.layout.desk.w == 1020.0
+    assert v.layout.search.x == 12.0 && v.layout.search.y == 48.0
+    assert v.layout.list.y == 90.0 && v.layout.list.h == 656.0
+    assert v.layout.import_file.w == 114.0 && v.layout.hub.x == 134.0
+    assert v.layout.hub.y == 758.0 && v.layout.hub.h == 30.0
+    v.arrange(false)
+    assert v.layout.desk.w == v.w && v.layout.rail.w == 0.0
+    v.w = 390.0
+    v.h = 844.0
+    v.arrange(true)
+    assert v.layout.stacked && v.layout.rail.y == v.layout.desk.h
+    assert v.layout.desk.w == 390.0 && v.layout.rail.w == 390.0
+    assert v.layout.hub.x+v.layout.hub.w == 378.0
+    v.w = 680.0
+    v.h = 360.0
+    v.arrange(true)
+    assert v.layout.drawer && v.layout.desk.w == v.w && v.layout.rail.w == 260.0
+    assert drawer_size(844.0,390.0) && !drawer_size(900.0,600.0)
+}

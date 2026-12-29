@@ -1,0 +1,54 @@
+namespace fm1
+
+@derive(Copy, Eq)
+pub enum Format { Pcm16, Pcm24, Float32 }
+
+pub fn Format.stride(f: Format) -> u64 {
+    match f { .Pcm16 => 4, .Pcm24 => 6, .Float32 => 8 }
+}
+
+pub fn Format.limit(f: Format) -> u64 {
+    (4294967295 - if f == .Float32 { 50 } else { 36 }) / f.stride()
+}
+
+pub fn header(rate: u32, format: Format, frames: u64) -> std.bytes.Bytes {
+    let float = format == .Float32
+    let align = format.stride()
+    let data = (frames * align).to_u32()
+    let h = std.bytes.Bytes.with_capacity(58)
+    h.push_str("RIFF")
+    h.push_u32_le(data + if float { 50 } else { 36 })
+    h.push_str("WAVEfmt ")
+    h.push_u32_le(if float { 18 } else { 16 })
+    h.push_u16_le(if float { 3 } else { 1 })
+    h.push_u16_le(2)
+    h.push_u32_le(rate)
+    h.push_u32_le(rate * align.to_u32())
+    h.push_u16_le(align.to_u16())
+    h.push_u16_le((align * 4).to_u16())
+    if float {
+        h.push_u16_le(0)
+        h.push_str("fact")
+        h.push_u32_le(4)
+        h.push_u32_le(frames.to_u32())
+    }
+    h.push_str("data")
+    h.push_u32_le(data)
+    h
+}
+
+pub fn encode_pcm(mut buf: std.bytes.Bytes, format: Format, samples: [f32]) {
+    for x in samples {
+        match format {
+            .Pcm16 => {
+                let scaled = std.num.clamp((x * 32767.0).round(), -32768.0, 32767.0)
+                buf.push_u16_le((scaled.to_i32() & 65535).to_u16())
+            }
+            .Pcm24 => {
+                let scaled = (std.num.clamp(x, -1.0, 1.0) * 8388607.0).round()
+                buf.push_u24_le((scaled.to_i32() & 0xffffff).to_u32())
+            }
+            .Float32 => buf.push_u32_le(x.to_bits())
+        }
+    }
+}

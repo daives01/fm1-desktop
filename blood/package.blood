@@ -2,6 +2,7 @@ Package {
     name: "fm1"
     version: "0.1.1"
     entry: "fm1.main"
+    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }]
     ffi: Ffi {
         symbols: ["fm1_panel_*", "fm1_input_packets", "fm1_output_render", "@indirect", "MTLCreateSystemDefaultDevice", "objc_*", "sel_registerName", "class_add*", "CG*", "CT*", "kCG*", "kCT*", "NS*", "renamex_np", "UTTypeData", "__atomic_*", "calloc", "free", "memcpy", "memset", "shm_open", "shm_unlink", "ftruncate", "fstat", "close", "mmap", "munmap", "pthread_jit_write_protect_np", "sys_icache_invalidate", "clock_gettime_nsec_np", "Audio*", "MIDI*", "kMIDI*", "CF*", "kCF*"]
         macos: Link {

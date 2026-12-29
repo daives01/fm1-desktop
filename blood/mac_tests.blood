@@ -161,13 +161,14 @@ test "Metal draws the orange plate and animates the cartridge across target resi
         defer Cocoa.drain(pool)
         let s = staged("fixture")?
         let v = View {}
+        v.arrange(true)
         let mac = MacState {}
         let dev = Cocoa.metal_device()
         if dev != 0 {
             Cocoa.release(dev)
             for scale in [1.0f64,2.0f64] {
                 assert mac.begin_canvas(v.w,v.h,scale) == 1
-                assert mac.gpu.prepare(mac.canvas,(v.w-s.sidebar())*scale,scale)
+                assert mac.gpu.prepare(mac.canvas,v.layout.desk.w*scale,scale)
                 mac.gpu.decal(mac.canvas,false)
                 mac.gpu.decal(mac.canvas,true)
                 v.rig.scale = scale.to_f32()
@@ -182,4 +183,43 @@ test "Metal draws the orange plate and animates the cartridge across target resi
         }
         close_mac(Mutex.new(move mac))
     } }
+}
+
+test "desk springs follow keys, cartridge pickup, seating and ejection at 60 Hz" {
+    let s = staged("fixture")?
+    let v = View {}
+    v.arrange(true)
+    let r = DeskRig { scale: 2.0 }
+    s.goal[0] = 1.0
+    s.down[21] = true
+    s.leds[13] = 1
+    s.leds[17] = 2
+    r.update(s,v,1.0/60.0)
+    assert r.globals.len() == 52 && r.globals[8] == 2040.0 && r.globals[32] == 2560.0
+    assert r.moving && r.parts.len() == 56*36 && r.meshes[55] == 11
+    assert (r.parts[55*36+13]+74.912315).abs() < 0.0001
+    assert r.parts[25*36+22] == 0.1 && r.parts[31*36+22] == 1.0
+    for _ in 0..41 { r.update(s,v,1.0/60.0) }
+    assert !r.moving && (r.parts[55*36+13]+7.0).abs() < 0.02
+    assert (r.knobs[4].x-1.0).abs() < 0.002 && (r.press[21].x-1.3).abs() < 0.01
+    s.grab = 0
+    s.pointer_x = 560.0
+    s.pointer_y = 245.0
+    for _ in 0..20 { r.update(s,v,1.0/60.0) }
+    assert r.labels[1] == 0 && r.meshes.len() == 57 && r.parts[56*36+32] == 1.0
+    s.over_slot = true
+    for _ in 0..14 { r.update(s,v,1.0/60.0) }
+    assert r.parts[56*36+13] < 0.0 && r.parts[56*36+14] < 0.0
+    s.grab = -1
+    s.selected = s.entries[0].key.clone()
+    r.update(s,v,1.0/60.0)
+    assert r.labels[0] == 0 && r.labels[2] == 1
+    assert r.parts[55*36+32] == 2.0 && r.parts[56*36+32] == 0.0
+    for _ in 0..90 { r.update(s,v,1.0/60.0) }
+    assert !r.moving && r.meshes.len() == 56
+    s.prefs.reduceMotion = true
+    s.selected = ""
+    s.down[21] = false
+    r.update(s,v,1.0/60.0)
+    assert !r.moving && r.press[21].x == 0.0 && r.meshes.len() == 55
 }

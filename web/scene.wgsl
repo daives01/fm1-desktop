@@ -115,7 +115,7 @@ fn decode(c: vec3f) -> vec3f {
 }
 
 fn decal_at(t: texture_2d<f32>, px: vec2f) -> vec4f {
-    let s = textureSampleLevel(t, linear_clamp, px / g.decal_size.xy, 0.0);
+    let s = textureSampleLevel(t, linear_clamp, px / vec2f(textureDimensions(t)), 0.0);
     if s.a <= 0.0001 {
         return vec4f(0.0);
     }

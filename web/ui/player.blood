@@ -1,0 +1,213 @@
+namespace fm1
+
+pub struct Error { pub message: str }
+
+pub layer TabFiles: UserFiles needs { Browser } {
+    fn favorite(mut s: Desktop, key: str) fails { std.sys.IoError } {
+        s.mark_favorite(key)
+        sort_library(mut s.entries)
+    }
+
+    fn remove(mut s: Desktop, index: u64) fails { Error, std.sys.IoError } {
+        let id = s.entries[index].path.clone()
+        Browser.discard(id)
+        let key = s.entries[index].key.clone()
+        if s.entries[index].hub { let _ = s.installed.remove(key) }
+        s.stars.retain { name => name != key }
+        s.entries.retain { e => e.path != id }
+    }
+
+    fn recording_path(_s: Desktop, name: str) -> str fails { std.sys.IoError } { "$name.wav" }
+}
+
+priv struct Take {
+    path: str = ""
+    format: Format = .Pcm24
+    wait: bool = false
+    frames: u64 = 0
+    buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn Take.finish(mut t: Take, mut s: Desktop) needs { Browser } {
+    if t.path.is_empty() { return }
+    if t.frames > 0 {
+        Browser.save(t.path,header(44100,t.format,t.frames).view_of())
+        s.notice_for("Recording downloaded")
+    }
+    t.path = ""
+    t.frames = 0
+    s.recording = false
+    s.recorded = 0
+    s.dirty = true
+}
+
+priv fn Take.feed(mut t: Take, mut s: Desktop, samples: [f32]) needs { Browser } {
+    if t.path.is_empty() { return }
+    let start: u64 = 0
+    if t.wait && t.frames == 0 {
+        while start+1 < samples.len() && samples[start].abs() <= 0.0005 && samples[start+1].abs() <= 0.0005 {
+            start += 2
+        }
+        if start >= samples.len() { return }
+    }
+    t.buffer.clear()
+    encode_pcm(mut t.buffer,t.format,samples[start..])
+    Browser.write(t.buffer.view_of())
+    t.frames += (samples.len()-start)/2
+    s.recorded = t.frames*1000/44100
+    if t.frames*t.format.stride() >= 128*1024*1024 { t.finish(mut s) }
+}
+
+priv fn Desktop.flush(mut s: Desktop, mut take: Take) needs { Browser, Window } {
+    if s.clear_lcd { Window.pixels([]); s.clear_lcd = false }
+    for cmd in s.queued {
+        match cmd {
+            .Stop => { take.finish(mut s); Browser.stop() }
+            .Load { path } => { take.finish(mut s); Browser.start(path) }
+            .Panic => Browser.input(4 << 16)
+            .Input { event } => {
+                let kind: i32 = match event.kind {
+                    .Key => 0
+                    .Button => 1
+                    .Encoder => 2
+                    .Master => 3
+                    .Midi => continue
+                }
+                let n = if kind == 2 { event.value.to_i32() } else if event.down { 1 } else { 0 }
+                Browser.input((kind << 16) | (event.id << 8) | (n & 255))
+            }
+            .Record { path, format, wait } => {
+                take.path = path.clone()
+                take.format = format
+                take.wait = wait
+            }
+            .Finish => take.finish(mut s)
+            .Library { .. } | .Trace { .. } => {}
+        }
+    }
+    s.queued.clear()
+}
+
+priv fn Desktop.arrival(mut s: Desktop, path: str, size: u64, filename: str, drawer: bool) needs { Browser } fails { Error } {
+    if size == 0 || size > LIMIT { fail Error { message: "Choose a .fwsc package up to 64 MiB." } }
+    let data = Vec.zeroed_u8(size)
+    if !Browser.read(path,mut data) { fail Error { message: "Could not read the selected file." } }
+    let key = import_key(filename,data)?
+    let library = s.prefs.library && !drawer
+    s.browse(false)
+    s.prefs.library = library
+    if s.entries.any({ entry => entry.key == key }) { Browser.discard(path) }
+    else {
+        s.entries.push(Entry { path: path.clone(), key: key.clone(), name: title(key) })
+        sort_library(mut s.entries)
+    }
+    s.select_key(key)
+}
+
+priv fn player() needs { Browser, Window, UserFiles } fails { Error, std.sys.IoError } {
+    let s = Desktop { home: "" }
+    let v = View {}
+    let take = Take {}
+    let touches = Touches {}
+    let download = ""
+    let data: [u8;8192] = [0;8192]
+    let values: [f64;6] = [0.0;6]
+    let screen = Vec.filled<u16>(57600,0)
+    let samples: [f32;1024] = [0.0;1024]
+    let scale = 1.0
+    let last: u64 = 0
+    let initial = true
+    let sidebar = true
+    let drawer = false
+    Window.open(v.w,v.h)
+    loop {
+        let kind = Window.event(mut values,mut data,0.0)
+        if kind == 9 { return }
+        let time = (values[4]*1000000.0).to_u64()
+        let text = std.text.from_utf8_lossy(data[0..values[3].to_u64()])
+        let browsing = s.hub
+        match kind {
+            0 => {
+                s.tick_ui(time)
+                if s.dirty || (v.gpu && v.rig.moving) {
+                    let elapsed = (time-last).to_f32()/1000000000.0
+                    v.delta = if last == 0 || (elapsed > 0.05 && !v.rig.moving) { 1.0/60.0 } else { std.num.min(elapsed,0.05) }
+                    paint(s,mut v,"",scale)?
+                    Browser.feedback(s.feedback())
+                    last = time
+                    s.dirty = false
+                }
+            }
+            1 => {
+                scale = values[2]
+                let flags = values[5].to_u32()
+                v.touch = (flags & 2) != 0
+                if initial {
+                    s.prefs.reduceMotion = (flags & 1) != 0
+                    initial = false
+                }
+                let compact = drawer_size(values[0],values[1])
+                if compact != drawer {
+                    if compact { sidebar = s.prefs.library; s.prefs.library = s.searching }
+                    else { s.prefs.library = sidebar || s.searching }
+                    drawer = compact
+                }
+                s.handle(mut v,kind,values,text,time)?
+            }
+            8 => {
+                let path = "${values[0].to_u32()}"
+                s.arrival(path,values[1].to_u64(),text,drawer) catch {
+                    Error { message } => { Browser.discard(path); s.error = message.clone(); s.dirty = true }
+                }
+            }
+            15 => { s.halt(false); s.error = text.clone() }
+            16 => {
+                let lights = s.leds
+                let seconds = s.recorded/1000
+                let armed = s.recorded == 0
+                let frame = if s.running { Browser.frame(mut screen,mut s.leds,mut samples) } else { 0 }
+                if frame != 0 {
+                    s.pending = ""
+                    if frame == 2 { Window.pixels(rgb(screen)) }
+                    take.feed(mut s,samples)
+                    if frame == 2 || lights != s.leds || seconds != s.recorded/1000 || (armed && s.recorded != 0) { s.dirty = true }
+                }
+            }
+            17 => { s.error = text.clone(); s.dirty = true }
+            18 => { if s.searching { s.search(text) } }
+            19 => { s.searching = false; s.dirty = true }
+            20 => {
+                s.accept_download(download,values[0].to_u64()) catch {
+                    Error { message } => s.download_error(message)
+                }
+            }
+            21 => s.download_error(text)
+            22 | 23 | 24 | 25 => touches.handle(mut s,mut v,kind,values,time)?
+            _ => s.handle(mut v,kind,values,text,time)?
+        }
+        if drawer && browsing && !s.hub && s.running && !s.pending.is_empty() { s.prefs.library = false }
+        if !s.request.is_empty() {
+            download = s.begin_download() catch {
+                Error { message } => { s.download_error(message); "" }
+            }
+        }
+        if kind == 10 || s.clear_lcd { touches = Touches {} }
+        s.flush(mut take)
+        if s.dirty || (v.gpu && v.rig.moving) || !s.notice.is_empty() || s.pulse.any({ due => due != 0 }) || s.goal != s.angles {
+            Browser.wake()
+        }
+    }
+}
+
+@export("fm1_ui")
+pub fn run_ui() -> i32 {
+    provide { Browser, WebWindow, TabFiles } {
+        try {
+            player()?
+            0
+        } catch {
+            Error { .. } => 1
+            std.sys.IoError { .. } => 2
+        }
+    }
+}

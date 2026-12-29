@@ -1,9 +1,19 @@
 namespace fm1
 
+pub const LIMIT: u64 = 67108864
 pub const XIP_BASE: u32 = 0x02000000
 pub const RAM_BASE: u32 = 0x01c00000
 pub const BOOT_INFO: u32 = 0x01c7fc00
 pub const FLASH_SIZE: u64 = 1048576
+
+pub fn is_fixture(data: [u8]) -> bool { std.bytes.starts_with(data, "FM-1 Desktop fixture\n") }
+
+pub fn validate(data: [u8]) fails { Error } {
+    if data.len() > LIMIT { fail Error { message: "Firmware is over 64 MiB" } }
+    if !is_fixture(data) {
+        let _ = cartridge(data)?
+    }
+}
 
 pub struct Cartridge {
     identity: str

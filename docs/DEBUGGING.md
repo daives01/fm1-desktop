@@ -61,7 +61,7 @@ A script is a JSON array of inputs. `at` is seconds from boot. `for` on a key, b
 | `midi` | One to three raw bytes |
 | `master` | MASTER 0–127, the MASTER pot (ADC 4) |
 
-Unknown fields are errors. See [controls](../blood/controls.blood) for the control names and [panel](../blood/panel.blood) for the mapping to the emulated matrix. PLAY is button 23, OCT− / OCT+ are 7 / 8, KNOB1–4 are encoders 0–3, SELECT 4, ALGORITHM 5, PRESETS 6. `replay` presses PLAY to start transport.
+Unknown fields are errors. See [the control names](../blood/desktop.blood) and [the mapping to the emulated matrix](../blood/input.blood). PLAY is button 23, OCT− / OCT+ are 7 / 8, KNOB1–4 are encoders 0–3, SELECT 4, ALGORITHM 5, PRESETS 6. `replay` presses PLAY to start transport.
 
 ## The event stream
 

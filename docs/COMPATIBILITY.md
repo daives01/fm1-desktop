@@ -11,7 +11,7 @@ The CoreAudio callback drains a preallocated stereo ring without locking, alloca
 | Area | Desktop support | Remaining checks or limitations |
 | --- | --- | --- |
 | Library | Import through the picker or drag and drop, search, favorites, removal and verified Firmware Hub downloads and updates. | FM-1 packages only. |
-| Firmware | Dual-core interpreter and Apple Silicon JIT, 240 × 240 RGB565 LCD, stereo audio, flash, DSP, FFT, EQ, sample-rate conversion, panel and UART MIDI. | No strict timing mode, USB audio or external audio input. |
+| Firmware | Dual-core interpreter with Apple Silicon and WebAssembly JITs, 240 × 240 RGB565 LCD, stereo audio, flash, DSP, FFT, EQ, sample-rate conversion, panel and UART MIDI. | No strict timing mode, USB audio or external audio input. |
 | Panel | Keys 0–26 span F3 to G5. FX, SEL, ENV, LFO, ARP and EDIT are K1–K6. SEQ, GLO and SAVE are F1–F3. HOME is RETURN. The other controls include PLAY, REC, OCT−, OCT+, MASTER and seven encoders. | Physical device testing is separate. |
 | MIDI | CoreMIDI channel messages, endpoint discovery and the FM-1 mirror. Controller messages reach the emulated MIDI input. An attached AU host supplies MIDI while the mirrored panel stays active. | No TRS MIDI forwarding during mirroring, user profiles, SysEx dumps or transport synchronization. |
 | Audio Unit | Experimental AUv2 stereo instrument (`aumu Fm1d FmDk`). One owner uses a 16,384-frame ring in `/fm1-desktop`. The queue starts at 512 frames and grows with host requests over 256 frames. Sample-rate changes preserve the running firmware. | No parameters, audio input or multiple simultaneous owners. Host sandbox rules must permit the bridge. Logic and MainStage require live validation. |
@@ -21,7 +21,7 @@ Imported packages save changed 4 KiB sectors in `State/<sha256>/flash.sectors`. 
 ### Checks on this branch
 
 - [The cartridge suite](../scripts/check-cartridges.py) compares 26 packages across old and new chip variants with the [pinned output digests](../tests/cartridges.json). The five-second runs matched the original WAV bytes, LCD pixels, input, frames, lights and exit events. GR!MM and ChoralRoot are silent in this short script. Both matched with audible output in the additional 18-second runs.
-- [The SLOOP tests](../blood/sloop_tests.blood) drive the panel through 19 control pages, compare pitches and LEDs, and check a saved pattern after reopening. [CPU tests](../blood/cpu_tests.blood) compare the interpreter and native translator and exercise code invalidation.
+- [The SLOOP tests](../blood/sloop_tests.blood) drive the panel through 19 control pages, compare pitches and LEDs, and check a saved pattern after reopening. [CPU tests](../blood/cpu_tests.blood) compare the interpreter and native translator and exercise code invalidation. [The web test](../tests/web.mjs) compares SLOOP's screen, LEDs and audio between the interpreter and the WebAssembly translator.
 - The private [AU host](../au-blood/host) exercised the signed component at 48 kHz with 128- and 256-frame callbacks. Six eight-second runs after warm-up delivered all 2,304,000 requested frames with no reported underruns. SLOOP and OberVave sounded in both runs. Niagara Drift was silent in the MIDI-only exercise, also confirmed against the original app. These measurements cover software loopback. They do not establish physical-device or DAW performance.
 
 ### References and provenance
@@ -75,7 +75,7 @@ While the app's frames arrive, SLOOP Desktop sends its panel as the FM-1's matri
 | 14–40 | the keys F3–G5 |
 | encoders 0–6 | SELECT, ALGORITHM, KNOB 1–4, PRESETS |
 
-A press and release shorter than one pass of the receiver's loop still goes out as both. SLOOP Desktop numbers its buttons and encoders as SLOOP's default panel table, whatever HARDWARE CALIBRATION learned, so a recalibrated FM-1 still presses the emulator's lines. The app turns each line into the panel control [`panel.blood`](../blood/panel.blood) names, the same table the emulator uses, and the firmware's lights (lit fraction per line of at least 0.05 for lit and 0.001 for glow) come back as `0F`. When it is not mirroring, the FM-1 is SLOOP and an ordinary USB-MIDI device, and its MIDI reaches the app's firmware like any controller's.
+A press and release shorter than one pass of the receiver's loop still goes out as both. SLOOP Desktop numbers its buttons and encoders as SLOOP's default panel table, whatever HARDWARE CALIBRATION learned, so a recalibrated FM-1 still presses the emulator's lines. The app turns each line into the panel control [`input.blood`](../blood/input.blood) names, the same table the emulator uses, and the firmware's lights (lit fraction per line of at least 0.05 for lit and 0.001 for glow) come back as `0F`. When it is not mirroring, the FM-1 is SLOOP and an ordinary USB-MIDI device, and its MIDI reaches the app's firmware like any controller's.
 
 ### SLOOP Desktop
 

@@ -3,20 +3,10 @@ namespace fm1
 pub const SIDE: u64 = 240
 pub const PIXELS: u64 = 57600
 pub const BLOCK: u64 = 128
-pub const LIMIT: u64 = 67108864
 pub const SYNTH: str = "FM-1 Desktop fixture\nTest Synth"
 pub const CHECKER: str = "FM-1 Desktop fixture\nCheckerboard"
 priv const SLICE: u32 = 20000
 priv const SLICES: u64 = 4000
-
-pub fn is_fixture(data: [u8]) -> bool { std.bytes.starts_with(data, "FM-1 Desktop fixture\n") }
-
-pub fn validate(data: [u8]) fails { Error } {
-    if data.len() > LIMIT { fail Error { message: "Firmware is over 64 MiB" } }
-    if !is_fixture(data) {
-        let _ = cartridge(data)?
-    }
-}
 
 pub fn read_firmware(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
     let bytes = std.sys.Fs.read_regular_bounded(path, LIMIT)?

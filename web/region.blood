@@ -1,0 +1,1125 @@
+namespace fm1
+
+// SAFETY: A region is one WebAssembly function covering up to 200 guest blocks:
+//   (r, budget, stop, flags, block) -> pc | remaining<<32
+// Guest registers live in locals between entry and exit. Guards leave with
+// bit 31 of the remaining budget set, before the instruction commits, so the
+// interpreter performs every device transaction at a precise clock.
+@derive(Copy)
+pub struct RegionBlock { pc: u32, end: u32 = 0, reach: u32 = 0, count: u32 = 0, loops: bool = false }
+
+@derive(Copy, Eq)
+priv enum Flow { Plain, Pair, Control, Stop }
+
+priv struct Step { i: Insn, tail: Insn = Insn {}, kind: Flow, size: u32 }
+
+pub struct Region {
+    module: Vec<u8> = []
+    code: Vec<u8> = []
+    blocks: Vec<RegionBlock> = []
+    work: Vec<u32> = []
+    ram: u32 = 0
+    xip: u32 = 0
+    marks: u32 = 0
+    table: u32 = 0
+    size: u32 = 0
+    origin: u32 = 0
+    limit: u32 = 0
+    current: u32 = 0
+    depth: u32 = 0
+    pc: u32 = 0
+    count: u32 = 0
+    used: u32 = 0
+    dirty: u32 = 0
+    hold: bool = false
+    held: u32 = 0
+    restore: bool = false
+    arm: bool = false
+    carry: Carry = .Dynamic
+    saved: Carry = .Dynamic
+}
+
+// SAFETY: N and Z come from the last results in NEG and ZER. C and V are the
+// signs of CAR and OVF (Known), or follow from the operands and result of the
+// last addition in LHS, RHS and SUM (Sum). LAZY selects between them when the
+// path is not known at compile time (Dynamic).
+@derive(Copy, Eq)
+priv enum Carry { Dynamic, Known, Sum }
+
+priv const BUDGET: u32 = 1
+priv const STOP: u32 = 2
+priv const FLAGS: u32 = 3
+priv const ENTRY: u32 = 4
+priv const REG: u32 = 5
+priv const HELD: u32 = 24
+priv const PC: u32 = 43
+priv const T0: u32 = 44
+priv const T1: u32 = 45
+priv const T2: u32 = 46
+priv const T3: u32 = 47
+priv const NEG: u32 = 48
+priv const ZER: u32 = 49
+priv const CAR: u32 = 50
+priv const OVF: u32 = 51
+priv const LHS: u32 = 52
+priv const RHS: u32 = 53
+priv const SUM: u32 = 54
+priv const LAZY: u32 = 55
+priv const KEEP: u32 = 56
+priv const W0: u32 = 64
+priv const W1: u32 = 65
+priv const F0: u32 = 66
+priv const F1: u32 = 67
+
+priv fn put_uleb(mut out: Vec<u8>, v: u32) {
+    let x = v
+    while x >= 128 { out.push(((x&127)|128).to_u8()); x >>= 7 }
+    out.push(x.to_u8())
+}
+
+priv fn Region.op(mut a: Region, bits: u32) { a.code.push(bits.to_u8()) }
+priv fn Region.get(mut a: Region, local: u32) { a.op(0x20); put_uleb(mut a.code,local) }
+priv fn Region.set(mut a: Region, local: u32) { a.op(0x21); put_uleb(mut a.code,local) }
+priv fn Region.tee(mut a: Region, local: u32) { a.op(0x22); put_uleb(mut a.code,local) }
+
+@overflow(wrap)
+priv fn Region.constant(mut a: Region, v: u32) {
+    a.op(0x41)
+    let x = v.to_i32()
+    while x < -64 || x > 63 { a.op((x&127).to_u32()|128); x >>= 7 }
+    a.op((x&127).to_u32())
+}
+
+priv fn Region.wide(mut a: Region, v: u32) { a.constant(v); a.op(0xad) }
+
+// SAFETY: Alignment hint zero accepts unaligned guest addresses.
+priv fn Region.mem(mut a: Region, op: u32, offset: u32) {
+    a.op(op)
+    a.op(0)
+    put_uleb(mut a.code,offset)
+}
+
+priv fn Region.shadow(mut a: Region, word: u32) { a.get(0); a.mem(0x28,word*4) }
+
+priv fn Region.when(mut a: Region) { a.op(0x04); a.op(0x40); a.depth += 1 }
+priv fn Region.choose(mut a: Region) { a.op(0x04); a.op(0x7f); a.depth += 1 }
+priv fn Region.otherwise(mut a: Region) { a.op(0x05) }
+priv fn Region.end(mut a: Region) { a.op(0x0b); a.depth -= 1 }
+
+priv fn Region.jump(mut a: Region, label: u32) { a.op(0x0c); put_uleb(mut a.code,label+a.depth) }
+priv fn Region.dispatch(mut a: Region) { a.jump(a.blocks.len().to_u32()-1-a.current) }
+priv fn Region.top(mut a: Region) { a.jump(a.blocks.len().to_u32()-a.current) }
+priv fn Region.leave(mut a: Region) { a.jump(a.blocks.len().to_u32()+1-a.current) }
+
+@overflow(wrap)
+priv fn Region.read(mut a: Region, guest: u32) {
+    if guest == ZERO { a.constant(0); return }
+    a.used |= 1<<guest
+    a.get(REG+guest)
+}
+
+@overflow(wrap)
+priv fn Region.write(mut a: Region, guest: u32) {
+    if a.hold { a.held |= 1<<guest; a.set(HELD+guest); return }
+    a.dirty |= 1<<guest
+    a.set(REG+guest)
+}
+
+priv fn Region.rhs(mut a: Region, i: Insn) {
+    if i.k == BIT_INDEX { a.constant(1); a.read(i.b); a.op(0x74); return }
+    if i.b == ZERO { a.constant(i.v); return }
+    a.read(i.b)
+    if i.v != 0 { a.constant(i.v); a.op(0x6a) }
+}
+
+priv fn Region.find(a: Region, pc: u32) -> Option<u32> {
+    for j in 0..a.blocks.len() { if a.blocks[j].pc == pc { return .Some(j.to_u32()) } }
+    .None
+}
+
+priv fn Region.settle(mut a: Region) {
+    if a.carry != .Dynamic { a.constant(if a.carry == .Sum { 1 } else { 0 }); a.set(LAZY) }
+}
+
+priv fn Region.spend(mut a: Region, n: u32) {
+    if n == 0 { return }
+    a.get(BUDGET); a.constant(n); a.op(0x6b); a.set(BUDGET)
+}
+
+priv fn Region.go(mut a: Region, pc: u32) {
+    a.settle()
+    if a.find(pc) is .Some(j) {
+        if a.blocks[j].count != 0 {
+            if j > a.current { a.jump(j-a.current-1); return }
+            if j == a.current && a.blocks[j].loops { a.op(0x0c); put_uleb(mut a.code,a.depth-1); return }
+            a.constant(j); a.set(ENTRY)
+            a.top()
+            return
+        }
+        a.constant(pc); a.set(PC)
+        a.leave()
+        return
+    }
+    a.constant(pc); a.set(PC)
+    a.dispatch()
+}
+
+priv fn Region.guard(mut a: Region) {
+    a.when()
+    if a.restore {
+        for k in 0u32..8 { a.get(KEEP+k); a.set(NEG+k) }
+        if a.saved != .Dynamic { a.constant(if a.saved == .Sum { 1 } else { 0 }); a.set(LAZY) }
+    } else { a.settle() }
+    a.constant(a.pc); a.set(PC)
+    a.get(BUDGET)
+    if a.count != 0 { a.constant(a.count); a.op(0x6b) }
+    a.constant(0x80000000); a.op(0x72); a.set(BUDGET)
+    a.leave()
+    a.end()
+}
+
+// SAFETY: Carry out of a+b and signed overflow have their value in bit 31.
+priv fn Region.sum_carry(mut a: Region) {
+    a.get(LHS); a.get(RHS); a.op(0x71)
+    a.get(LHS); a.get(RHS); a.op(0x72)
+    a.get(SUM); a.constant(0xffffffff); a.op(0x73); a.op(0x71)
+    a.op(0x72)
+}
+
+priv fn Region.sum_overflow(mut a: Region) {
+    a.get(LHS); a.get(SUM); a.op(0x73)
+    a.get(RHS); a.get(SUM); a.op(0x73)
+    a.op(0x71)
+}
+
+priv fn Region.known(mut a: Region) {
+    if a.carry == .Known { return }
+    if a.carry == .Dynamic { a.get(LAZY); a.when() }
+    a.sum_carry(); a.set(CAR)
+    a.sum_overflow(); a.set(OVF)
+    if a.carry == .Dynamic { a.end() }
+    a.carry = .Known
+}
+
+priv fn Region.nz(mut a: Region, local: u32) { a.get(local); a.tee(NEG); a.set(ZER) }
+
+// SAFETY: The operands are in LHS and RHS. Leaves the result in T0.
+priv fn Region.sum(mut a: Region) {
+    a.tee(T0); a.set(SUM)
+    a.nz(T0)
+    a.carry = .Sum
+}
+
+priv fn Region.offset(mut a: Region, v: u32) { if v != 0 { a.constant(v); a.op(0x6a) } }
+
+// SAFETY: T1 holds an untrusted guest address. Leaves its RAM offset in T2 after
+// checking every byte of the transfer and the code marks it could overwrite.
+@overflow(wrap)
+priv fn Region.writable(mut a: Region, width: u32, power: bool) {
+    a.get(T1); a.constant(0-RAM_BASE); a.op(0x6a)
+    if width == 2 { a.constant(0xfffffffe); a.op(0x71) }
+    a.tee(T2)
+    a.constant(1048576-width); a.op(0x4b)
+    if power {
+        a.when()
+        a.get(T1); a.constant(P33_DAT); a.op(0x47)
+        a.guard()
+        a.get(0); a.get(T3); a.mem(0x36,92)
+        a.get(0); a.constant(P33_DAT); a.mem(0x36,136)
+        a.otherwise()
+    } else { a.guard() }
+    a.get(T2); a.constant(6); a.op(0x76); a.mem(0x2f,a.marks)
+    a.guard()
+    if width > 64 {
+        a.get(T2); a.constant(width-1); a.op(0x6a); a.constant(6); a.op(0x76); a.mem(0x2d,a.marks)
+        a.guard()
+    }
+}
+
+// SAFETY: T1 holds an untrusted guest address. Leaves the raw value on the stack.
+@overflow(wrap)
+priv fn Region.load(mut a: Region, opcode: u32, width: u32) {
+    a.get(T1); a.constant(0-RAM_BASE); a.op(0x6a)
+    if width == 2 { a.constant(0xfffffffe); a.op(0x71) }
+    a.tee(T2)
+    a.constant(1048576-width); a.op(0x4d)
+    let result: u32 = if width == 8 { 0x7e } else { 0x7f }
+    a.op(0x04); a.op(result); a.depth += 1
+    a.get(T2); a.mem(opcode,a.ram)
+    a.otherwise()
+    a.get(T1); a.constant(0-XIP_BASE); a.op(0x6a)
+    if width == 2 { a.constant(0xfffffffe); a.op(0x71) }
+    a.tee(T2)
+    a.constant(a.size-width)
+    if width == 4 {
+        a.op(0x4d)
+        a.choose()
+        a.get(T2); a.mem(opcode,a.xip)
+        a.otherwise()
+        a.get(0); a.get(T1)
+        a.get(BUDGET); a.constant(a.count+(if a.arm { 1 } else { 0 })); a.op(0x6b)
+        a.op(0x10); a.op(0)
+        a.tee(T2); a.op(0x45)
+        a.guard()
+        a.get(0); a.get(T2); a.op(0x6a); a.mem(0x28,0)
+        a.end()
+    } else {
+        a.op(0x4b)
+        a.guard()
+        a.get(T2); a.mem(opcode,a.xip)
+    }
+    a.end()
+}
+
+priv fn Region.transfer(mut a: Region, i: Insn) {
+    let width = i.k&15
+    let store = i.op == .Write
+    if store && width != 8 { a.read(i.d); a.set(T3) }
+    let update = i.k&(PRE|POST) != 0
+    a.read(i.a)
+    if update { a.tee(T0) }
+    if i.k&POST == 0 { a.advance(i) }
+    a.set(T1)
+    if store {
+        a.writable(width,width == 4 && !a.hold)
+        a.get(T2)
+        if width == 8 {
+            a.read(i.d); a.op(0xad)
+            a.read(i.d+1); a.op(0xad); a.op(0x42); a.op(32); a.op(0x86); a.op(0x84)
+        } else {
+            a.get(T3)
+            if width == 2 && i.k&SIGN != 0 { a.constant(16); a.op(0x76) }
+        }
+        a.mem(match width { 1 => 0x3a, 2 => 0x3b, 4 => 0x36, _ => 0x37 },a.ram)
+        if width == 4 && !a.hold { a.end() }
+    } else {
+        a.load(match width {
+            1 => if i.k&SIGN != 0 { 0x2c } else { 0x2d }
+            2 => if i.k&SIGN != 0 { 0x2e } else { 0x2f }
+            4 => 0x28
+            _ => 0x29
+        },width)
+        a.set(if width == 8 { W0 } else { T3 })
+    }
+    if update {
+        if i.k&POST != 0 { a.get(T0); a.advance(i) } else { a.get(T1) }
+        a.write(i.a)
+    }
+    if !store {
+        if width == 8 {
+            a.get(W0); a.op(0xa7); a.write(i.d)
+            a.get(W0); a.op(0x42); a.op(32); a.op(0x88); a.op(0xa7); a.write(i.d+1)
+        } else { a.get(T3); a.write(i.d) }
+    }
+}
+
+priv fn Region.advance(mut a: Region, i: Insn) {
+    a.offset(i.v)
+    if i.b != ZERO {
+        a.read(i.b)
+        if i.x != 0 { a.constant(i.x); a.op(0x74) }
+        a.op(0x6a)
+    }
+}
+
+@overflow(wrap)
+priv fn Region.stack(mut a: Region, i: Insn) {
+    let push = i.op == .Push
+    let mask = i.v | (if i.k != 0 { 1<<RETS } else { 0 })
+    let bytes = mask.popcount()*4
+    a.read(SP)
+    if push { a.offset(0-bytes) }
+    a.set(T1)
+    a.writable(bytes,false)
+    let at = a.ram
+    while mask != 0 {
+        let reg = mask.trailing_zeros()
+        mask &= mask-1
+        a.get(T2)
+        if push { a.read(reg); a.mem(0x36,at) }
+        else {
+            a.mem(0x28,at)
+            if reg == RETS && i.k == 2 { a.set(PC) }
+            else {
+                if reg == RETS { a.constant(0x7fffffe); a.op(0x71) }
+                a.write(reg)
+            }
+        }
+        at += 4
+    }
+    a.get(T1)
+    if !push { a.offset(bytes) }
+    a.write(SP)
+}
+
+priv fn logic_code(op: Op) -> u32 {
+    match op { .Add => 0x6a, .Sub => 0x6b, .Multiply => 0x6c, .And | .AndNot => 0x71, .Or => 0x72, .Xor => 0x73, _ => 0 }
+}
+
+priv fn Region.math(mut a: Region, i: Insn) {
+    if i.d == SP || i.a == SP { a.read(i.a); a.rhs(i); a.op(0x6a); a.write(i.d); return }
+    match i.op {
+        .Add | .Sub | .ReverseSub | .AddCarry | .SubBorrow => {
+            let carried = i.op == .AddCarry || i.op == .SubBorrow
+            if carried { a.known() }
+            if i.op == .ReverseSub { a.rhs(i); a.read(i.a) } else { a.read(i.a); a.rhs(i) }
+            if i.op != .Add && i.op != .AddCarry { a.constant(0xffffffff); a.op(0x73) }
+            a.set(RHS); a.tee(LHS); a.get(RHS); a.op(0x6a)
+            if carried { a.get(CAR); a.constant(31); a.op(0x76); a.op(0x6a) }
+            else if i.op != .Add { a.constant(1); a.op(0x6a) }
+            a.sum()
+        }
+        .And | .AndNot | .Or | .Xor | .Multiply => {
+            a.read(i.a); a.rhs(i)
+            if i.op == .AndNot { a.constant(0xffffffff); a.op(0x73) }
+            a.op(logic_code(i.op))
+            a.set(T0)
+            a.nz(T0)
+        }
+        _ => a.shift(i)
+    }
+    a.get(T0); a.write(i.d)
+}
+
+// SAFETY: A zero amount keeps the carry. Amounts of 32 and more shift all bits
+// out, while WebAssembly masks them to five bits.
+@overflow(wrap)
+priv fn Region.shift(mut a: Region, i: Insn) {
+    let left = i.op == .Left || i.op == .SaturatingLeft
+    a.read(i.a); a.set(T1)
+    if i.b == ZERO && i.k != BIT_INDEX {
+        let n = std.num.min(i.v&255,32)
+        if n != 0 {
+            a.known()
+            a.get(T1)
+            let up = if left { n-1 } else { 32-n }
+            if up != 0 { a.constant(up); a.op(0x74) }
+            a.set(CAR)
+        }
+        if i.op == .SaturatingLeft { a.wide(n); a.set(W1) }
+        else if i.op == .Arithmetic { a.get(T1); a.constant(std.num.min(n,31)); a.op(0x75); a.set(T0) }
+        else if n == 32 { a.constant(0); a.set(T0) }
+        else { a.get(T1); a.constant(n); a.op(if left { 0x74 } else { 0x76 }); a.set(T0) }
+    } else {
+        a.rhs(i); a.constant(255); a.op(0x71); a.set(T2)
+        a.constant(32); a.get(T2); a.get(T2); a.constant(32); a.op(0x4f); a.op(0x1b); a.set(T2)
+        a.known()
+        a.get(T1)
+        if left { a.get(T2); a.constant(1); a.op(0x6b) } else { a.constant(32); a.get(T2); a.op(0x6b) }
+        a.op(0x74)
+        a.get(CAR); a.get(T2); a.op(0x1b); a.set(CAR)
+        if i.op == .SaturatingLeft { a.get(T2); a.op(0xad); a.set(W1) }
+        else if i.op == .Arithmetic {
+            a.get(T1)
+            a.constant(31); a.get(T2); a.get(T2); a.constant(32); a.op(0x46); a.op(0x1b)
+            a.op(0x75); a.set(T0)
+        } else {
+            a.constant(0)
+            a.get(T1); a.get(T2); a.op(if left { 0x74 } else { 0x76 })
+            a.get(T2); a.constant(32); a.op(0x46); a.op(0x1b); a.set(T0)
+        }
+    }
+    if i.op == .SaturatingLeft {
+        a.get(T1); a.op(0xac); a.get(W1); a.op(0x86); a.set(W0)
+        a.saturate()
+        a.set(T0)
+    }
+    a.nz(T0)
+}
+
+priv fn Region.saturate(mut a: Region) {
+    a.get(W0); a.op(0xa7)
+    a.get(W0); a.op(0x42); a.op(63); a.op(0x87); a.op(0xa7); a.constant(0x7fffffff); a.op(0x73)
+    a.get(W0); a.get(W0); a.op(0xa7); a.op(0xac); a.op(0x51)
+    a.op(0x1b)
+}
+
+@overflow(wrap)
+priv fn Region.unary(mut a: Region, i: Insn) {
+    match i.op {
+        .MoveLow | .MoveHigh | .ByteWrite => {
+            let shift: u32 = match i.op { .MoveLow => 0, .MoveHigh => 16, _ => i.k }
+            let mask: u32 = (if i.op == .ByteWrite { 255 } else { 65535 })<<shift
+            a.read(i.d); a.constant(~mask); a.op(0x71)
+            a.constant(i.v<<shift); a.op(0x72)
+            a.write(i.d)
+            return
+        }
+        .Negate => { a.constant(0); a.read(i.a); a.op(0x6b); a.write(i.d); return }
+        .Absolute => {
+            a.read(i.a); a.tee(T0); a.constant(31); a.op(0x75); a.tee(T1)
+            a.get(T0); a.op(0x73); a.get(T1); a.op(0x6b); a.tee(T0)
+            a.get(T0); a.constant(0x80000000); a.op(0x46); a.op(0x6b)
+            a.write(i.d)
+            return
+        }
+        .Extend => {
+            a.read(i.a)
+            match i.k {
+                0 => { a.constant(255); a.op(0x71) }
+                1 => a.op(0xc0)
+                2 => { a.constant(65535); a.op(0x71) }
+                3 => a.op(0xc1)
+                4 => { a.constant(16); a.op(0x76) }
+                _ => { a.constant(16); a.op(0x75) }
+            }
+        }
+        .Invert => { a.read(i.a); a.constant(0xffffffff); a.op(0x73) }
+        .Reverse => {
+            a.read(i.a); a.tee(T1); a.constant(0x00ff00ff); a.op(0x71); a.constant(8)
+            a.op(if i.k == 0 { 0x78 } else { 0x74 })
+            a.get(T1)
+            if i.k == 0 { a.constant(0xff00ff00); a.op(0x71); a.constant(24); a.op(0x78) }
+            else { a.constant(8); a.op(0x76); a.constant(0x00ff00ff); a.op(0x71) }
+            a.op(0x72)
+            if i.k == 2 { a.op(0xc1) }
+        }
+        .CountZeros => {
+            a.read(i.a)
+            if i.k == 1 { a.tee(T1); a.get(T1); a.constant(31); a.op(0x75); a.op(0x73) }
+            a.op(0x67)
+        }
+        .Saturate => {
+            a.read(i.a); a.set(T1)
+            if i.k == 0 {
+                a.constant(65535); a.get(T1); a.get(T1); a.constant(65535); a.op(0x4b); a.op(0x1b)
+            } else {
+                a.constant(32767); a.get(T1); a.get(T1); a.constant(32767); a.op(0x4a); a.op(0x1b); a.set(T1)
+                a.constant(0xffff8000); a.get(T1); a.get(T1); a.constant(0xffff8000); a.op(0x48); a.op(0x1b)
+            }
+        }
+        .Rotate => { a.read(i.a); a.constant(i.v); a.op(0x78) }
+        .Extract => {
+            if i.v == 0 { a.constant(0) }
+            else {
+                a.read(i.a)
+                if i.k != 0 { a.constant(i.k); a.op(0x76) }
+                if i.x == 1 { a.constant(32-i.v); a.op(0x74); a.constant(32-i.v); a.op(0x75) }
+                else { a.constant((1<<i.v)-1); a.op(0x71) }
+            }
+        }
+        .Insert => {
+            let mask: u32 = ((1<<i.v)-1)<<i.k
+            a.read(i.d); a.constant(~mask); a.op(0x71)
+            a.read(i.a)
+            if i.k != 0 { a.constant(i.k); a.op(0x74) }
+            a.constant(mask); a.op(0x71); a.op(0x72)
+        }
+        _ => {
+            a.rhs(i); a.tee(T1); a.op(0x45)
+            a.choose()
+            a.constant(0)
+            a.otherwise()
+            a.read(i.a)
+            if i.k == 1 { a.op(0xac); a.get(T1); a.op(0xac); a.op(0x7f); a.op(0xa7) }
+            else { a.get(T1); a.op(0x6e) }
+            a.end()
+        }
+    }
+    a.set(T0)
+    a.nz(T0)
+    a.get(T0); a.write(i.d)
+}
+
+priv fn Region.float(mut a: Region, guest: u32) { a.read(guest); a.op(0xbe) }
+
+priv fn Region.fpu(mut a: Region, i: Insn) {
+    if i.k == 0x8f || i.k == 0x9f {
+        a.read(i.a); a.op(if i.k == 0x8f { 0xb2 } else { 0xb3 })
+    } else if i.k&15 == 15 {
+        a.float(i.a); a.tee(F0); a.get(F0); a.op(0x5c)
+        a.guard()
+        a.get(F0)
+        a.op(match (i.k>>4)&3 { 0 => 0x90, 1 => 0x8f, 2 => 0x8d, _ => 0x8e })
+        if i.k < 128 {
+            a.op(0xfc); a.op(if i.k < 64 { 0 } else { 1 })
+            a.write(i.d)
+            return
+        }
+    } else {
+        if i.k >= 7 { a.float(i.d) }
+        a.float(i.a); a.float(i.b)
+        a.op(match i.k { 0 => 0x92, 1 => 0x93, 3 => 0x95, _ => 0x94 })
+        if i.k >= 7 { a.op(if i.k == 7 { 0x92 } else { 0x93 }) }
+        a.tee(F0); a.get(F0); a.op(0x5c)
+        a.guard()
+        a.get(F0)
+    }
+    a.op(0xbc)
+    a.write(i.d)
+}
+
+priv fn Region.double(mut a: Region, reg: u32) {
+    a.read(reg); a.op(0xad)
+    a.read(reg+1); a.op(0xad); a.op(0x42); a.op(32); a.op(0x86); a.op(0x84)
+}
+
+priv fn Region.dual(mut a: Region, i: Insn) {
+    let w = i.v
+    let op = w&255
+    let p = (w>>28)&14
+    let field = ((w>>16)&15)|((w>>20)&48)
+    if op == 0xd0 {
+        let left = (w>>26)&3 == 0
+        a.double(p); a.set(W0)
+        a.known()
+        a.get(W0)
+        let up = if left { field-1 } else { 64-field }
+        a.wide(up); a.op(0x86); a.wide(32); a.op(0x88); a.op(0xa7); a.set(CAR)
+        a.get(W0); a.wide(field)
+        a.op(if left { 0x86 } else if (w>>26)&3 == 2 { 0x88 } else { 0x87 })
+        a.set(W0)
+    } else {
+        let extend: u32 = if w&0x10000000 == 0 { 0xad } else { 0xac }
+        a.read(i.a); a.op(extend); a.read(i.b); a.op(extend); a.op(0x7e); a.set(W0)
+        if op != 0xf8 {
+            a.double(p); a.set(W1)
+            a.known()
+            if op == 0xfc { a.get(W1); a.get(W0); a.op(0x7c); a.tee(W0); a.get(W1); a.op(0x54) }
+            else { a.get(W1); a.get(W0); a.op(0x5a); a.get(W1); a.get(W0); a.op(0x7d); a.set(W0) }
+            a.constant(31); a.op(0x74); a.set(CAR)
+        }
+    }
+    a.get(W0); a.op(0xa7); a.write(p)
+    a.get(W0); a.wide(32); a.op(0x88); a.op(0xa7); a.write(p+1)
+}
+
+priv fn Region.dsp(mut a: Region, i: Insn) {
+    if i.v&0xefff == 0xe439 {
+        a.read(i.a); a.op(0xac); a.read(i.b); a.op(0xac)
+        a.op(if i.v&0x80000 != 0 { 0x7d } else { 0x7c }); a.set(W0)
+        a.saturate()
+    } else {
+        a.read(i.a); a.read(i.b); a.read(i.a); a.read(i.b)
+        let least = i.v&1 != 0
+        a.op(if i.v&65536 == 0 { if least { 0x49 } else { 0x4b } } else { if least { 0x48 } else { 0x4a } })
+        a.op(0x1b)
+    }
+    a.write(i.d)
+}
+
+priv fn Region.emit(mut a: Region, i: Insn) {
+    match i.op {
+        .Nop => ()
+        .Move => { a.rhs(i); a.write(i.d) }
+        .PairMove => {
+            a.read(i.a); a.set(T0)
+            if i.a == ZERO { a.constant(0) } else { a.read(i.a+1) }
+            a.set(T1)
+            a.get(T0); a.write(i.d)
+            a.get(T1); a.write(i.d+1)
+        }
+        .Read | .Write => a.transfer(i)
+        .Modify => {
+            a.read(i.a); a.offset(i.x); a.set(T1)
+            a.writable(4,false)
+            a.get(T2)
+            if i.modify == .Move { a.rhs(i) }
+            else {
+                a.get(T2); a.mem(0x28,a.ram)
+                a.rhs(i)
+                if i.modify == .AndNot { a.constant(0xffffffff); a.op(0x73) }
+                a.op(logic_code(i.modify))
+            }
+            a.mem(0x36,a.ram)
+        }
+        .Push | .Pop => a.stack(i)
+        .Float => a.fpu(i)
+        .DualWord => a.dual(i)
+        .Dsp => a.dsp(i)
+        .Carry => { a.known(); a.constant(i.v<<31); a.set(CAR) }
+        .Lookup => { a.constant(a.pc+i.size+i.x); a.set(T1); a.load(0x28,4); a.write(i.d) }
+        .ReadSpecial => match i.k {
+            3 => { a.read(RETS); a.write(i.d) }
+            14 => { a.read(SP); a.write(i.d) }
+            _ => {
+                a.shadow(24); a.constant(0xfffffd00); a.op(0x71)
+                a.shadow(25); a.op(0x72)
+                a.shadow(20); a.constant(9); a.op(0x74); a.op(0x72)
+                a.write(i.d)
+            }
+        }
+        .WriteSpecial => match i.k {
+            3 => { a.rhs(i); a.constant(0x7fffffe); a.op(0x71); a.write(RETS) }
+            14 => { a.rhs(i); a.write(SP) }
+            _ => {
+                a.shadow(21)
+                a.guard()
+                a.rhs(i); a.set(T0)
+                a.get(0); a.get(T0); a.mem(0x36,96)
+                a.get(0); a.get(T0); a.constant(9); a.op(0x76); a.constant(1); a.op(0x71); a.mem(0x36,80)
+            }
+        }
+        .Enable => {
+            if i.v != 0 { a.shadow(21); a.guard() }
+            a.get(0); a.constant(i.v); a.mem(0x36,80)
+        }
+        .Add | .Sub | .ReverseSub | .Multiply | .And | .Or | .Xor | .AndNot | .Left | .Right | .Arithmetic | .SaturatingLeft | .AddCarry | .SubBorrow => a.math(i)
+        _ => a.unary(i)
+    }
+}
+
+priv fn takes(i: Insn) -> bool {
+    if i.a > RETS || i.b > RETS || i.d > RETS { return false }
+    let writes = i.d != ZERO
+    match i.op {
+        .Nop | .Carry | .Enable => true
+        .Read | .Write => {
+            let width = i.k&15
+            i.x < 4 && (width == 1 || width == 2 || width == 4 || (width == 8 && i.d < 15)) &&
+                (i.k&(PRE|POST) == 0 || (i.a <= SP && (width != 8 || i.op == .Read || i.a != i.d+1))) && i.d < 16
+        }
+        .Modify => logic_code(i.modify) != 0 || i.modify == .Move
+        .Push | .Pop => i.v>>16 == 0 && (i.v != 0 || i.k != 0)
+        .PairMove => i.d < 15 && (i.a == ZERO || i.a < 15)
+        .Float => writes && (i.k&15 == 15 || i.k < 4 || i.k == 7 || i.k == 8)
+        .DualWord => match i.v&255 {
+            0xd0 => (i.v>>26)&3 != 1 && (((i.v>>16)&15)|((i.v>>20)&48)) != 0
+            0xf8 | 0xfc | 0xfe => true
+            _ => false
+        }
+        .Dsp => writes && (i.v&0xeffe == 0xe434 || i.v&0xefff == 0xe439)
+        .ReadSpecial => writes && (i.k == 3 || i.k == 11 || i.k == 14)
+        .WriteSpecial => i.k == 3 || i.k == 11 || i.k == 14
+        .Lookup => writes && i.k == 4
+        .Reverse => writes && i.k < 3
+        .Extract | .Insert => writes && i.k < 32 && i.v < 32
+        .Move | .MoveLow | .MoveHigh | .ByteWrite | .Extend | .Invert | .Negate | .Absolute | .CountZeros | .Saturate | .Rotate | .Divide |
+            .Add | .Sub | .ReverseSub | .Multiply | .And | .Or | .Xor | .AndNot | .Left | .Right | .Arithmetic | .SaturatingLeft | .AddCarry | .SubBorrow => writes
+        _ => false
+    }
+}
+
+// SAFETY: Registers an instruction can write, used to order paired results.
+@overflow(wrap)
+priv fn written(i: Insn) -> u32 {
+    let mask: u32 = 0
+    match i.op {
+        .Write | .Read => {
+            if i.op == .Read { mask = if i.k&15 == 8 { 3<<i.d } else { 1<<i.d } }
+            if i.k&(PRE|POST) != 0 { mask |= 1<<i.a }
+        }
+        .PairMove => mask = 3<<i.d
+        .DualWord => mask = 3<<((i.v>>28)&14)
+        .WriteSpecial => mask = if i.k == 3 { 1<<RETS } else if i.k == 14 { 1<<SP } else { 0 }
+        .Modify | .Nop | .Carry | .Enable => ()
+        _ => mask = 1<<i.d
+    }
+    mask
+}
+
+priv fn guarded(i: Insn) -> bool {
+    match i.op { .Read | .Write | .Modify | .Float | .Lookup | .WriteSpecial | .Enable => true, _ => false }
+}
+
+// SAFETY: Both slots read the original registers and the first result wins, so
+// it is held in a second set of locals until slot two retires. The interpreter
+// repeats the whole pair after a guard, so slot one may only repeat a store to
+// the same RAM word.
+priv fn couples(i: Insn, tail: Insn) -> bool {
+    if tail.pair || !takes(i) || !takes(tail) { return false }
+    match i.op { .Push | .Pop | .WriteSpecial | .Enable | .Modify => return false, _ => () }
+    match tail.op { .Push | .Pop | .WriteSpecial | .Enable => return false, _ => () }
+    let first = written(i)
+    if first>>16 != 0 { return false }
+    if i.op == .MoveLow || i.op == .MoveHigh || i.op == .ByteWrite { return true }
+    let second = written(tail)
+    if i.op == .Write && (second&(1<<i.d) != 0 || i.k&15 == 8) { return false }
+    let sure = if i.op == .Read { 1<<i.d } else if i.op == .Write { 0 } else { first }
+    first& ~sure&second == 0
+}
+
+@overflow(wrap)
+priv fn Region.scan(a: Region, b: Board, pc: u32) -> Step {
+    let i = decode_pi(b.fetch(pc))
+    if pc-a.origin >= a.limit { return Step { i, kind: .Stop, size: 0 } }
+    if i.pair {
+        let tail = decode_pi(b.fetch(pc+i.size))
+        let size = i.size+tail.size
+        return Step { i, tail, size, kind: if couples(i,tail) { .Pair } else { .Stop } }
+    }
+    let size = i.size
+    if i.a <= RETS && i.b <= RETS {
+        match i.op {
+            .Call | .Jump | .Compare | .Decrement | .FlagBranch => return Step { i, size, kind: .Control }
+            .Predicate => return Step { i, size, kind: if a.arms(b,pc,i) { .Control } else { .Stop } }
+            .Lookup if i.k != 4 => return Step { i, size, kind: .Control }
+            .Pop if i.k == 2 => return Step { i, size, kind: if i.v>>16 == 0 { .Control } else { .Stop } }
+            _ => ()
+        }
+    }
+    Step { i, size, kind: if takes(i) { .Plain } else { .Stop } }
+}
+
+// SAFETY: With two arms the first is emitted in line. Only its first
+// instruction may leave, to the predicate, before any state is committed.
+@overflow(wrap)
+priv fn Region.arms(a: Region, b: Board, pc: u32, i: Insn) -> bool {
+    let next = pc+i.size
+    let middle = b.end_of(next,i.x&15)
+    if middle-a.origin > a.limit { return false }
+    if i.x>>4 == 0 { return true }
+    if b.end_of(middle,i.x>>4)-a.origin > a.limit { return false }
+    let at = next
+    for _ in 0..(i.x&15).to_u64() {
+        let body = decode_pi(b.fetch(at))
+        if body.pair || !takes(body) || body.op == .Push || body.op == .Pop || (at != next && guarded(body)) { return false }
+        at += body.size
+    }
+    at == middle
+}
+
+@overflow(wrap)
+priv fn Region.lead(mut a: Region, pc: u32, table: [u32]) {
+    if a.blocks.len() >= 200 || pc&1 != 0 || pc-a.origin >= a.limit { return }
+    let slot = (pc-a.origin)>>1
+    if a.origin == RAM_BASE { slot += 524288 }
+    if table[slot] != 0 || a.find(pc) is .Some(_) { return }
+    a.blocks.push(RegionBlock { pc })
+    a.work.push(pc)
+}
+
+@overflow(wrap)
+priv fn Region.discover(mut a: Region, b: Board, start: u32, table: [u32]) {
+    a.blocks.clear()
+    a.work.clear()
+    a.lead(start,table)
+    let next: u64 = 0
+    let total: u32 = 0
+    while next < a.work.len() && total < 1500 {
+        let pc = a.work[next]
+        next += 1
+        let run: u32 = 0
+        loop {
+            if run != 0 && a.find(pc) is .Some(_) { break }
+            if run >= 48 { a.lead(pc,table); break }
+            let s = a.scan(b,pc)
+            if s.size == 0 { break }
+            let after = pc+s.size
+            total += 1
+            run += if s.kind == .Pair { 2 } else { 1 }
+            if s.kind == .Stop { a.lead(after,table); break }
+            if s.kind == .Control {
+                match s.i.op {
+                    .Jump => if s.i.a == ZERO { a.lead(after+s.i.x,table) }
+                    .Call => { a.lead(after,table); if s.i.a == ZERO { a.lead(after+s.i.x,table) } }
+                    .Predicate => {
+                        let middle = b.end_of(after,s.i.x&15)
+                        if s.i.x>>4 != 0 { a.lead(b.end_of(middle,s.i.x>>4),table) }
+                        else { a.lead(after,table) }
+                        a.lead(middle,table)
+                    }
+                    .Lookup | .Pop => ()
+                    _ => { a.lead(after,table); a.lead(after+s.i.x,table) }
+                }
+                break
+            }
+            pc = after
+        }
+    }
+    a.blocks.sort_by_key(|k| k.pc)
+}
+
+// SAFETY: Fix each block's extent first: its entry checks the whole budget, and
+// jumps must know which blocks exist. The code depends on no byte past reach.
+@overflow(wrap)
+priv fn Region.measure(mut a: Region, b: Board) {
+    for k in 0..a.blocks.len() {
+        let start = a.blocks[k].pc
+        let pc = start
+        let count: u32 = 0
+        let reach = start+8
+        loop {
+            if count != 0 && (count >= 64 || a.find(pc) is .Some(_)) { break }
+            let s = a.scan(b,pc)
+            if s.kind == .Stop { break }
+            count += if s.kind == .Pair { 2 } else { 1 }
+            pc += s.size
+            reach = std.num.max(reach,pc)
+            if s.kind == .Control {
+                if s.i.op == .Predicate { reach = std.num.max(reach,b.end_of(b.end_of(pc,s.i.x&15),s.i.x>>4)) }
+                a.blocks[k].loops = match s.i.op {
+                    .Lookup | .Pop | .Predicate => false
+                    .Jump | .Call => s.i.a == ZERO && pc+s.i.x == start
+                    _ => pc+s.i.x == start
+                }
+                break
+            }
+        }
+        a.blocks[k].count = count
+        a.blocks[k].end = pc
+        a.blocks[k].reach = reach
+    }
+}
+
+@overflow(wrap)
+priv fn Region.condition(mut a: Region, i: Insn) {
+    if i.op == .FlagBranch { a.get(ZER); if i.k == 0 { a.op(0x45) }; return }
+    if i.k >= 16 && i.k != BIT_INDEX {
+        let kind = i.k>>1
+        if kind == 8 || kind == 9 || (kind >= 12 && kind <= 14) {
+            a.float(i.a); a.rhs(i); a.op(0xbe)
+            a.op(match kind { 8 => 0x5b, 9 => 0x5d, 12 => 0x5f, 13 => 0x60, _ => 0x5e })
+            if kind == 9 || kind == 12 { a.op(0x45) }
+            if i.k&1 != 0 { a.op(0x45) }
+            return
+        }
+    }
+    if i.op == .Decrement {
+        a.rhs(i); a.set(T1)
+        a.read(i.a); a.constant(1); a.op(0x6b); a.tee(T0); a.write(i.a)
+        a.get(T0); a.get(T1)
+    } else { a.read(i.a); a.rhs(i) }
+    match i.k>>1 {
+        0 => a.op(0x46)
+        1 => a.op(0x4f)
+        2 => { a.op(0x71); a.op(0x45) }
+        4 => a.op(0x4b)
+        5 => a.op(0x4e)
+        _ => a.op(0x4a)
+    }
+    if i.k&1 != 0 { a.op(0x45) }
+}
+
+@overflow(wrap)
+priv fn Region.control(mut a: Region, b: Board, i: Insn) {
+    let next = a.pc+i.size
+    let spent = a.count+1
+    match i.op {
+        .Jump | .Call => {
+            if i.a != ZERO { a.read(i.a); a.set(PC) }
+            if i.op == .Call { a.constant(next); a.write(RETS) }
+            a.spend(spent)
+            if i.a == ZERO { a.go(next+i.x) } else { a.settle(); a.dispatch() }
+        }
+        .Lookup => {
+            a.read(i.a); a.constant(next); a.op(0x6a); a.set(T1)
+            a.load(if i.k == 1 { 0x2d } else { 0x2f },i.k)
+            a.constant(1); a.op(0x74); a.constant(next); a.op(0x6a); a.set(PC)
+            a.spend(spent)
+            a.settle(); a.dispatch()
+        }
+        .Pop => {
+            a.stack(i)
+            a.spend(spent)
+            a.settle(); a.dispatch()
+        }
+        .Predicate => {
+            let n = i.x&15
+            let middle = b.end_of(next,n)
+            if i.x>>4 == 0 {
+                a.spend(spent)
+                a.condition(i)
+                a.when(); a.go(next); a.end()
+                a.go(middle)
+                return
+            }
+            a.get(BUDGET); a.constant(spent+n); a.op(0x49)
+            a.guard()
+            a.condition(i)
+            a.when()
+            let before = a.carry
+            let at = next
+            for _ in 0..n.to_u64() {
+                let body = decode_pi(b.fetch(at))
+                a.held = 0
+                a.arm = true
+                a.emit(body)
+                a.arm = false
+                at += body.size
+            }
+            a.spend(spent+n)
+            a.go(b.end_of(middle,i.x>>4))
+            a.carry = before
+            a.end()
+            a.spend(spent)
+            a.go(middle)
+        }
+        _ => {
+            a.spend(spent)
+            a.condition(i)
+            a.when(); a.go(next+i.x); a.end()
+            a.go(next)
+        }
+    }
+}
+
+priv fn Region.pair(mut a: Region, i: Insn, tail: Insn) {
+    let keeps = guarded(tail)
+    if keeps { a.saved = a.carry; for k in 0u32..8 { a.get(NEG+k); a.set(KEEP+k) } }
+    a.hold = true
+    a.held = 0
+    a.emit(i)
+    a.hold = false
+    a.restore = keeps
+    a.arm = true
+    a.emit(tail)
+    a.arm = false
+    a.restore = false
+    let mask: u32 = match i.op { .MoveLow => 0xffff, .MoveHigh => 0xffff0000, .ByteWrite => 255<<i.k, _ => 0xffffffff }
+    while a.held != 0 {
+        let reg = a.held.trailing_zeros()
+        a.held &= a.held-1
+        a.get(HELD+reg)
+        if mask != 0xffffffff {
+            a.constant(mask); a.op(0x71)
+            a.read(reg); a.constant(~mask); a.op(0x71); a.op(0x72)
+        }
+        a.write(reg)
+    }
+}
+
+@overflow(wrap)
+priv fn Region.block(mut a: Region, b: Board, k: u32) {
+    let block = a.blocks[k]
+    a.current = k
+    a.carry = .Dynamic
+    a.pc = block.pc
+    a.count = 0
+    if block.count == 0 { return }
+    if block.loops { a.op(0x03); a.op(0x40); a.depth += 1 }
+    a.get(BUDGET); a.constant(block.count); a.op(0x49)
+    a.get(STOP); a.constant(0-block.pc); a.op(0x6a); a.constant(block.end-block.pc); a.op(0x49)
+    a.op(0x72)
+    a.when()
+    a.constant(block.pc); a.set(PC)
+    a.leave()
+    a.end()
+    let ended = false
+    while a.count < block.count {
+        let s = a.scan(b,a.pc)
+        if s.kind == .Control { a.control(b,s.i); ended = true; break }
+        if s.kind == .Pair { a.pair(s.i,s.tail); a.count += 1 } else { a.emit(s.i) }
+        a.count += 1
+        a.pc += s.size
+    }
+    if !ended {
+        a.spend(a.count)
+        a.go(a.pc)
+    }
+    if block.loops { a.end() }
+}
+
+priv fn Region.spill(mut a: Region) {
+    for g in 0u32..19 { if a.dirty&(1<<g) != 0 { a.get(0); a.get(REG+g); a.mem(0x36,g*4) } }
+    a.get(NEG); a.constant(28); a.op(0x76); a.constant(8); a.op(0x71)
+    a.get(ZER); a.op(0x45); a.constant(2); a.op(0x74); a.op(0x72)
+    a.get(LAZY); a.choose(); a.sum_carry(); a.otherwise(); a.get(CAR); a.end()
+    a.constant(30); a.op(0x76); a.constant(2); a.op(0x71); a.op(0x72)
+    a.get(LAZY); a.choose(); a.sum_overflow(); a.otherwise(); a.get(OVF); a.end()
+    a.constant(31); a.op(0x76); a.op(0x72)
+    a.set(FLAGS)
+}
+
+// SAFETY: Indirect jumps enter only compiled slots of aligned PCs inside RAM or
+// the XIP image. A slot holds the function index and block, or 0 or 1.
+@overflow(wrap)
+priv fn Region.lookup(mut a: Region, index: u32) {
+    a.get(PC); a.constant(0-XIP_BASE); a.op(0x6a); a.tee(T0)
+    a.constant(a.size); a.op(0x4f)
+    a.when()
+    a.get(PC); a.constant(0-RAM_BASE); a.op(0x6a); a.tee(T0)
+    a.constant(1048576); a.op(0x4f); a.op(0x0d); a.op(2)
+    a.get(T0); a.constant(1048576); a.op(0x6a); a.set(T0)
+    a.end()
+    a.get(T0); a.constant(1); a.op(0x71); a.op(0x0d); a.op(1)
+    a.get(T0); a.constant(1); a.op(0x74); a.mem(0x28,a.table); a.tee(T0)
+    a.constant(255); a.op(0x71); a.set(ENTRY)
+    a.get(T0); a.constant(8); a.op(0x76); a.tee(T1)
+    a.constant(index); a.op(0x46); a.op(0x0d); a.op(0)
+    a.get(T1); a.op(0x45); a.op(0x0d); a.op(1)
+    a.spill()
+    a.get(0); a.get(BUDGET); a.get(STOP); a.get(FLAGS); a.get(ENTRY); a.get(T1)
+    a.op(0x13); a.op(0); a.op(0)
+}
+
+priv fn Region.section(mut a: Region, id: u32, body: [u8]) {
+    a.module.push(id.to_u8())
+    put_uleb(mut a.module,body.len().to_u32())
+    a.module.push_bytes(body)
+}
+
+// SAFETY: Local copies of device registers. Returns the byte offset of a word in
+// the private register file, or zero to leave for the interpreter.
+priv fn Region.ports(mut a: Region) -> Vec<u8> {
+    a.code.clear()
+    a.op(0)
+    a.get(1); a.constant(0x10804); a.op(0x46)
+    a.when()
+    a.get(0); a.mem(0x29,104); a.op(0x50)
+    a.when(); a.constant(0); a.op(0x0f); a.end()
+    a.get(0)
+    a.get(0); a.mem(0x29,104); a.get(2); a.op(0xad); a.op(0x7d); a.wide(10); a.op(0x80); a.op(0xa7)
+    a.mem(0x36,112)
+    a.constant(112); a.op(0x0f)
+    a.end()
+    let ports: [u32;7] = [P33_CON,P33_DAT,0x13100,0x13104,0x11900,SPI0_BASE,0x11804]
+    let words: [u32;7] = [22,23,29,30,31,32,33]
+    for k in 0..7 {
+        a.get(1); a.constant(ports[k]); a.op(0x46)
+        a.when(); a.constant(words[k]*4); a.op(0x0f); a.end()
+    }
+    a.constant(0)
+    a.op(0x0b)
+    std.mem.replace(mut a.code,[])
+}
+
+@overflow(wrap)
+pub fn Region.compile(mut a: Region, b: Board, start: u32, index: u32, table: [u32]) -> bool {
+    a.size = b.xip.len().to_u32()
+    let in_ram = start-RAM_BASE < 1048576
+    a.origin = if in_ram { RAM_BASE } else { XIP_BASE }
+    a.limit = if in_ram { 1048576-16 } else { a.size-16 }
+    a.discover(b,start,table)
+    a.measure(b)
+    if !(a.find(start) is .Some(j) && a.blocks[j].count != 0) { return false }
+    a.used = 0
+    a.dirty = 0
+    a.depth = 0
+    let ports = a.ports()
+    let n = a.blocks.len().to_u32()
+    for k in 0..n {
+        a.block(b,k)
+        a.op(0x0b)
+    }
+    a.lookup(index)
+    a.op(0x0b)
+    a.op(0x0b)
+    a.spill()
+    a.get(0); a.get(FLAGS); a.mem(0x36,76)
+    a.get(PC); a.op(0xad)
+    a.get(BUDGET); a.op(0xad); a.wide(32); a.op(0x86); a.op(0x84)
+    a.op(0x0b)
+    let body = std.mem.replace(mut a.code,[])
+    a.op(3)
+    put_uleb(mut a.code,59); a.op(0x7f)
+    a.op(2); a.op(0x7e)
+    a.op(2); a.op(0x7d)
+    for g in 0u32..19 { if (a.used|a.dirty)&(1<<g) != 0 { a.get(0); a.mem(0x28,g*4); a.set(REG+g) } }
+    a.get(FLAGS); a.constant(28); a.op(0x74); a.set(NEG)
+    a.get(FLAGS); a.constant(4); a.op(0x71); a.constant(4); a.op(0x73); a.set(ZER)
+    a.get(FLAGS); a.constant(30); a.op(0x74); a.set(CAR)
+    a.get(FLAGS); a.constant(31); a.op(0x74); a.set(OVF)
+    a.op(0x02); a.op(0x40)
+    a.op(0x03); a.op(0x40)
+    for _ in 0..n+1 { a.op(0x02); a.op(0x40) }
+    a.get(ENTRY)
+    a.op(0x0e); put_uleb(mut a.code,n-1)
+    for k in 0..n { put_uleb(mut a.code,k) }
+    a.op(0x0b)
+    let head = std.mem.replace(mut a.code,[])
+    a.module.clear()
+    a.module.push_bytes(b"\x00asm\x01\x00\x00\x00")
+    a.section(1,b"\x02\x60\x05\x7f\x7f\x7f\x7f\x7f\x01\x7e\x60\x03\x7f\x7f\x7f\x01\x7f")
+    a.section(2,b"\x02\x01e\x01t\x01\x70\x00\x00\x01e\x01m\x02\x00\x00")
+    a.section(3,b"\x02\x01\x00")
+    a.section(7,b"\x01\x01f\x00\x01")
+    let code: Vec<u8> = [2]
+    put_uleb(mut code,ports.len().to_u32())
+    code.push_bytes(ports)
+    put_uleb(mut code,(head.len()+body.len()).to_u32())
+    code.push_bytes(head)
+    code.push_bytes(body)
+    a.section(10,code)
+    true
+}

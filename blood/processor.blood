@@ -210,6 +210,7 @@ pub fn Board.modify(mut bus: Board, addr: u32, op: Op, rhs: u32) {
 }
 
 @overflow(wrap)
+@inline(always)
 priv fn Cpu.exec(mut cpu: Cpu, mut bus: Board, i: Insn) -> bool {
     let next = cpu.pc+i.size
     let a = cpu.r[i.a]
@@ -337,12 +338,14 @@ priv fn Cpu.paired(mut cpu: Cpu, mut bus: Board, i: Insn) -> bool {
     jumped
 }
 
+@inline(always)
 pub fn Cpu.step(mut cpu: Cpu, mut bus: Board) {
     let i = bus.instruction(cpu.pc)
     cpu.step_decoded(mut bus,i)
 }
 
 @overflow(wrap)
+@inline(always)
 pub fn Cpu.step_decoded(mut cpu: Cpu, mut bus: Board, i: Insn) {
     let at = cpu.pc
     let next = at+i.size

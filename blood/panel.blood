@@ -1,55 +1,6 @@
 namespace fm1
 
-pub const BUTTONS: [i32; 14] = [7, 8, 10, 11, 12, 13, 15, 1, 16, 2, 14, 0, 23, 21]
-pub const ENCODERS: [i32; 7] = [4, 5, 0, 1, 2, 3, 6]
-pub const LINES: u64 = 41
-pub const VELOCITY: f32 = 100.0 / 127.0
 priv const HOLD: u64 = 30 * 240000
-
-@derive(Copy, Eq)
-pub enum Kind { Key, Button, Encoder, Midi, Master }
-
-@derive(Copy)
-pub struct Input {
-    pub kind: Kind
-    pub id: i32 = 0
-    pub down: bool = true
-    pub value: f32 = VELOCITY
-    pub midi: [u8; 3] = [0; 3]
-}
-
-pub fn press(line: u64, down: bool) -> Input {
-    if line < 14 { return Input { kind: .Button, id: BUTTONS[line], down } }
-    Input { kind: .Key, id: (line - 14).to_i32(), down }
-}
-
-pub fn midi(a: u8, b: u8, c: u8) -> Input {
-    Input { kind: .Midi, midi: [a, b, c] }
-}
-
-pub fn midi_len(status: u8) -> u64 {
-    if status < 128 { return 0 }
-    if status < 192 || (status >= 224 && status < 240) || status == 242 { return 3 }
-    if status < 224 || status == 241 || status == 243 { return 2 }
-    if status >= 244 { return 1 }
-    0
-}
-
-pub fn lookup(ids: [i32], id: i32) -> Option<u64> {
-    for i in 0..ids.len() {
-        if ids[i] == id { return .Some(i) }
-    }
-    .None
-}
-
-pub fn Input.line(e: Input) -> Option<u64> {
-    match e.kind {
-        .Key if e.id >= 0 && e.id < 27 => .Some(e.id.to_u64() + 14)
-        .Button => lookup(BUTTONS, e.id)
-        .Encoder => lookup(ENCODERS, e.id)
-        _ => .None
-    }
-}
 
 pub struct Panel {
     free: [u64; 41] = [0; 41]

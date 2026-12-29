@@ -1,107 +1,6 @@
 namespace fm1
 
-pub const HUB: str = "https://thefirmwarehub.com"
 pub const HUB_USAGE: str = "Usage: fm1-desktop hub list [QUERY] | get ID... | remove ID... | update | refresh"
-priv const CATALOG_LIMIT: u64 = 16777216
-
-@derive(std.Json)
-pub struct Item {
-    pub id: str
-    pub name: str
-    pub author: str
-    pub kind: str
-    pub version: str
-    pub pkg: str
-    pub sha256: str
-    pub size: u64
-    pub added: str = ""
-    pub installs: u64
-    pub beta: bool
-    pub what: str
-    pub link: str
-    pub search: str
-}
-
-@derive(std.Json)
-pub struct Installed { pub version: str, pub sha256: str }
-
-pub fn safe_id(id: str) -> bool {
-    if id.is_empty() || id.len() > 70 { return false }
-    for i in 0..id.len() {
-        let b = id.byte(i)
-        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return false }
-    }
-    true
-}
-
-priv fn safe_pkg(pkg: str) -> bool {
-    if !pkg.ends_with(".fwsc") { return false }
-    let secure = pkg.starts_with("https://")
-    if !secure && !pkg.starts_with("fw/") { return false }
-    let path = if secure { pkg[8..pkg.len()].clone() } else { pkg.clone() }
-    for part in path.split("/") {
-        if part.is_empty() || part == ".." || part == "." { return false }
-        for i in 0..part.len() {
-            let b = part.byte(i)
-            if !std.text.is_ascii_alnum(b) && b != '.' && b != '-' && b != '_' && b != '+' { return false }
-        }
-    }
-    true
-}
-
-priv fn item_from(c: std.json.Cursor) -> Option<Item> fails { std.json.Bad } {
-    let devices = c.field("devices")?
-    let fm = false
-    while devices.next_elem()? is .Some(d) {
-        if (d.as_str() ?? "") == "m-vave-fm-1" { fm = true }
-    }
-    if !fm { return .None }
-    let id = c.field("id")?.as_str()?
-    let pkg = c.field("pkg")?.as_str()?
-    let size = c.field("size")?.as_u64()?
-    let digest = std.text.ascii_lower_str(c.field("sha256")?.as_str()?)
-    if !safe_id(id) || !safe_pkg(pkg) || size > LIMIT || digest.len() != 64 || !std.enc.is_lower_hex(digest) {
-        return .None
-    }
-    let name = c.field("name")?.as_str()?
-    let author = c.str_or("author", "") ?? ""
-    let what = c.str_or("what", "") ?? ""
-    let kind = c.str_or("kind", "") ?? (c.field("kind")?.index(0)?.as_str() ?? "")
-    let link = c.str_or("source", "") ?? ""
-    if !link.starts_with("https://") { link = c.str_or("site", "") ?? "" }
-    if !link.starts_with("https://") {
-        let repo = c.str_or("repo", "") ?? ""
-        link = if repo.is_empty() { "" } else { "https://github.com/$repo" }
-    }
-    let search = std.text.lower("$name $author $kind $id $what")
-    .Some(Item {
-        id: move id, name: move name, author: move author, kind: move kind, pkg: move pkg,
-        version: c.field("version")?.as_str()?, sha256: move digest, size,
-        added: c.str_or("added", "") ?? "",
-        installs: c.u64_or("installs", 0) ?? 0, beta: c.bool_or("beta", false) ?? false,
-        what: move what, link: move link, search: move search
-    })
-}
-
-pub fn catalog(data: [u8]) -> Vec<Item> fails { std.json.Bad } {
-    let doc = std.json.Cursor.new(data)
-    let entries = doc.field("firmwares")?
-    let items: Vec<Item> = []
-    while entries.next_elem()? is .Some(entry) {
-        if (item_from(entry) ?? .None) is .Some(item) { items.push(move item) }
-    }
-    items.sort_by { a, b =>
-        if a.installs != b.installs { std.Ord.cmp(b.installs, a.installs) }
-        else {
-            let cmp = std.Ord.cmp(std.text.lower(a.name), std.text.lower(b.name))
-            if cmp is .Equal { std.Ord.cmp(a.id, b.id) } else { cmp }
-        }
-    }
-    let seen = Set.new<str>()
-    items.retain { item => seen.insert(std.text.ascii_lower_str(item.id)) }
-    items
-}
-
 pub fn hub_path(home: str, name: str) -> str { std.path.join(std.path.join(home, "Hub"), name) }
 
 pub fn hub_file(home: str, id: str) -> str { hub_path(home, "$id.fwsc") }
@@ -129,11 +28,6 @@ pub fn stale(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let .Ok(stat) = result else { return true }
     let time = std.sys.Clock.wall().ns
     stat.modified.ns > time || stat.modified.ns < time - 86400000000000
-}
-
-pub fn Item.status(item: Item, all: Map<str, Installed>) -> str {
-    let .Some(found) = all.get_view(item.id) else { return "" }
-    if item.version != found.version || item.sha256 != found.sha256 { "update" } else { "installed" }
 }
 
 pub fn fetch_with(url: str, limit: u64, cancelled: || -> bool) -> Vec<u8>
@@ -184,10 +78,7 @@ priv fn save_index(home: str, all: Map<str, Installed>) needs { std.sys.Fs } fai
 }
 
 pub fn install(home: str, item: Item, data: [u8]) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    if !safe_id(item.id) || data.len() > LIMIT || data.len() != item.size || sha256(data) != item.sha256 {
-        fail Error { message: "${item.id}: package size or SHA-256 mismatch" }
-    }
-    validate(data)?
+    item.verify(data)?
     let path = hub_file(home, item.id)
     make_parent(path)?
     std.sys.Fs.with_lock(hub_path(home, ".lock"), .Exclusive) {
@@ -216,8 +107,7 @@ pub fn download(home: str, item: Item, trace: bool, cancelled: || -> bool)
 }
 
 priv fn get_with(home: str, item: Item, cancelled: || -> bool) needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
-    if !safe_pkg(item.pkg) { fail Error { message: "Invalid package URL" } }
-    let url = if item.pkg.starts_with("https://") { item.pkg.clone() } else { "$HUB/${item.pkg}" }
+    let url = item.url()?
     let data = fetch_with(url, LIMIT, cancelled)?
     install(home, item, data)?
 }
@@ -231,11 +121,6 @@ pub fn remove_hub(home: str, id: str) needs { std.sys.Fs } fails { Error, std.sy
         if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
         if all.remove(id).is_some() { save_index(home, all)? }
     }?
-}
-
-pub fn find_item(items: [Item], id: str) -> u64 fails { Error } {
-    for i in 0..items.len() { if items[i].id == id { return i } }
-    fail Error { message: "No firmware $id in the Hub" }
 }
 
 pub fn print_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {

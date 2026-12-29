@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- The Mac and web players share the original Rune interface. Blood powers the Pi32v2 firmware emulator, macOS integration and stereo Audio Unit. The browser player runs local packages through the Blood interpreter compiled to WebAssembly. Browser saves, the library and Web MIDI are unavailable in this version.
-
+- The Mac app and web player now share the same Blood UI, instrument geometry, controls and cartridge library. The packaged app runs as one executable. Both builds use Blood 0.0.26.
+- The browser player supports local imports, an in-app Firmware Hub, touch controls, WAV downloads and a 2D fallback. Its library and favorites last for the current tab. Persistent saves and Web MIDI remain unavailable.
+- The browser player translates firmware to WebAssembly and runs it in real time. On an Apple Silicon Mac, SLOOP went from about 0.4× to 3× real time in Chromium.
 - The window's REC light is red, as on the FM-1.
 - **SLOOP Desktop d5** (`sloop-desktop-2.8.5-d5.fwsc`) keeps a take through power-off once the transport has been stopped about 1 s with nothing sounding. SLOOP's autosave waited 2.5 s after the last touch and saved at most every 20 s, so switching off soon after STOP lost the take; d5 waits 1 s and saves at most every 5 s. Mirroring is unchanged from d4.
 

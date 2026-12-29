@@ -5,7 +5,7 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 docs = (ROOT / "docs/DEBUGGING.md").read_text()
 events = set()
-for folder in ("blood", "au-blood", "au-blood/host"):
+for folder in ("blood", "au-blood", "au-blood/host", "web", "web/ui"):
     for path in (ROOT / folder).glob("*.blood"):
         if not path.is_file():
             continue

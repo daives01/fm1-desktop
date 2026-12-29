@@ -66,6 +66,11 @@ pub fn Board.boot(move cart: Cartridge) -> Board {
     bus
 }
 
+// SAFETY: Clear in place. Translated WebAssembly holds the address of this table.
+pub fn Board.unmark(mut bus: Board) {
+    for i in 0..bus.executable.len() { bus.executable[i] = 0 }
+}
+
 priv fn window6(mem: [u8], at: u64) -> u64 {
     if at+8 <= mem.len() { return std.bytes.load_u64_le(mem,at)&0xffffffffffff }
     let result: u64 = 0
@@ -88,6 +93,7 @@ pub fn Board.fetch(bus: Board, pc: u32) -> u64 {
 }
 
 @overflow(wrap)
+@inline(always)
 pub fn Board.instruction(mut bus: Board, pc: u32) -> Insn {
     let idx = ((pc>>1) ^ (pc>>17))&65535
     let same = bus.cache[idx].pc == pc

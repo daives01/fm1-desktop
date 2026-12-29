@@ -1,0 +1,140 @@
+namespace fm1
+
+// SAFETY: compile validates and instantiates a generated module against this
+// memory and stores its function in the host's table. enter is a WebAssembly
+// trampoline that calls such a function. Only indices returned by reserve and
+// filled by compile are entered. reserve returns 0 to interpret instead. address returns the pointer it is given.
+pub shareable extern service JitMemory {
+    fn present(screen: [u16], lights: [u8], audio: [f32]) -> i32 = "fm1_present"
+    fn input() -> i32 = "fm1_input"
+    fn reserve() -> u32 = "fm1_reserve"
+    fn compile(code: [u8], index: u32) = "fm1_compile"
+    fn address(@ptr data: [u8]) -> u32 = "fm1_address"
+    fn slots(@ptr data: [u32]) -> u32 = "fm1_address"
+    fn enter(index: u32, @ptr mut r: [u32], budget: u32, stop: u32, flags: u32, block: u32) -> u64 = "fm1_enter"
+}
+
+// SAFETY: A RAM function stays valid for as long as its blocks hold these source
+// bytes, so guest code that is rewritten unchanged needs no new compilation.
+priv struct Resident {
+    index: u32
+    blocks: Vec<RegionBlock>
+    source: Vec<u8>
+    live: bool = true
+}
+
+pub struct Translator {
+    base: u64 = 0
+    slots: Vec<u32> = []
+    hits: Vec<u8> = []
+    ram_blocks: Vec<u32> = []
+    residents: Vec<Resident> = []
+    known: Map<u32, Vec<u32>> = Map.new()
+    rom_functions: Vec<u32> = []
+    unused: Vec<u32> = []
+    generation: u64 = NEVER
+    builder: Region = Region {}
+}
+
+pub fn Translator.open(mut t: Translator, bytes: u64) {
+    if bytes < 8 || bytes > FLASH_SIZE { return }
+    t.base = 1
+    t.slots = Vec.filled(1048576,0)
+    t.hits = Vec.zeroed_u8(1048576)
+}
+
+pub fn Machine.finish(mut m: Machine) { m.jit.base = 0 }
+
+pub fn Translator.forget_ram(mut t: Translator) {
+    for slot in t.ram_blocks { t.slots[slot] = 0 }
+    t.ram_blocks.clear()
+    for k in 0..t.residents.len() { t.residents[k].live = false }
+    if t.residents.len() >= 4096 { t.evict() }
+}
+
+priv fn Translator.evict(mut t: Translator) {
+    for k in 0..t.residents.len() { t.unused.push(t.residents[k].index) }
+    t.residents.clear()
+    t.known = Map.new()
+}
+
+pub fn Translator.forget_all(mut t: Translator, _bytes: u64) {
+    t.forget_ram()
+    t.evict()
+    for i in 0..t.slots.len() { t.slots[i] = 0; t.hits[i] = 0 }
+    for index in t.rom_functions { t.unused.push(index) }
+    t.rom_functions.clear()
+}
+
+pub fn Translator.enter(mut _t: Translator, mut cpu: Cpu, mut _b: Board, entry: u32, budget: u32, stop: u32) -> u64 needs { JitMemory } {
+    JitMemory.enter(entry>>8,mut cpu.r,budget,stop,cpu.flags,entry&255)
+}
+
+@overflow(wrap)
+priv fn Resident.unchanged(r: Resident, ram: [u8]) -> bool {
+    let at: u64 = 0
+    for k in 0..r.blocks.len() {
+        let from = (r.blocks[k].pc-RAM_BASE).to_u64()
+        let n = (r.blocks[k].reach-r.blocks[k].pc).to_u64()
+        if ram[from..from+n] != r.source[at..at+n] { return false }
+        at += n
+    }
+    true
+}
+
+// SAFETY: Marks the source lines, so that a guest write to them forgets these slots.
+@overflow(wrap)
+priv fn Translator.settle(mut t: Translator, mut b: Board, blocks: [RegionBlock], index: u32) {
+    for k in 0..blocks.len() {
+        let block = blocks[k]
+        let at = 524288+((block.pc-RAM_BASE)>>1)
+        if t.slots[at] != 0 { continue }
+        t.slots[at] = if block.count == 0 { 1 } else { (index<<8)|k.to_u32() }
+        t.ram_blocks.push(at)
+    }
+    for block in blocks {
+        for line in ((block.pc-RAM_BASE)>>6)..((block.reach-RAM_BASE-1)>>6)+1 { b.executable[line] = 1 }
+    }
+}
+
+@overflow(wrap)
+pub fn Translator.translate(mut t: Translator, mut b: Board, pc: u32, slot: u32) needs { JitMemory } {
+    if t.hits[slot] < 24 { t.hits[slot] += 1; return }
+    let ram = slot >= 524288
+    if ram {
+        for k in t.known.get(pc) ?? [] {
+            if t.residents[k].live || !t.residents[k].unchanged(b.ram) { continue }
+            t.residents[k].live = true
+            let blocks = t.residents[k].blocks.clone()
+            t.settle(mut b,blocks,t.residents[k].index)
+            return
+        }
+    }
+    let index = t.unused.pop() ?? JitMemory.reserve()
+    if index == 0 { t.slots[slot] = 1; return }
+    t.builder.ram = JitMemory.address(b.ram)
+    t.builder.xip = JitMemory.address(b.xip)
+    t.builder.marks = JitMemory.address(b.executable)
+    t.builder.table = JitMemory.slots(t.slots)
+    if !t.builder.compile(b,pc,index,t.slots) {
+        t.slots[slot] = 1
+        t.unused.push(index)
+        return
+    }
+    JitMemory.compile(t.builder.module,index)
+    let blocks = t.builder.blocks.clone()
+    if !ram {
+        for k in 0..blocks.len() {
+            t.slots[(blocks[k].pc-XIP_BASE)>>1] = if blocks[k].count == 0 { 1 } else { (index<<8)|k.to_u32() }
+        }
+        t.rom_functions.push(index)
+        return
+    }
+    t.settle(mut b,blocks,index)
+    let source: Vec<u8> = []
+    for block in blocks { source.push_bytes(b.ram[(block.pc-RAM_BASE).to_u64()..(block.reach-RAM_BASE).to_u64()]) }
+    let list = t.known.get(pc) ?? []
+    list.push(t.residents.len().to_u32())
+    t.known.insert(pc,list)
+    t.residents.push(Resident { index, blocks, source })
+}

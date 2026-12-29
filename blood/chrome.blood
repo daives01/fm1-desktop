@@ -1,24 +1,47 @@
 namespace fm1
 
+pub fn View.search_field(v: View, field: ui.TextField) -> Rect {
+    let r = v.layout.search
+    box_at(r.x+10.0,r.y,r.w-if field.value.is_empty() { 20.0 } else { 42.0 },r.h)
+}
+
 priv fn draw_sidebar(s: Desktop, mut v: View) needs { Window } {
-    let w = s.sidebar()
+    let w = v.layout.rail.w
     if w == 0.0 { return }
-    box_at(0.0,0.0,w,v.h).fill(0.0,PANEL)
-    let search = box_at(12.0,48.0,w-24.0,30.0)
+    if v.layout.drawer {
+        v.targets.clear()
+        let curtain = box_at(w,0.0,v.w-w,v.h)
+        curtain.tint(0.0,0x08070a,0.48)
+        v.hit(curtain,"library-dismiss","Close library",-1)
+    }
+    v.layout.rail.fill(0.0,PANEL)
+    let search = v.layout.search
     search.fill(7.0,0x121214)
     search.edge(7.0,if s.searching { 0xf07851 } else { 0xffffff },if s.searching { 0.8 } else { 0.07 },1.0)
-    let hint = if s.hub { "Search ${s.items.len()} firmware" }
+    let hint = if s.hub && s.items.is_empty() { "Search Firmware Hub" }
+    else if s.hub { "Search ${s.items.len()} packages" }
     else if s.entries.is_empty() { "Search cartridges" }
     else if s.entries.len() == 1 { "Search 1 cartridge" }
     else { "Search ${s.entries.len()} cartridges" }
-    let value = if s.query.is_empty() { hint.clone() } else { s.query.clone() }
-    box_at(22.0,48.0,w-44.0,30.0).text(value,13.0,0.2,if s.query.is_empty() { MUTED } else { LOUD },0)
+    let field = v.search_field(s.query)
+    if s.searching { Window.edit(field,s.query,hint) }
+    else if s.query.value.is_empty() { field.text(hint,13.0,0.2,MUTED,0) }
+    else { field.text(s.query.value,13.0,0.2,LOUD,0) }
     v.hit(search,"search",hint,-1)
-    if !s.query.is_empty() { v.button(box_at(w-40.0,52.0,22.0,22.0),"clear","×",-1,MUTED) }
+    if !s.query.value.is_empty() { v.button(box_at(w-40.0,search.y+4.0,22.0,22.0),"clear","×",-1,MUTED) }
     if s.hub { draw_browser(s,mut v); return }
-    let y: f64 = 90.0
-    let skip = s.scroll
-    for i in s.visible() {
+    let y = v.layout.list.y
+    let rows = s.visible()
+    if rows.is_empty() {
+        let hint = if s.entries.is_empty() { "Import a .fwsc file or drop it here to play. Find more cartridges in the Firmware Hub." }
+            else { "Nothing matches “${s.query.value.trim()}”." }
+        let height = std.num.min(v.layout.list.h-8.0,if s.entries.is_empty() { 60.0 } else { 38.0 })
+        if height > 0.0 { Window.paragraph(22.0,y+6.0,w-44.0,height,hint,13.0,MUTED) }
+        y += height+6.0
+    }
+    let capacity = std.num.max(0.0,(v.layout.list.h-8.0)/31.0).floor().to_i32()
+    let skip = std.num.min(s.scroll,rows.len().to_i32()-capacity)
+    for i in rows {
         let e = s.entries[i]
         if skip > 0 { skip -= 1; continue }
         if y+30.0 > v.h-62.0 { break }
@@ -34,39 +57,73 @@ priv fn draw_sidebar(s: Desktop, mut v: View) needs { Window } {
         } else {
             v.hit(row,key,e.name,i.to_i32())
             box_at(22.0,y+11.0,8.0,8.0).fill(2.0,stripe(e.name))
-            box_at(40.0,y,w-116.0,30.0).text(e.name,13.0,if selected { 0.35 } else { 0.2 },if selected { LOUD } else { 0xd2cdca },0)
-            if over || e.favorite {
+            let status = selected || e.update
+            let room = if v.touch && status { 126.0 } else { 116.0 }
+            box_at(40.0,y,w-room,30.0).text(e.name,13.0,if selected { 0.35 } else { 0.2 },if selected { LOUD } else { 0xd2cdca },0)
+            if over || e.favorite || v.touch {
                 let star = box_at(w-65.0,y+2.0,24.0,26.0)
                 star.text(if e.favorite { "★" } else { "☆" },15.0,0.1,if e.favorite { AMBER } else { MUTED },1)
                 v.hit(star,"star-$i","Favorite ${e.name}",i.to_i32())
             }
-            if over {
+            if over || v.touch {
                 let del = box_at(w-40.0,y+2.0,24.0,26.0)
                 del.text("×",17.0,0.1,MUTED,1)
                 v.hit(del,"delete-$i","Delete ${e.name}",i.to_i32())
-            } else if selected || e.update {
-                box_at(w-28.0,y+12.0,6.0,6.0).fill(3.0,if selected && s.running { GREEN } else { AMBER })
+            }
+            if status && (!over || v.touch) {
+                let x = w-if v.touch { 79.0 } else { 28.0 }
+                box_at(x,y+12.0,6.0,6.0).fill(3.0,if selected && s.running { GREEN } else { AMBER })
             }
         }
         y += 31.0
     }
-    if y < v.h-85.0 {
+    if y < v.h-85.0 && s.query.value.trim().is_empty() {
         let more = box_at(12.0,y,w-24.0,30.0)
-        more.text("   ⊞    Get more firmware…",13.0,0.2,MUTED,0)
+        if v.hover == "more" { more.fill(7.0,0x2b2a2d) }
+        grid_icon(28.0,y+15.0,MUTED)
+        box_at(44.0,y,w-56.0,30.0).text("Get more firmware…",13.0,0.2,MUTED,0)
         v.hit(more,"more","Get more firmware",-1)
     }
     Window.line(0.0,v.h-54.0,w,v.h-54.0,1.0,0xffffff,0.06)
-    v.button(box_at(12.0,v.h-42.0,114.0,30.0),"import","＋  Import",-1,LOUD)
-    v.button(box_at(134.0,v.h-42.0,114.0,30.0),"hub","⊞  Firmware Hub",-1,LOUD)
+    let import_file = v.layout.import_file
+    let hub = v.layout.hub
+    action(mut v,import_file,"import","Import")
+    action(mut v,hub,"hub","Firmware Hub")
+}
+
+priv fn grid_icon(x: f64, y: f64, color: u32) needs { Window } {
+    for i in 0..4 {
+        box_at(x-4.5+(i%2).to_f64()*5.5,y-4.5+(i/2).to_f64()*5.5,3.5,3.5).edge(0.7,color,1.0,1.0)
+    }
+}
+
+priv fn action(mut v: View, r: Rect, key: str, name: str) needs { Window } {
+    r.fill(7.0,if v.hover == key { 0x414045 } else { 0x28272a })
+    let x = r.x+r.w/2.0-if key == "import" { 24.0 } else { 46.0 }
+    let y = r.y+r.h/2.0
+    if key == "import" {
+        Window.line(x-4.5,y,x+4.5,y,1.2,LOUD,1.0)
+        Window.line(x,y-4.5,x,y+4.5,1.2,LOUD,1.0)
+    } else { grid_icon(x,y,LOUD) }
+    box_at(r.x+16.0,r.y,r.w-16.0,r.h).text(name,13.0,0.31,LOUD,1)
+    v.hit(r,key,name,-1)
+}
+
+pub fn Desktop.feedback(s: Desktop) -> str {
+    if !s.error.is_empty() { s.error.clone() }
+    else if !s.notice.is_empty() { s.notice.clone() }
+    else if s.status.starts_with("Silent ·") { s.status.clone() }
+    else { "" }
 }
 
 pub fn paint(s: Desktop, mut v: View, dest: str, density: f64) needs { Window } fails { Error } {
     if Window.begin(v.w,v.h,density) == 0 { fail Error { message: "Could not create drawing context" } }
+    v.arrange(s.prefs.library)
     v.targets.clear()
-    v.metal = false
-    if s.icon || !draw_metal(s,mut v) {
+    v.gpu = false
+    if s.icon || !draw_desk(s,mut v) {
         v.targets.clear()
-        v.metal = false
+        v.gpu = false
         box_at(0.0,0.0,v.w,v.h).gradient(0.0,0x252427,0x222124)
         draw_device(s,mut v)
         Window.grain()
@@ -75,9 +132,21 @@ pub fn paint(s: Desktop, mut v: View, dest: str, density: f64) needs { Window } 
         if Window.end(dest) == 0 { fail Error { message: "Could not render $dest" } }
         return
     }
+    let side = v.layout.desk.x
     draw_sidebar(s,mut v)
-    let side = s.sidebar()
-    let toggle = box_at(if side > 0.0 { side-37.0 } else { 88.0 },11.0,32.0,26.0)
+    let detail = s.feedback()
+    if !detail.is_empty() {
+        let banner = if v.layout.drawer {
+            let left: f64 = if v.w >= 392.0 { 14.0 } else { 44.0 }
+            let right = if v.w >= 392.0 { 219.0 } else { v.w-124.0 }
+            box_at(left,9.0,right-left,30.0)
+        } else { box_at(side+18.0,v.layout.desk.h-38.0,v.w-side-36.0,30.0) }
+        banner.text(detail,12.0,0.12,if s.error.is_empty() { MUTED } else { FAULT },0)
+    }
+    let x = if v.layout.drawer && v.w >= 392.0 { 223.0 } else if side > 0.0 { side-37.0 } else if WEB { 6.0 } else { 88.0 }
+    let toggle = box_at(x,11.0,32.0,26.0)
+    if v.hover == "library-toggle" { toggle.fill(6.0,0x343337) }
+    if WEB && !s.prefs.library { action(mut v,box_at(42.0,9.0,90.0,30.0),"import","Import") }
     toggle.inset(7.0).edge(2.0,MUTED,1.0,1.0)
     Window.line(toggle.x+13.0,18.0,toggle.x+13.0,30.0,1.0,MUTED,1.0)
     v.hit(toggle,"library-toggle","Toggle library",-1)
@@ -92,16 +161,13 @@ pub fn paint(s: Desktop, mut v: View, dest: str, density: f64) needs { Window } 
     box_at(top.x+26.0,top.y,56.0,top.h).text(timer,13.0,0.33,if s.running { LOUD } else { 0x767174 },0)
     let dot = box_at(top.x+9.5,top.y+10.5,9.0,9.0)
     if s.recording { dot.fill(5.0,0xff422c) } else { dot.edge(5.0,0xff422c,if s.running { 1.0 } else { 0.40 },1.1) }
-    v.hit(top,"record","Record",-1)
+    v.hit(top,"record",if s.recording { "Stop recording" } else { "Record" },-1)
     let menu = box_at(v.w-39.0,8.0,34.0,32.0)
     if s.menu == .Options || s.menu == .Finishes || v.hover == "options" { menu.inset(2.0).fill(7.0,0x3a393c) }
-    menu.text("•••",13.0,0.3,if s.latest.is_empty() { MUTED } else { AMBER },1)
-    v.hit(menu,"options","Options",-1)
-    let warning = s.status.starts_with("Silent ·")
-    if !s.error.is_empty() || !s.notice.is_empty() || warning {
-        let detail = if !s.error.is_empty() { s.error.clone() } else if !s.notice.is_empty() { s.notice.clone() } else { s.status.clone() }
-        box_at(side+18.0,v.h-42.0,v.w-side-36.0,30.0).text(detail,12.0,0.12,if s.error.is_empty() { MUTED } else { FAULT },0)
+    for i in 0..3 {
+        box_at(menu.x+8.5+7.0*i.to_f64(),22.3,3.4,3.4).fill(1.7,if s.latest.is_empty() { MUTED } else { AMBER })
     }
+    v.hit(menu,"options","Options",-1)
     if s.dev {
         let x = if s.saved.is_empty() || s.recording { v.w-246.0 } else { v.w-394.0 }
         v.button(box_at(x,9.0,109.0,30.0),"metrics","Diagnostics",-1,AMBER)
@@ -110,5 +176,6 @@ pub fn paint(s: Desktop, mut v: View, dest: str, density: f64) needs { Window } 
         v.button(box_at(v.w-276.0,9.0,140.0,30.0),"saved","Show recording ↗",-1,GREEN)
     }
     draw_overlays(s,mut v)
+    v.expose()
     if Window.end(dest) == 0 { fail Error { message: "Could not render $dest" } }
 }

@@ -1,0 +1,68 @@
+namespace fm1
+
+pub fn Desktop.download_error(mut s: Desktop, error: str) {
+    s.error = error.clone()
+    s.busy = ""
+    s.request = ""
+    s.dirty = true
+}
+
+pub fn Desktop.begin_download(mut s: Desktop) -> str needs { Browser } fails { Error } {
+    let id = std.mem.take(mut s.request)
+    if id == ":refresh" {
+        Browser.fetch("$HUB/catalog.json",CATALOG_LIMIT.to_u32())
+        return id
+    }
+    if id == ":update" {
+        for item in s.items {
+            if item.status(s.installed) == "update" {
+                id = item.id.clone()
+                break
+            }
+        }
+        if id == ":update" {
+            s.busy = ""
+            s.notice_for("Cartridges updated")
+            return ""
+        }
+    }
+    let item = s.items[find_item(s.items,id)?]
+    Browser.fetch(item.url()?,item.size.to_u32())
+    id
+}
+
+pub fn Desktop.accept_download(mut s: Desktop, id: str, length: u64) needs { Browser } fails { Error } {
+    if length > LIMIT || (id == ":refresh" && length > CATALOG_LIMIT) {
+        fail Error { message: "Download exceeds the file size limit" }
+    }
+    let data = Vec.zeroed_u8(length)
+    Browser.receive(mut data)
+    s.dirty = true
+    if id == ":refresh" {
+        let parsed = try catalog(data)
+        let .Ok(items) = move parsed else { fail Error { message: "Invalid Firmware Hub catalog" } }
+        s.items = move items
+        s.reindex()
+        for entry in mut s.entries {
+            if !entry.hub { continue }
+            let i = find_item(s.items,entry.key) ?? s.items.len()
+            entry.update = i < s.items.len() && s.items[i].status(s.installed) == "update"
+        }
+        s.busy = ""
+        return
+    }
+    let item = s.items[find_item(s.items,id)?]
+    item.verify(data)?
+    let path = "hub/$id"
+    Browser.store(path,data)
+    s.installed.insert(id.clone(),Installed { version: item.version.clone(), sha256: item.sha256.clone() })
+    s.entries.retain { entry => entry.key != id }
+    s.entries.push(Entry {
+        path: move path, key: id.clone(), name: item.name.clone(), hub: true, favorite: s.stars.contains(id)
+    })
+    sort_library(mut s.entries)
+    if s.busy == ":update" { s.request = ":update"; return }
+    s.busy = ""
+    s.browse(false)
+    s.select_key(id)
+}

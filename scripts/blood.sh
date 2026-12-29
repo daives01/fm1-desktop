@@ -2,8 +2,8 @@
 set -eu
 test "$(uname -sm)" = "Darwin arm64" || { echo 'Apple Silicon macOS is required.' >&2; exit 1; }
 base=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
-version=0.0.19
-digest=7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+version=0.0.26
+digest=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
 root="$base/target/blood-toolchain"
 dir="$root/$version"
 if [ -n "${BLOOD:-}" ]; then

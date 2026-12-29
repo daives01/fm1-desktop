@@ -45,6 +45,57 @@ priv fn mac_line(text: [u8], style: u64) -> u64 needs { Quartz, Cocoa } {
     Quartz.text_line(attributed)
 }
 
+priv fn prefix_width(text: str, end: u64, style: u64) -> f64 needs { Quartz, Cocoa } {
+    if end == 0 { return 0.0 }
+    let line = mac_line(text[0..end],style)
+    if line == 0 { return 0.0 }
+    defer Cocoa.release_cf(line)
+    let ascent = 0.0
+    let descent = 0.0
+    Quartz.bounds(line,mut ascent,mut descent,0)
+}
+
+pub fn MacState.field_at(s: MacState, r: Rect, field: ui.TextField, x: f64) -> u64
+    needs { Cocoa, Quartz, std.Unsafe } {
+    if field.value.is_empty() { return 0 }
+    let pool = Cocoa.pool()
+    defer Cocoa.drain(pool)
+    let style = s.attributes(13.0,0.2,0)
+    if style == 0 { return field.value.len() }
+    let line = mac_line(field.value,style)
+    if line == 0 { return field.value.len() }
+    defer Cocoa.release_cf(line)
+    let caret = prefix_width(field.value,field.selection.caret,style)
+    let local = x-r.x+std.num.max(0.0,caret-r.w+2.0)
+    let p = MacPoint { x: local, y: 0.0 }
+    let index = Quartz.text_index(line,move p)
+    if index < 0 { return if local <= 0.0 { 0 } else { field.value.len() } }
+    let prefix = ns1(ns_text(field.value),c"substringToIndex:",index.to_u64())
+    ns1(prefix,c"lengthOfBytesUsingEncoding:",4)
+}
+
+pub fn MacState.draw_editor(s: MacState, r: Rect, field: ui.TextField, hint: str)
+    needs { Cocoa, Quartz, std.Unsafe } {
+    let pool = Cocoa.pool()
+    defer Cocoa.drain(pool)
+    let style = s.attributes(13.0,0.2,0)
+    if style == 0 { return }
+    let caret = prefix_width(field.value,field.selection.caret,style)
+    let anchor = prefix_width(field.value,field.selection.anchor,style)
+    let width = prefix_width(field.value,field.value.len(),style)
+    let x = r.x-std.num.max(0.0,caret-r.w+2.0)
+    Quartz.save(s.canvas)
+    defer Quartz.restore(s.canvas)
+    let clip = r
+    Quartz.clip_rect(s.canvas,move clip)
+    if caret != anchor {
+        s.rectangle(box_at(x+std.num.min(caret,anchor),r.y+6.0,(caret-anchor).abs(),18.0),2.0,0x91533f,0x91533f,1.0,0.0)
+    }
+    if field.value.is_empty() { s.draw_label(r,hint,13.0,0.2,MUTED,0,0) }
+    else { s.draw_label(box_at(x,r.y,width+2.0,r.h),field.value,13.0,0.2,LOUD,0,0) }
+    if caret == anchor { s.draw_line(x+caret+0.5,r.y+7.0,x+caret+0.5,r.y+23.0,1.0,0xff986e,1.0) }
+}
+
 pub fn MacState.draw_label(s: MacState, r: Rect, text: [u8], size: f64, weight: f64, rgb: u32, align: u8, face: u8)
     needs { Cocoa, Quartz, std.Unsafe } {
     if text.is_empty() || r.w <= 0.0 || r.h <= 0.0 || s.canvas == 0 { return }

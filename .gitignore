@@ -4,4 +4,3 @@
 
 *.bundle
 __pycache__/
-/ui/target/

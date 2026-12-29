@@ -63,6 +63,7 @@ pub extern service Quartz {
     fn text_at(ctx: u64, x: f64, y: f64) = "CGContextSetTextPosition"
     fn attributed(allocator: u64, text: u64, attrs: u64) -> u64 = "CFAttributedStringCreate"
     fn text_line(text: u64) -> u64 = "CTLineCreateWithAttributedString"
+    fn text_index(line: u64, move p: MacPoint) -> i64 = "CTLineGetStringIndexForPosition"
     fn truncate(line: u64, width: f64, mode: u32, token: u64) -> u64 = "CTLineCreateTruncatedLine"
     fn bounds(line: u64, mut ascent: f64, mut descent: f64, leading: u64) -> f64 = "CTLineGetTypographicBounds"
     fn draw_line(line: u64, ctx: u64) = "CTLineDraw"

@@ -1,6 +1,5 @@
 namespace fm1
 
-pub fn ms(ns: u64) -> str { std.text.fmt_f64_fixed(ns.to_f64() / 1000000.0, 3) }
 pub fn secs(ns: u64) -> str { std.text.fmt_f64_fixed_ties_even(ns.to_f64() / 1000000000.0, 3) }
 pub fn quote(s: str) -> str { std.json.encode(s) }
 pub fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }

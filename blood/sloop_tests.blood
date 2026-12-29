@@ -49,7 +49,7 @@ priv fn Rig.tap(mut r: Rig, line: u64) needs { JitMemory, std.sys.Fs } fails { E
 }
 
 test "SLOOP panel hits match all 19 recorded hardware pages" {
-    provide { std.Unsafe } { provide { JitMemory, MacWindow, std.sys.Host } {
+    provide { std.Unsafe } { provide { JitMemory, MacWindow, std.sys.Host, LocalFiles } {
         let bytes = pinned()?
         let v = View {}
         let s = staged("fixture")?
@@ -98,14 +98,14 @@ priv fn tone(samples: [f32]) -> f32 {
     0.0
 }
 
-priv fn Rig.type_key(mut r: Rig, key: str) needs { JitMemory, std.sys.Fs, std.sys.Clock } fails { Error, std.sys.IoError } {
+priv fn Rig.type_key(mut r: Rig, key: str) needs { JitMemory, std.sys.Fs, Window, UserFiles } fails { Error, std.sys.IoError } {
     r.ui.keyboard(key,KeyStroke { down: true, command: false })?
     r.advance(100)?
     r.ui.keyboard(key,KeyStroke { down: false, command: false })?
     r.advance(200)?
 }
 
-priv fn Rig.pitch(mut r: Rig, key: str, expected: f32) needs { JitMemory, std.sys.Fs, std.sys.Clock, std.r#test.Asserts } fails { Error, std.sys.IoError } {
+priv fn Rig.pitch(mut r: Rig, key: str, expected: f32) needs { JitMemory, std.sys.Fs, Window, UserFiles, std.r#test.Asserts } fails { Error, std.sys.IoError } {
     r.clock.heard.clear()
     r.ui.keyboard(key,KeyStroke { down: true, command: false })?
     r.advance(300)?
@@ -116,7 +116,7 @@ priv fn Rig.pitch(mut r: Rig, key: str, expected: f32) needs { JitMemory, std.sy
 }
 
 test "SLOOP typing and octave buttons produce the measured note frequencies" {
-    provide { std.Unsafe } { provide { JitMemory, std.sys.Host } {
+    provide { std.Unsafe } { provide { JitMemory, MacWindow, std.sys.Host, LocalFiles } {
         let r = Rig.boot(pinned()?,"")?
         defer r.fw.close()
         r.pitch("a",65.41)?

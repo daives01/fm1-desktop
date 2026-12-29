@@ -4,36 +4,36 @@
 
 Play FM-1 `.fwsc` firmware on an Apple Silicon Mac. Use the on-screen instrument, a MIDI controller or the panel of an FM-1 running SLOOP Desktop. The bundled stereo Audio Unit connects the same running instrument to a host such as Logic or MainStage.
 
-The Mac and web players share a [Rune interface](ui/src/ui.rs) written in Rust. [Blood](https://blood-lang.org) runs the emulator, audio engine, MIDI, hardware mirror, firmware management, saves and Audio Unit. The Mac app bundles the Blood engine alongside the Rune executable.
+The app, instrument UI, firmware emulator and stereo Audio Unit are written in [Blood](https://blood-lang.org). The Mac app is a single executable. Both players use [Blood UI](https://github.com/anomalyco/blood/tree/v0.0.26/pkg/ui) for layout and text editing, and share the same instrument geometry, animation, hit targets, controls, library and Firmware Hub. Metal draws the Mac instrument. WebGPU draws it in the browser. Both have a 2D fallback.
 
 ## Browser player
 
-[Open the player](https://fm1.daniel-ives.com) in a browser with WebGPU and WebAssembly JSPI support. Choose a local `.fwsc` file, then use the buttons, encoders and keys. The Blood interpreter runs in a worker and may fall behind real time. Sessions are temporary. This player does not access the previous browser library, saves or Web MIDI.
+[Open the player](https://fm1.daniel-ives.com) in a browser with WebAssembly JSPI, such as a current version of Chrome or Edge. Choose **Import** to play a local `.fwsc`, or browse **Firmware Hub** and download a cartridge. Files and favorites stay in the tab. Closing it clears the session. The browser player has no persistent flash saves, Web MIDI, hardware mirror or Audio Unit.
 
-GitHub Pages serves the static build behind Cloudflare DNS. Pushes to main run the [deployment workflow](.github/workflows/web.yml). To reproduce its checks on Apple Silicon with Homebrew and Node 24, run the following from the repository root. The native suite fetches and verifies the SLOOP fixture.
+Use the keys, drag the encoders or tap the screen to enlarge it. On a phone, rotate to landscape for a wider instrument and use the sidebar button to open the library. **Record** downloads a stereo WAV when stopped. The browser finishes a take at about 128 MiB. The browser translates firmware to WebAssembly as it runs. Playback can still fall behind on a slow computer or phone, especially with demanding firmware.
+
+GitHub Pages serves the static build behind Cloudflare DNS. Pushes to main run the [deployment workflow](.github/workflows/web.yml). To build and verify on Apple Silicon with Homebrew and Node 24, run the following from the repository root. The native suite downloads the pinned SLOOP fixture. The browser suite adds Playwright under `target/browser-tests` and installs its headless Chromium.
 
 ```sh
 brew install llvm lld
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.130 --locked
 scripts/test-blood.sh
 scripts/blood.sh test --release -k 'generated ' --seeds 64
 scripts/web-build.sh
-node --experimental-wasm-jspi --experimental-wasm-exnref tests/web.mjs
+scripts/test-web.sh --compare
 ```
 
-Serve `dist/web` over HTTPS or localhost. The page loads the Rune renderer from `app_bg.wasm` and runs `fm1.wasm` in a worker. Firmware stays in the tab.
+Serve `dist/web` over HTTPS or localhost. Blood compiles the shared interface to `interface.wasm` and the emulator to `fm1.wasm` in a worker. JavaScript connects those modules to browser APIs for files, input, drawing, networking and audio. See [visual checks](blood/README.md#browser-verification) for the headless tests and screenshots.
 
 ## Build the Mac app
 
-Use macOS 15 or newer on Apple Silicon, a native arm64 terminal, the Xcode Command Line Tools and Rust 1.99.1 or newer with Cargo. Run the following commands.
+Use macOS 15 or newer on Apple Silicon, a native arm64 terminal and the Xcode Command Line Tools.
 
 ```sh
 ./scripts/package.sh
 open 'dist/blood/FM-1 Desktop.app'
 ```
 
-The first build finds Blood 0.0.19 or downloads the official macOS arm64 archive, verifies its SHA-256 and unpacks it inside `target/blood-toolchain/`. The app and Audio Unit are signed ad hoc for local use. See [development and offline setup](blood/README.md).
+The first build finds Blood 0.0.26 or downloads the official macOS arm64 archive, verifies its SHA-256 and unpacks it inside `target/blood-toolchain/`. Blood fetches the UI packages pinned by [package.lock](blood/package.lock). The app and Audio Unit are signed ad hoc for local use. See [development and offline setup](blood/README.md).
 
 **Quit any other FM-1 Desktop build first.** Normal launch uses your existing library and saves in `~/Library/Application Support/FM-1 Desktop` and installs or updates the bundled Audio Unit in `~/Library/Audio/Plug-Ins/Components`. For a separate trial with a temporary library and no component installation or release check, use this command in place of `open`.
 
@@ -54,11 +54,11 @@ On first launch with an empty library, the app gets SLOOP from the Firmware Hub 
 
 ## Firmware Hub and saves
 
-**Hub** opens a searchable list sorted by installs from [The Firmware Hub](https://thefirmwarehub.com) (catalog CC BY 4.0). **Get** and **Update** fetch packages over HTTPS and check their length and SHA-256. The catalog refreshes after a day or on **Refresh**. Star a row to favorite it or use its cross to remove it from the library.
+**Firmware Hub** opens a searchable list sorted by installs from [The Firmware Hub](https://thefirmwarehub.com) (catalog CC BY 4.0). **Get** and **Update** fetch packages over HTTPS and check their length and SHA-256. The catalog refreshes after a day or on **Refresh**. Star a row to favorite it or use its cross to remove it from the library.
 
-Hub installs live in `Hub/`. Their saves follow `State/hub-<id>` through updates. Imported firmware uses content-addressed saves. Set `FM1_HOME` to choose a separate data directory. Firmware binaries are downloaded separately and never bundled.
+On the Mac, Hub installs live in `Hub/`. Their saves follow `State/hub-<id>` through updates. Imported firmware uses content-addressed saves. Set `FM1_HOME` to choose a separate data directory. Firmware binaries are downloaded separately and never bundled.
 
-For the CLI, run `scripts/build-blood.sh` and use `blood/.native/fm1-desktop`. The same executable is available as `Contents/MacOS/fm1-engine` inside the app bundle. Run it with `--help` for details.
+For the CLI, run `scripts/build-blood.sh` and use `blood/.native/fm1-desktop`. The same executable is available as `Contents/MacOS/fm1-desktop` inside the app bundle. Run it with `--help` for details.
 
 ```sh
 bin=blood/.native/fm1-desktop
@@ -103,4 +103,4 @@ This builds a local DMG and `SHA256SUMS`. Set `SIGN_ID` to a Developer ID Applic
 
 ## License
 
-[GPL-3.0-or-later](LICENSE). The Blood emulator adapts [fm1-emu](https://github.com/joakimeriksson/fm1-emu) under its [MIT license](blood/LICENSE.fm1-emu). The [Blood runtime](blood/LICENSE.blood.txt) is MIT licensed. The separate hardware patch in `firmware/` applies to [SLOOP](https://github.com/isod89/sloop-fm1) by isod89 (GPL-3.0).
+[GPL-3.0-or-later](LICENSE). The Blood emulator adapts [fm1-emu](https://github.com/joakimeriksson/fm1-emu) under its [MIT license](blood/LICENSE.fm1-emu). The [Blood runtime and UI](blood/LICENSE.blood.txt) are MIT licensed. See also the [Unicode notice](blood/UNICODE-LICENSE.txt) and [Inter license](assets/fonts/Inter-LICENSE.txt). The separate hardware patch in `firmware/` applies to [SLOOP](https://github.com/isod89/sloop-fm1) by isod89 (GPL-3.0).

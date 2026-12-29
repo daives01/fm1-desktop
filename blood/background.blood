@@ -99,7 +99,7 @@ pub fn background(home: str, jobs: std.sync.Channel<Job>, replies: std.sync.Chan
     }
 }
 
-pub fn Desktop.received(mut s: Desktop, move result: Response) needs { std.sys.Fs, std.sys.Clock } {
+pub fn Desktop.received(mut s: Desktop, move result: Response) needs { std.sys.Fs } {
     if result.id == ":release" {
         if newer(result.version) { s.latest = result.version.clone(); s.release_link = result.url.clone(); s.dirty = true }
         return

@@ -1,0 +1,68 @@
+namespace fm1
+
+pub struct Touches {
+    keys: Vec<(i32,i32)> = []
+    pointer: i32 = -1
+    scroll: i32 = -1
+    start_y: f64 = 0.0
+    last_y: f64 = 0.0
+    moved: bool = false
+}
+
+priv fn Touches.hold(mut t: Touches, mut s: Desktop, id: i32, line: i32) {
+    let old: i32 = -1
+    for (finger,key) in t.keys { if finger == id { old = key; break } }
+    if old == line { return }
+    t.keys.retain { pair => pair.0 != id }
+    if old >= 0 && old < 41 && !t.keys.any({ pair => pair.1 == old }) {
+        s.edge(old.to_u64(),false,.Touch)
+    }
+    if line >= 0 {
+        t.keys.push((id,line))
+        if line < 41 { s.edge(line.to_u64(),true,.Touch) }
+    }
+}
+
+pub fn Touches.handle(mut t: Touches, mut s: Desktop, mut v: View, kind: i32, values: [f64], time: u64)
+    needs { Window, UserFiles } fails { Error, std.sys.IoError } {
+    let x = values[0]
+    let y = values[1]
+    let id = values[2].to_i32()
+    let hit = v.pick(x,y) ?? Hit { key: "", label: "", index: -1, rect: box_at(x,y,0.0,0.0) }
+    if kind == 22 {
+        if hit.key.starts_with("note-") || hit.key.starts_with("panel-") {
+            s.searching = false
+            t.hold(mut s,id,hit.index)
+        } else if (s.menu == .Closed && v.layout.list.contains(x,y)) || (s.menu == .Kinds && hit.key.starts_with("kind-")) {
+            t.scroll = id
+            t.start_y = y
+            t.last_y = y
+            t.moved = false
+        } else if t.pointer < 0 {
+            t.pointer = id
+            s.pointer(mut v,2,x,y,0.0,time)?
+        }
+    } else if id == t.scroll {
+        if (y-t.start_y).abs() > 5.0 { t.moved = true }
+        if t.moved { s.scroll_list(v,y-t.last_y); t.last_y = y }
+        if kind != 24 {
+            t.scroll = -1
+            if !t.moved && kind == 23 {
+                s.trigger(v,hit,time)?
+            }
+        }
+    } else if id == t.pointer {
+        if kind == 24 { s.pointer(mut v,4,x,y,0.0,time)? }
+        else {
+            t.pointer = -1
+            if kind == 25 { s.grab = -1 }
+            s.pointer(mut v,3,x,y,0.0,time)?
+            v.hover = ""
+            s.dirty = true
+        }
+    } else if kind == 24 {
+        if t.keys.any({ pair => pair.0 == id && pair.1 >= 14 }) {
+            t.hold(mut s,id,if hit.key.starts_with("note-") { hit.index } else { 41 })
+        }
+    } else { t.hold(mut s,id,-1) }
+}

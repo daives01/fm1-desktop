@@ -1,12 +1,21 @@
 namespace fm1
 
+pub service UserFiles {
+    fn favorite(mut s: Desktop, key: str) fails { std.sys.IoError }
+    fn remove(mut s: Desktop, index: u64) fails { Error, std.sys.IoError }
+    fn recording_path(s: Desktop, name: str) -> str fails { std.sys.IoError }
+}
+
 pub service Window {
     fn install_au(folder: [u8]) -> i32
     fn open(w: f64, h: f64)
     fn event(mut values: [f64], mut data: [u8], wait: f64) -> i32
+    fn edit(r: Rect, field: ui.TextField, hint: str)
+    fn field_at(r: Rect, field: ui.TextField, x: f64) -> u64
+    fn copy(text: str) -> bool
     fn picker(folder: u8)
     fn reveal(path: [u8], link: u8)
-    fn access(x: f64, y: f64, w: f64, h: f64, label: [u8], index: i32)
+    fn access(x: f64, y: f64, w: f64, h: f64, key: [u8], label: [u8], index: i32)
     fn begin(w: f64, h: f64, scale: f64) -> i32
     fn rect(x: f64, y: f64, w: f64, h: f64, radius: f64, top: u32, bottom: u32, alpha: f64, stroke: f64)
     fn prepare_gpu(room: f64) -> f64
@@ -90,18 +99,28 @@ pub struct Hit {
 }
 
 pub struct View {
+    pub layout: Layout = Layout {}
     pub w: f64 = 1280.0
     pub h: f64 = 800.0
     pub rig: DeskRig = DeskRig {}
-    pub metal: bool = false
+    pub gpu: bool = false
     pub delta: f32 = 0.016666667
+    pub touch: bool = false
     pub hover: str = ""
     pub targets: Vec<Hit> = []
 }
 
-pub fn View.hit(mut v: View, r: Rect, key: str, label: str, index: i32) needs { Window } {
-    Window.access(r.x, r.y, r.w, r.h, label, v.targets.len().to_i32())
+pub fn View.hit(mut v: View, r: Rect, key: str, label: str, index: i32) {
     v.targets.push(Hit { rect: r, key: key.clone(), label: label.clone(), index })
+}
+
+pub fn View.expose(v: View) needs { Window } {
+    for i in 0..v.targets.len() {
+        let hit = v.targets[i]
+        if hit.key == "popover" { continue }
+        let r = hit.rect
+        Window.access(r.x,r.y,r.w,r.h,hit.key,hit.label,i.to_i32())
+    }
 }
 
 pub fn View.pick(v: View, x: f64, y: f64) -> Option<Hit> {

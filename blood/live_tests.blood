@@ -22,14 +22,14 @@ test "live worker finishes a take and saves dirty firmware across a hot switch w
             post(commands, bus, .Record { path: take.clone(), format: .Pcm24, wait: true })
             let until = now() + 3000000000
             while now() < until && bus.with({ mut u => u.record_ms }) < 40 {
-                std.sys.Clock.sleep(std.time.nanos(2000000))
+                if std.tasks.scope_token().wait_timeout(2000000) { break }
             }
             post(commands, bus, .Load(other.clone()))
             let loaded = false
             while now() < until {
                 loaded = bus.with { mut u => u.saved == take && !u.screen.is_empty() && u.screen[0] == 0x2945 }
                 if loaded { break }
-                std.sys.Clock.sleep(std.time.nanos(2000000))
+                if std.tasks.scope_token().wait_timeout(2000000) { break }
             }
             commands.close()
             std.tasks.Task.join_ok(move task)

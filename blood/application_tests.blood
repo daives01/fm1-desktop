@@ -1,7 +1,7 @@
 namespace fm1
 
 test "pointer and typing share panel edges and release while typing in search" {
-    provide { std.Unsafe } { provide { std.sys.Host, MacWindow } {
+    provide { std.Unsafe } { provide { std.sys.Host, MacWindow, LocalFiles } {
         let s = staged("fixture")?
         s.queued.clear()
         let v = View {}
@@ -18,7 +18,7 @@ test "pointer and typing share panel edges and release while typing in search" {
         s.keyboard("a",KeyStroke { down: false, command: false })?
         assert !s.held(21) && !s.held(23) && s.queued.len() == 4
         s.keyboard("é",KeyStroke { down: true, command: false })?
-        assert s.query == "é" && s.queued.len() == 4
+        assert s.query.value == "é" && s.queued.len() == 4
         s.keyboard("Backspace",KeyStroke { down: true, command: false })?
         s.keyboard("Escape",KeyStroke { down: true, command: false })?
         s.keyboard("6",KeyStroke { down: true, command: false })?
@@ -28,8 +28,46 @@ test "pointer and typing share panel edges and release while typing in search" {
     } }
 }
 
+test "Blood UI edits a filter by grapheme without playing typed characters" {
+    provide { std.Unsafe } { provide { std.sys.Host, LocalFiles, MacWindow } {
+        let s = staged("fixture")?
+        let v = View {}
+        s.queued.clear()
+        let key = KeyStroke { down: true }
+        let cmd = KeyStroke { down: true, command: true }
+        s.keyboard("f",cmd)?
+        s.keyboard("a",key)?
+        s.keyboard("👩🏽‍🚀",key)?
+        s.keyboard("Left",key)?
+        s.keyboard("w",key)?
+        assert s.query.value == "aw👩🏽‍🚀"
+        s.keyboard("Delete",key)?
+        assert s.query.value == "aw"
+        s.keyboard("a",cmd)?
+        s.handle(mut v,12,[],"Test\r\nSynth",0)?
+        assert s.query.value == "Test Synth" && s.visible().len() == 1
+        paint(s,mut v,"",1.0)?
+        let r = v.search_field(s.query)
+        s.pointer(mut v,2,r.x,r.y+8.0,0.0,1000000000)?
+        s.pointer(mut v,4,r.x+r.w,r.y+8.0,0.0,1100000000)?
+        s.pointer(mut v,3,r.x+r.w,r.y+8.0,0.0,1200000000)?
+        assert s.query.selected() == "Test Synth"
+        s.keyboard("x",cmd)?
+        assert s.query.value.is_empty()
+        s.keyboard("z",cmd)?
+        assert s.query.value == "Test Synth"
+        s.pointer(mut v,2,r.x+8.0,r.y+8.0,0.0,2000000000)?
+        s.pointer(mut v,3,r.x+8.0,r.y+8.0,0.0,2010000000)?
+        s.pointer(mut v,2,r.x+8.0,r.y+8.0,0.0,2100000000)?
+        s.pointer(mut v,3,r.x+8.0,r.y+8.0,0.0,2110000000)?
+        assert s.query.selected() == "Test"
+        s.keyboard("Escape",key)?
+        assert !s.searching && s.query.value.is_empty() && s.queued.is_empty()
+    } }
+}
+
 test "desktop resumes an import and switches on an AU request without opening devices" {
-    provide { std.Unsafe } { provide { std.sys.Host, JitMemory, MacAudio, MacWindow, std.tasks.PoolTasks } {
+    provide { std.Unsafe } { provide { std.sys.Host, JitMemory, MacAudio, LocalFiles, MacWindow, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("fm1-desktop-blood")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path().clone()
@@ -69,7 +107,7 @@ test "desktop resumes an import and switches on an AU request without opening de
             while now() < limit && (s.latest.is_empty() || s.status != "Firmware loaded") {
                 s.collect(bus)
                 if replies.try_recv() is .Ok(r) { s.received(move r) }
-                std.sys.Clock.sleep(std.time.nanos(1000000))
+                if std.tasks.scope_token().wait_timeout(1000000) { break }
             }
             assert s.latest == "0.2.0" && s.error.is_empty() && s.status == "Firmware loaded"
             s.keyboard("r",KeyStroke { down: true, command: true })?
@@ -77,7 +115,7 @@ test "desktop resumes an import and switches on an AU request without opening de
             s.flush(commands,bus)
             while now() < limit && s.recorded < 50 {
                 s.collect(bus)
-                std.sys.Clock.sleep(std.time.nanos(1000000))
+                if std.tasks.scope_token().wait_timeout(1000000) { break }
             }
             assert s.recording && s.recorded >= 50
             bus.with { mut u => u.selection = 1 }
@@ -85,7 +123,7 @@ test "desktop resumes an import and switches on an AU request without opening de
             s.flush(commands,bus)
             while now() < limit && (s.saved.is_empty() || !s.pending.is_empty() || s.status != "Firmware loaded") {
                 s.collect(bus)
-                std.sys.Clock.sleep(std.time.nanos(1000000))
+                if std.tasks.scope_token().wait_timeout(1000000) { break }
             }
             assert s.chosen() == .Some(1) && !s.recording && !s.held(22)
             assert !s.saved.is_empty() && std.sys.Fs.read(s.saved)?.len() > 44
@@ -147,7 +185,7 @@ test "MIDI floods leave space for a panic after the queued notes and a firmware 
 }
 
 test "cartridge actions stay on the label and the Hub keeps the panel stationary" {
-    provide { std.Unsafe } { provide { std.sys.Host, MacWindow } {
+    provide { std.Unsafe } { provide { std.sys.Host, MacWindow, LocalFiles } {
         let s = staged("fixture")?
         let v = View { w: 900.0, h: 600.0 }
         paint(s,mut v,"",1.0)?
@@ -179,9 +217,10 @@ test "cartridge actions stay on the label and the Hub keeps the panel stationary
 }
 
 test "dragging the seated cartridge away ejects it and dropping into the slot loads it" {
-    provide { std.Unsafe } { provide { std.sys.Host, MacWindow } {
+    provide { std.Unsafe } { provide { std.sys.Host, MacWindow, LocalFiles } {
         let s = staged("fixture")?
         let v = View {}
+        v.arrange(true)
         v.hit(box_at(550.0,60.0,200.0,120.0),"cartridge","Eject cartridge",-1)
         v.hit(box_at(16.0,90.0,230.0,30.0),"firmware-0","Checkerboard",0)
         s.pointer(mut v,2,650.0,100.0,0.0,0)?
@@ -213,6 +252,7 @@ test "options match the desktop menu with and without mirror status" {
             let keys: Vec<str> = []
             let inside = false
             for hit in v.targets {
+                assert hit.key != "display" && hit.key != "record"
                 if inside { keys.push(hit.key.clone()) }
                 if hit.key == "popover" { inside = true }
             }

@@ -1,0 +1,127 @@
+namespace fm1
+
+@overflow(wrap)
+pub fn Translator.execute(mut t: Translator, mut cpu: Cpu, mut b: Board, budget: u32, stop: u32) -> u32 needs { JitMemory } {
+    if cpu.pc&1 != 0 || t.base == 0 || cpu.pending || cpu.rep_end != 0 || !cpu.skips.is_empty() { return 0 }
+    let off = cpu.pc-XIP_BASE
+    if off >= b.xip.len() {
+        if cpu.pc-RAM_BASE >= 1048576 { return 0 }
+        off = 1048576+(cpu.pc-RAM_BASE)
+    }
+    if b.code_write {
+        t.forget_ram()
+        b.unmark()
+        b.code_write = false
+    }
+    if t.generation != b.generation {
+        if t.generation != NEVER {
+            t.forget_all(b.xip.len())
+            b.unmark()
+        }
+        t.generation = b.generation
+    }
+    let slot = off>>1
+    if t.slots[slot] == 0 { t.translate(mut b,cpu.pc,slot) }
+    let entry = t.slots[slot]
+    if entry <= 1 { return 0 }
+    // SAFETY: Words 19 through 34 are private to the translators.
+    // Word 19 returns NZCV. Words 20 and 21 hold interrupt state, 22 and
+    // 23 mirror P33, 24 and 25 hold interrupt configuration and priorities.
+    // The timer anchor in 26:27 minus the remaining budget gives its age
+    // at block entry. Only core 0 in an ISR can read it without side effects.
+    // Word 28 is timer scratch, 29 through 33 mirror read ports, and
+    // 34 marks a data-port write pending commit on the next exit.
+    cpu.r[20] = if cpu.enabled { 1 } else { 0 }
+    cpu.r[21] = if b.io.any() { 1 } else { 0 }
+    cpu.r[22] = b.p33.con & ~0x12
+    cpu.r[23] = b.p33.dat
+    cpu.r[24] = cpu.s[11]
+    cpu.r[25] = 0
+    for prio in cpu.levels { cpu.r[25] |= 1 << prio }
+    let timer = if b.core == 0 && b.io.in_isr && b.io.t4_control&1 != 0 {
+        b.io.cycles+budget.to_u64()-b.io.t4_start
+    } else { 0 }
+    cpu.r[26] = timer.to_u32()
+    cpu.r[27] = (timer>>32).to_u32()
+    cpu.r[29] = b.io.adc_control
+    cpu.r[30] = b.io.matrix.sample
+    cpu.r[31] = b.regs[0x1900/4]
+    cpu.r[32] = b.spi.con
+    cpu.r[33] = b.regs[0x1804/4]
+    cpu.r[34] = 0
+    let remaining = budget
+    let elapsed: u32 = 0
+    while remaining != 0 {
+        let result = t.enter(mut cpu,mut b,entry,remaining,stop)
+        if cpu.r[34] != 0 {
+            b.io_write(P33_DAT,cpu.r[23])
+            cpu.r[34] = 0
+        }
+        cpu.pc = result.to_u32()
+        cpu.flags = cpu.r[19]
+        let left = (result>>32).to_u32()
+        remaining = left&0x7fffffff
+        if left>>31 == 0 || b.core != 0 || remaining == 0 { break }
+        let spent = budget-remaining
+        b.io.cycles += (spent-elapsed).to_u64()
+        elapsed = spent
+        let i = b.instruction(cpu.pc)
+        remaining -= 1
+        // SAFETY: Resume directly only for straight-line device writes
+        // with refreshed shadows and no newly scheduled event. All other
+        // operations pass back through the scheduler at a precise clock.
+        if remaining != 0 && i.pair && i.d < 16 && (i.op == .Add || i.op == .Extract || i.op == .Or || i.op == .And || i.op == .Move) {
+            let tail = b.instruction(cpu.pc+i.size)
+            if tail.op == .Write && !tail.pair && tail.k == 4 && tail.b == ZERO {
+                b.io.cycles += 1
+                cpu.store_pair(mut b,i,tail)
+                b.io.cycles -= elapsed.to_u64()+1
+                cpu.enabled = cpu.r[20] != 0
+                cpu.s[11] = cpu.r[24]
+                return budget-remaining+1
+            }
+        }
+        let store = i.op == .Write && i.k == 4 && i.b == ZERO
+        if !i.pair && (i.op == .Modify || store) {
+            let rhs = if store { cpu.r[i.d] } else if i.k == BIT_INDEX { 1 << (cpu.r[i.b]&31) } else { cpu.r[i.b]+i.v }
+            let addr = cpu.r[i.a]+(if store { i.v } else { i.x })
+            if addr == SPI0_BASE {
+                let discard: u32 = 0
+                b.io_write(addr,math_op(mut discard,i.modify,b.spi.con,rhs))
+            } else if addr == P33_CON || addr == 0x13100 || addr == 0x50000 || addr == 0x501c0 {
+                let old = if addr == P33_CON { cpu.r[22] } else if addr == 0x13100 { cpu.r[29] } else { b.regs[5376+((addr-0x50000)>>2)] }
+                let discard: u32 = 0
+                let value = match i.modify {
+                    .Or => old|rhs
+                    .AndNot => old& ~rhs
+                    .Move => rhs
+                    _ => math_op(mut discard,i.modify,old,rhs)
+                }
+                b.io_write(addr,value)
+            } else { b.modify(addr,i.modify,rhs) }
+            cpu.pc += i.size
+            if addr == P33_CON {
+                cpu.r[22] = b.p33.con & ~0x12
+                cpu.r[23] = b.p33.dat
+            } else if addr == 0x13100 {
+                cpu.r[29] = b.io.adc_control
+                cpu.r[30] = b.io.matrix.sample
+            } else if addr == SPI0_BASE {
+                cpu.r[32] = b.spi.con
+            } else if addr != 0x50000 && addr != 0x501c0 { break }
+        } else {
+            cpu.enabled = cpu.r[20] != 0
+            cpu.s[11] = cpu.r[24]
+            cpu.step_decoded(mut b,i)
+            b.io.cycles -= elapsed.to_u64()
+            return budget-remaining
+        }
+        if b.io.next_due <= b.io.cycles || remaining == 0 || cpu.pc-XIP_BASE >= b.xip.len() { break }
+        entry = t.slots[(cpu.pc-XIP_BASE)>>1]
+        if entry <= 1 { break }
+    }
+    cpu.enabled = cpu.r[20] != 0
+    cpu.s[11] = cpu.r[24]
+    b.io.cycles -= elapsed.to_u64()
+    budget-remaining
+}

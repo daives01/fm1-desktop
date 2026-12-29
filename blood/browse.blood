@@ -15,7 +15,7 @@ pub fn Desktop.reindex(mut s: Desktop) {
 }
 
 pub fn Desktop.visible(s: Desktop) -> Vec<u64> {
-    let query = std.text.lower(s.query.trim())
+    let query = std.text.lower(s.query.value.trim())
     let rows: Vec<u64> = []
     if !s.hub {
         for i in 0..s.entries.len() {
@@ -28,6 +28,7 @@ pub fn Desktop.visible(s: Desktop) -> Vec<u64> {
         let item = s.items[i]
         if (s.kind.is_empty() || s.kind == item.kind) && item.search.contains(query) { rows.push(i) }
     }
+    if s.sort == 0 && s.stars.is_empty() { return rows }
     rows.sort_by { a,b =>
         let x = s.items[a]
         let y = s.items[b]
@@ -55,7 +56,7 @@ pub fn Desktop.update_count(s: Desktop) -> u64 {
     count
 }
 
-pub fn Desktop.enqueue(mut s: Desktop, op: str) needs { std.sys.Clock } {
+pub fn Desktop.enqueue(mut s: Desktop, op: str) {
     if !s.busy.is_empty() { s.notice_for("Wait for the current download to finish"); return }
     s.busy = op.clone()
     s.request = op.clone()
@@ -66,25 +67,40 @@ pub fn Desktop.enqueue(mut s: Desktop, op: str) needs { std.sys.Clock } {
 pub const HUB_ROW: f64 = 46.0
 pub const HUB_DETAILS: f64 = 89.0
 
-pub fn Desktop.hub_top(s: Desktop) -> f64 {
-    if s.update_count() == 0 { 117.0 } else { 154.0 }
+pub fn Desktop.hub_top(s: Desktop, v: View) -> f64 {
+    v.layout.search.y+if s.update_count() == 0 { 69.0 } else { 106.0 }
 }
 
-priv fn hub_row(s: Desktop, mut v: View, i: u64, y: f64, expanded: bool) needs { Window } {
+priv fn Desktop.hub_details(s: Desktop, v: View) -> f64 {
+    if s.expanded.is_empty() { return 0.0 }
+    std.num.clamp(v.h-58.0-s.hub_top(v)-HUB_ROW,0.0,HUB_DETAILS)
+}
+
+pub fn Desktop.hub_capacity(s: Desktop, v: View) -> i32 {
+    let room = v.h-58.0-s.hub_top(v)-s.hub_details(v)
+    std.num.max(1,(room/HUB_ROW).floor().to_i32())
+}
+
+pub fn View.kind_capacity(v: View) -> i32 {
+    std.num.max(1,((v.h-v.layout.search.y-112.0)/27.0).floor().to_i32())
+}
+
+priv fn hub_row(s: Desktop, mut v: View, i: u64, y: f64, details: f64) needs { Window } {
     let item = s.items[i]
     let status = item.status(s.installed)
-    let row = box_at(12.0,y,236.0,HUB_ROW-1.0+if expanded { HUB_DETAILS } else { 0.0 })
+    let w = v.layout.rail.w
+    let row = box_at(12.0,y,w-24.0,HUB_ROW-1.0+details)
     let key = "details-$i"
     let favored = s.stars.contains(item.id)
     let over = v.hover == key || v.hover == "favorite-$i" || v.hover == "get-$i"
-    if expanded || over { row.fill(8.0,if over { 0x2e2d30 } else { 0x242326 }) }
+    if details > 0.0 || over { row.fill(8.0,if over { 0x2e2d30 } else { 0x242326 }) }
     v.hit(row,key,item.name,i.to_i32())
-    let star = box_at(183.0,y+8.0,25.0,28.0)
-    if favored || over { star.text(if favored { "★" } else { "☆" },16.0,0.1,if favored { AMBER } else { MUTED },1) }
+    let star = box_at(w-77.0,y+8.0,25.0,28.0)
+    if favored || over || v.touch { star.text(if favored { "★" } else { "☆" },16.0,0.1,if favored { AMBER } else { MUTED },1) }
     v.hit(star,"favorite-$i","Favorite ${item.name}",i.to_i32())
     let count = if item.installs >= 1000 { "${std.text.fmt_f64_fixed(item.installs.to_f64()/1000.0,1)}k" } else { "${item.installs}" }
     let beta = if item.beta { " beta" } else { "" }
-    box_at(22.0,y+4.0,161.0,20.0).text(item.name,13.0,0.32,0xd7d2cf,0)
+    box_at(22.0,y+4.0,w-99.0,20.0).text(item.name,13.0,0.32,0xd7d2cf,0)
     let width = std.num.clamp(item.kind.len().to_f64()*6.0+9.0,0.0,78.0)
     let color: u32 = match item.kind {
         "bass" | "drums" | "synth" => 0xf46192
@@ -93,22 +109,23 @@ priv fn hub_row(s: Desktop, mut v: View, i: u64, y: f64, expanded: bool) needs {
         _ => 0x82b7db
     }
     box_at(22.0,y+22.0,width,17.0).text(item.kind,11.0,0.20,color,0)
-    box_at(22.0+width,y+22.0,161.0-width,17.0).text("${item.author} · $count",11.0,0.13,MUTED,0)
+    box_at(22.0+width,y+22.0,w-99.0-width,17.0).text("${item.author} · $count",11.0,0.13,MUTED,0)
     let getting = s.busy == item.id || (s.busy == ":update" && status == "update")
     let installed = status == "installed"
     let update = status == "update"
     let label = if getting { "Getting…" } else if installed { "Play" } else if update { "Update" } else { "Get" }
     let icon = if getting { "···" } else if installed { if v.hover == "get-$i" { "▶" } else { "✓" } } else if update { "↑" } else { "↓" }
-    let get = box_at(212.0,y+8.0,28.0,28.0)
+    let get = box_at(w-48.0,y+8.0,28.0,28.0)
     if v.hover == "get-$i" || (!installed && !getting) { get.fill(7.0,if v.hover == "get-$i" { 0x403f42 } else { 0x2b2a2d }) }
     get.text(icon,if installed { 13.0 } else { 16.0 },0.22,if update { AMBER } else if installed && !over { MUTED } else { LOUD },1)
     v.hit(get,"get-$i","$label ${item.name}",i.to_i32())
-    if expanded {
-        Window.paragraph(22.0,y+47.0,216.0,49.0,item.what,11.5,0xc7c4c0)
-        if !item.added.is_empty() { box_at(22.0,y+97.0,211.0,14.0).text(item.added,10.0,0.13,MUTED,0) }
-        box_at(22.0,y+110.0,150.0,21.0).text("v${item.version}$beta · ${(item.size+1023)/1024} KB",11.0,0.13,MUTED,0)
+    if details > 0.0 {
+        let clipped = HUB_DETAILS-details
+        Window.paragraph(22.0,y+47.0,w-44.0,std.num.min(49.0,details-29.0),item.what,11.5,0xc7c4c0)
+        if clipped == 0.0 && !item.added.is_empty() { box_at(22.0,y+97.0,211.0,14.0).text(item.added,10.0,0.13,MUTED,0) }
+        box_at(22.0,y+110.0-clipped,w-110.0,21.0).text("v${item.version}$beta · ${(item.size+1023)/1024} KB",11.0,0.13,MUTED,0)
         if item.link.starts_with("https://") {
-            let source = box_at(174.0,y+107.0,64.0,26.0)
+            let source = box_at(w-86.0,y+107.0-clipped,64.0,26.0)
             source.text("Source ↗",11.0,0.24,LOUD,2)
             v.hit(source,"source-$i","Source",i.to_i32())
         }
@@ -117,8 +134,10 @@ priv fn hub_row(s: Desktop, mut v: View, i: u64, y: f64, expanded: bool) needs {
 
 pub fn draw_browser(s: Desktop, mut v: View) needs { Window } {
     let rows = s.visible()
-    let kind = box_at(12.0,82.0,143.0,30.0)
-    let sort = box_at(155.0,82.0,93.0,30.0)
+    let w = v.layout.rail.w
+    let top = v.layout.search.y+34.0
+    let kind = box_at(12.0,top,w-117.0,30.0)
+    let sort = box_at(w-105.0,top,93.0,30.0)
     kind.text(if s.kind.is_empty() { "All types  ⌄" } else { "${s.kind}  ⌄" },11.5,0.2,LOUD,0)
     sort.text("${SORT_NAMES[s.sort.to_u64()]}  ⌄",11.5,0.2,LOUD,2)
     v.hit(kind,"hub-kind","Filter firmware",-1)
@@ -126,40 +145,43 @@ pub fn draw_browser(s: Desktop, mut v: View) needs { Window } {
     let updates = s.update_count()
     if updates > 0 {
         let label = if s.busy == ":update" { "Updating…" } else { "↑   Update all ($updates)" }
-        v.button(box_at(12.0,119.0,236.0,30.0),"update-all",label,-1,AMBER)
+        v.button(box_at(12.0,top+37.0,w-24.0,30.0),"update-all",label,-1,AMBER)
     }
-    let y = s.hub_top()
-    let skip = s.scroll
+    let y = s.hub_top(v)
+    let details = s.hub_details(v)
+    let capacity = s.hub_capacity(v)
+    let skip = std.num.clamp(s.scroll,0,std.num.max(0,rows.len().to_i32()-capacity))
     for i in rows {
         if skip > 0 { skip -= 1; continue }
-        let expanded = s.expanded == s.items[i].id
-        let height = HUB_ROW+if expanded { HUB_DETAILS } else { 0.0 }
+        let extra = if s.expanded == s.items[i].id { details } else { 0.0 }
+        let height = HUB_ROW+extra
         if y+height > v.h-58.0 { break }
-        hub_row(s,mut v,i,y,expanded)
+        hub_row(s,mut v,i,y,extra)
         y += height
     }
     if rows.is_empty() {
         let label = if !s.busy.is_empty() { "Loading firmware…" } else if s.items.is_empty() { "Catalog unavailable" } else { "No matches" }
-        box_at(20.0,y,220.0,40.0).text(label,14.0,0.25,MUTED,1)
-        if s.items.is_empty() && s.busy.is_empty() { v.button(box_at(62.0,y+48.0,136.0,30.0),"hub-retry","Try again",-1,LOUD) }
+        box_at(20.0,y,w-40.0,40.0).text(label,14.0,0.25,MUTED,1)
+        if s.items.is_empty() && s.busy.is_empty() { v.button(box_at(w/2.0-68.0,y+48.0,136.0,30.0),"hub-retry","Try again",-1,LOUD) }
     }
-    Window.line(0.0,v.h-54.0,260.0,v.h-54.0,1.0,0xffffff,0.06)
+    Window.line(0.0,v.h-54.0,w,v.h-54.0,1.0,0xffffff,0.06)
     v.button(box_at(12.0,v.h-43.0,84.0,30.0),"back","‹  Library",-1,LOUD)
-    let credit = box_at(98.0,v.h-43.0,119.0,30.0)
+    let credit = box_at(98.0,v.h-43.0,w-141.0,30.0)
     credit.text("The Firmware Hub  ↗",11.0,0.16,if v.hover == "hub-credit" { LOUD } else { MUTED },1)
     v.hit(credit,"hub-credit","thefirmwarehub.com",-1)
-    let reload = box_at(220.0,v.h-43.0,30.0,30.0)
+    let reload = box_at(w-40.0,v.h-43.0,30.0,30.0)
     reload.fill(7.0,if v.hover == "hub-retry" { 0x403f42 } else { 0x29282b })
     reload.text("↻",16.0,0.18,LOUD,1)
     v.hit(reload,"hub-retry","Refresh catalog",-1)
 }
 
 pub fn kinds_menu(s: Desktop, mut v: View) needs { Window } {
-    let count = std.num.min(s.kinds.len(),((v.h-160.0)/27.0).floor().to_u64())
-    let r = box_at(12.0,119.0,207.0,12.0+count.to_f64()*27.0)
+    let count = std.num.min(s.kinds.len(),v.kind_capacity().to_u64())
+    let r = box_at(12.0,v.layout.search.y+71.0,207.0,12.0+count.to_f64()*27.0)
     popover(r)
     let y = r.y+6.0
-    for i in s.kind_scroll.to_u64()..std.num.min(s.kinds.len(),s.kind_scroll.to_u64()+count) {
+    let first = std.num.min(s.kind_scroll.to_u64(),s.kinds.len()-count)
+    for i in first..first+count {
         let name = if i == 0 { "All types" } else { s.kinds[i].clone() }
         let key = "kind-$i"
         let row = box_at(18.0,y,195.0,27.0)

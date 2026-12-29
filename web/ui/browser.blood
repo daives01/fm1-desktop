@@ -1,0 +1,79 @@
+namespace fm1
+
+pub const WEB: bool = true
+
+pub extern service Browser {
+    fn next(mut values: [f64], mut data: [u8]) -> i32 = "fm1_next"
+    fn wake() = "fm1_wake"
+    fn feedback(message: [u8]) = "fm1_feedback"
+    fn edit(text: [u8]) = "fm1_edit"
+    fn picker() = "fm1_picker"
+    fn reveal(url: [u8]) = "fm1_reveal"
+    fn access(x: f64, y: f64, w: f64, h: f64, key: [u8], label: [u8], index: i32) = "fm1_access"
+    fn begin(w: f64, h: f64, scale: f64) = "fm1_begin"
+    fn rect(x: f64, y: f64, w: f64, h: f64, radius: f64, top: u32, bottom: u32, alpha: f64, stroke: f64) = "fm1_rect"
+    fn mesh(vertices: [f32], indices: [u32], starts: [u32], counts: [u32]) = "fm1_mesh"
+    fn prepare(room: f64) -> f64 = "fm1_prepare"
+    fn decal(labels: bool) = "fm1_decal"
+    fn draw(globals: [f32], parts: [f32], meshes: [u32]) = "fm1_draw"
+    fn shadow(x: f64, y: f64, blur: f64, opacity: f64) = "fm1_shadow"
+    fn grain() = "fm1_grain"
+    fn line(x: f64, y: f64, x2: f64, y2: f64, width: f64, color: u32, alpha: f64) = "fm1_line"
+    fn label(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, weight: f64, color: u32, align: u8, face: u8) = "fm1_label"
+    fn lcd(x: f64, y: f64, w: f64, h: f64) = "fm1_lcd"
+    fn pixels(rgb: [u8]) = "fm1_pixels"
+    fn end() = "fm1_end"
+    fn start(id: [u8]) = "fm1_start"
+    fn stop() = "fm1_stop"
+    fn discard(id: [u8]) = "fm1_discard"
+    fn fetch(url: [u8], limit: u32) = "fm1_fetch"
+    fn receive(mut data: [u8]) = "fm1_receive"
+    fn read(id: [u8], mut data: [u8]) -> bool = "fm1_read"
+    fn store(id: [u8], data: [u8]) = "fm1_store"
+    fn input(value: i32) = "fm1_input"
+    fn frame(mut screen: [u16], mut lights: [u8], mut samples: [f32]) -> i32 = "fm1_frame"
+    fn write(data: [u8]) = "fm1_write"
+    fn save(name: [u8], head: [u8]) = "fm1_save"
+}
+
+pub layer WebWindow: Window needs { Browser } {
+    fn install_au(_folder: [u8]) -> i32 { 0 }
+    fn open(_w: f64, _h: f64) {
+        let mesh = DeskMesh.build()
+        Browser.mesh(mesh.vertices,mesh.indices,mesh.starts,mesh.counts)
+    }
+    fn event(mut values: [f64], mut data: [u8], _wait: f64) -> i32 { Browser.next(mut values,mut data) }
+    fn edit(_r: Rect, field: ui.TextField, _hint: str) { Browser.edit(field.value) }
+    fn field_at(_r: Rect, field: ui.TextField, _x: f64) -> u64 { field.selection.caret }
+    fn copy(_text: str) -> bool { false }
+    fn picker(_folder: u8) { Browser.picker() }
+    fn reveal(path: [u8], link: u8) { if link != 0 { Browser.reveal(path) } }
+    fn access(x: f64, y: f64, w: f64, h: f64, key: [u8], label: [u8], index: i32) {
+        Browser.access(x,y,w,h,key,label,index)
+    }
+    fn begin(w: f64, h: f64, scale: f64) -> i32 { Browser.begin(w,h,scale); 1 }
+    fn rect(x: f64, y: f64, w: f64, h: f64, radius: f64, top: u32, bottom: u32, alpha: f64, stroke: f64) {
+        Browser.rect(x,y,w,h,radius,top,bottom,alpha,stroke)
+    }
+    fn prepare_gpu(room: f64) -> f64 { Browser.prepare(room) }
+    fn gpu_decal(labels: bool) { Browser.decal(labels) }
+    fn gpu_draw(globals: [f32], parts: [f32], meshes: [u32]) -> bool {
+        Browser.draw(globals,parts,meshes)
+        true
+    }
+    fn grain() { Browser.grain() }
+    fn shadow(x: f64, y: f64, blur: f64, opacity: f64) { Browser.shadow(x,y,blur,opacity) }
+    fn line(x: f64, y: f64, x2: f64, y2: f64, width: f64, color: u32, alpha: f64) {
+        Browser.line(x,y,x2,y2,width,color,alpha)
+    }
+    fn label(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, weight: f64, color: u32, align: u8, face: u8) {
+        Browser.label(x,y,w,h,text,size,weight,color,align,face)
+    }
+    fn paragraph(x: f64, y: f64, w: f64, h: f64, text: [u8], size: f64, color: u32) {
+        Browser.label(x,y,w,h,text,size,0.0,color,0,2)
+    }
+    fn flatten() {}
+    fn lcd(x: f64, y: f64, w: f64, h: f64) { Browser.lcd(x,y,w,h) }
+    fn pixels(rgb: [u8]) { Browser.pixels(rgb) }
+    fn end(_dest: [u8]) -> i32 { Browser.end(); 1 }
+}

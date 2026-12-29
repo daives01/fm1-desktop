@@ -80,7 +80,8 @@ assert {"fixture", "keylit", "calm", "empty", "recording", "saved", "white-blue"
         "menu", "finishes", "library", "hub", "icon", "folded"} <= set(scenes)
 for name in scenes:
     dest = work / f"{name}.png"
-    run(blood, "--scene", name, "--snap", dest, "--width", "900", "--height", "600", "--scale", "1")
+    cartridge = ["--firmware", sloop] if name == "sloop" else []
+    run(blood, "--scene", name, *cartridge, "--snap", dest, "--width", "900", "--height", "600", "--scale", "1")
     image = dest.read_bytes()
     assert image[:8] == b"\x89PNG\r\n\x1a\n"
     assert struct.unpack_from(">II", image, 16) == (900, 600), name

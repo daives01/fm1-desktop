@@ -1,13 +1,12 @@
 # FM-1 Desktop
 
-The Mac and browser interfaces share Rune in `ui/`. The engine and AUv2 instrument are written in Blood. The emulated FM-1 runs hardware `.fwsc` packages. A physical FM-1 running SLOOP Desktop can act as its panel over USB-MIDI. Start with README.md, blood/README.md, docs/COMPATIBILITY.md and docs/DEBUGGING.md.
+The Mac app, browser UI, engine and AUv2 instrument are written in Blood. The emulated FM-1 runs hardware `.fwsc` packages. A physical FM-1 running SLOOP Desktop can act as its panel over USB-MIDI. Start with README.md, blood/README.md, docs/COMPATIBILITY.md and docs/DEBUGGING.md.
 
 ## Layout
 
-- `ui/src/ui.rs` owns presentation, `ui/src/ui/gfx/` the shared renderer. `ui/src/native.rs` talks to `blood/rune.blood` over pipes. `web/player.mjs` connects the web UI to the Blood worker.
-
+- `blood/layout.blood` uses Blood UI. The shared renderer and hit targets live in `chrome.blood`, `device.blood`, `desk_mesh.blood` and `desk_rig.blood`. Keep browser API bindings in `web/*.mjs`, browser sessions in `web/ui/` and the emulator worker in `web/player.blood`. Stage shared files for each WebAssembly target in `scripts/web-build.sh`.
 - `blood/main.blood` dispatches CLI and desktop sessions. The app uses `application.blood`, `desktop.blood`, `controls.blood` and `mac*.blood` for the main thread, input, AppKit and rendering.
-- `blood/firmware.blood` handles real cartridges and the built-in test card. `machine.blood` schedules both guest cores. `processor.blood` and `arm64.blood` implement the interpreter and native translation. `memory.blood`, `registers.blood`, `peripherals.blood` and `hw*.blood` model devices and DSP.
+- `blood/firmware.blood` handles real cartridges and the built-in test card. `machine.blood` schedules both guest cores. `processor.blood` and `arm64.blood` implement the interpreter and native translation. `translator.blood` runs translated code on both targets; `web/region.blood` and `web/code_memory.blood` generate WebAssembly for the browser. `memory.blood`, `registers.blood`, `peripherals.blood` and `hw*.blood` model devices and DSP.
 - `blood/live.blood` owns the running firmware, audio and saves. `audio.blood` and `ports.blood` bind CoreAudio and CoreMIDI. `link.blood`, `wire.blood` and `codec.blood` speak the mirror protocol. `run.blood`, `scene.blood` and `simulation.blood` provide headless verification.
 - `blood/au_bridge.blood` defines the shared memory used by both the app and `au-blood/`. `au-blood/host/` is the isolated test host. `firmware/sloop-desktop.patch` is for the separate physical device.
 
@@ -20,6 +19,8 @@ scripts/test-blood.sh
 scripts/build-blood.sh
 blood/.native/fm1-desktop run FIRMWARE.fwsc --script play.json --for 3 --out /tmp/run
 blood/.native/fm1-desktop --scene fixture --snap /tmp/scene.png
+scripts/web-build.sh
+scripts/test-web.sh --compare
 ```
 
 Build right before running the executable. Inspect the PNGs and event stream. The test script includes the source and event rules, the signed app and AU, and pinned SLOOP end-to-end tests. Use `python3 scripts/check-cartridges.py` for the full firmware comparison. Keep lint warning-free.

@@ -3,7 +3,7 @@ namespace fm1
 pub extern service MacMethods {
     @c_symbol("fm1_panel_yes") fn yes() -> std.ffi.CFn<fn(u64,u64) -> u8>
     @c_symbol("fm1_panel_activate") fn press() -> std.ffi.CFn<fn(u64,u64) -> u8>
-    @c_symbol("fm1_panel_draw") fn draw() -> std.ffi.CFn<fn(u64,u64,Rect) -> ()>
+    @c_symbol("fm1_panel_draw") fn draw() -> std.ffi.CFn<fn(u64,u64,move Rect) -> ()>
     @c_symbol("fm1_panel_resize") fn size_changed() -> std.ffi.CFn<fn(u64,u64,u64) -> ()>
     @c_symbol("fm1_panel_command") fn command() -> std.ffi.CFn<fn(u64,u64,u64) -> ()>
     @c_symbol("fm1_panel_close") fn close() -> std.ffi.CFn<fn(u64,u64,u64) -> u8>
@@ -141,7 +141,7 @@ pub fn mac_mouse(view: u64, sel: u64, event: u64) {
         let delta = if kind == 5 {
             let factor = if Cocoa.boolean(objc(),event,Cocoa.sel(c"hasPreciseScrollingDeltas")) != 0 { 1.0 } else { 12.0 }
             Cocoa.real(objc(),event,Cocoa.sel(c"scrollingDeltaY"))*factor
-        } else { 0.0 }
+        } else if kind == 2 && (ns(event,c"modifierFlags") & 0x20000) != 0 { 1.0 } else { 0.0 }
         post_mac(mac_queue(view),kind,p.x,p.y,delta,0)
     } }
 }
@@ -159,6 +159,11 @@ pub fn mac_key(view: u64, sel: u64, event: u64) {
             51 => ns_text("Backspace")
             36 => ns_text("Return")
             48 => ns_text("Tab")
+            123 => ns_text("Left")
+            124 => ns_text("Right")
+            115 => ns_text("Home")
+            119 => ns_text("End")
+            117 => ns_text("Delete")
             126 => ns_text("Up")
             125 => ns_text("Down")
             _ => ns(event,c"charactersIgnoringModifiers")
@@ -169,7 +174,8 @@ pub fn mac_key(view: u64, sel: u64, event: u64) {
             post_mac(queue,12,0.0,0.0,0.0,ns1(board,c"stringForType:",Cocoa.paste_string().read()))
         } else {
             let repeated = Cocoa.boolean(objc(),event,Cocoa.sel(c"isARepeat"))
-            post_mac(queue,if down { 6 } else { 7 },if command { 1.0 } else { 0.0 },repeated.to_f64(),code.to_f64(),key)
+            let mods: u32 = (if command { 1 } else { 0 }) | (if (flags & 0x20000) != 0 { 2 } else { 0 })
+            post_mac(queue,if down { 6 } else { 7 },mods.to_f64(),repeated.to_f64(),code.to_f64(),key)
         }
     } }
 }

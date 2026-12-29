@@ -1,33 +1,41 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="description" content="Play FM-1 firmware (.fwsc packages) in the browser.">
 <link rel="icon" href="icon.png">
 <title>FM-1 Desktop</title>
 <style>
-html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: none; background: #1b1b1d; }
-#status { position: fixed; inset: 0; display: grid; place-items: center; font: 15px/1.5 system-ui, sans-serif; color: #c9c9cc; text-align: center; padding: 24px; box-sizing: border-box; }
-#status img { width: 96px; height: 96px; display: block; margin: 0 auto 16px; }
-#status a { color: #8ab4ff; }
+@font-face { font-family: Inter; src: url(Inter-Regular.ttf); font-weight: 400 }
+@font-face { font-family: Inter; src: url(Inter-Medium.ttf); font-weight: 500 }
+@font-face { font-family: Inter; src: url(Inter-SemiBold.ttf); font-weight: 600 }
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; background: #232226; color: #ece7e2; font: 14px/1.5 Inter, system-ui, sans-serif }
+main { position: absolute; inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); touch-action: none; user-select: none }
+canvas, #controls { position: absolute; top: 0; right: 0; width: 100%; height: 100% }
+#desk, #controls { pointer-events: none }
+#controls button { position: absolute; background: transparent; border: 0; margin: 0; padding: 0; border-radius: 6px }
+#controls button:focus-visible { outline: 2px solid #ffaf87; outline-offset: 2px }
+#controls input { position: absolute; pointer-events: auto; user-select: text; background: transparent; color: transparent; font: 500 13px Inter, sans-serif; border: none; outline: none; padding: 0 10px; margin: 0; box-sizing: border-box }
+#controls input.clearable { clip-path: inset(0 30px 0 0); padding-right: 32px }
+#controls input:focus { color: #ece7e2; caret-color: #ff986e }
+#controls input::placeholder { color: transparent }
+#controls input:focus::placeholder { color: #8f8a86 }
+#controls input::selection { background: #91533f }
+#status { position: fixed; inset: 0; display: grid; place-items: center; color: #c9c9cc; text-align: center; padding: 24px; background: #1b1b1d }
+#status[hidden] { display: none }
+#feedback { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+#status img { width: 96px; display: block; margin: 0 auto 16px }
+#status a { color: #ffaf87 }
+main.drag { outline: 3px solid #ff9261; outline-offset: -4px }
 </style>
-<div id="status"><div><img src="icon.png" alt=""><span id="message">Loading FM-1 Desktop…</span></div></div>
-<script type="module">
-import "./player.mjs";
-const message = document.querySelector('#message');
-if (!navigator.gpu) {
-    message.innerHTML = 'FM-1 Desktop needs WebGPU: use a current Chrome, Edge or Safari 26, ' +
-        'or <a href="https://github.com/daives01/fm1-desktop/releases">download the Mac app</a>.';
-} else {
-    try {
-        const { default: init } = await import('./app.js');
-        await init();
-        document.querySelector('#status').remove();
-    } catch (error) {
-        message.textContent = String(error);
-        console.error(error);
-    }
-}
-</script>
+<main aria-label="FM-1 Desktop">
+  <canvas id="desk" aria-hidden="true"></canvas>
+  <canvas id="panel" aria-hidden="true"></canvas>
+  <div id="controls" role="group" aria-label="Instrument and library"></div>
+  <div id="feedback" role="status" aria-atomic="true"></div>
+  <input id="files" type="file" accept=".fwsc" multiple hidden>
+</main>
+<div id="status" role="status"><div><img src="icon.png" alt=""><span id="message">Loading FM-1 Desktop…</span></div></div>
+<script type="module" src="app.mjs"></script>
 </html>

@@ -11,7 +11,8 @@ onmessage = async ({ data }) => {
     await play(await response.arrayBuffer(), data, () => events.shift() ?? -1,
       (screen, leds, audio) => new Promise(resolve => {
         resume = resolve
-        postMessage({ screen: screen.slice(), leds: leds.slice(), audio: audio.slice() })
+        const frame = { screen: screen.slice(), leds: leds.slice(), audio: audio.slice() }
+        postMessage(frame,[frame.screen.buffer,frame.leds.buffer,frame.audio.buffer])
       }))
   } catch (error) {
     postMessage({ error: error.message })

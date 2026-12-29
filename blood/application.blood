@@ -14,12 +14,7 @@ pub fn Desktop.flush(mut s: Desktop, commands: std.sync.Channel<Command>, bus: M
     }
 }
 
-pub fn Desktop.collect(mut s: Desktop, bus: Mutex<Updates>) needs { Window, std.sys.Clock } {
-    let pixels = s.take_frame(bus)
-    if !pixels.is_empty() { Window.pixels(pixels) }
-}
-
-pub fn Desktop.take_frame(mut s: Desktop, bus: Mutex<Updates>) -> Vec<u8> needs { std.sys.Clock } {
+pub fn Desktop.collect(mut s: Desktop, bus: Mutex<Updates>) needs { Window } {
     let (pixels,echoes,selection,saved) = bus.with { mut u =>
         if u.loaded == s.pending { s.pending = "" }
         if !u.error.is_empty() { s.error = std.mem.take(mut u.error); s.dirty = true }
@@ -56,34 +51,12 @@ pub fn Desktop.take_frame(mut s: Desktop, bus: Mutex<Updates>) -> Vec<u8> needs 
     let draw = !pixels.is_empty() && s.running && s.pending.is_empty()
     for e in echoes { s.echo(e) }
     if selection >= 0 { s.start(selection.to_u64()) }
-    if draw { s.dirty = true; return rgb(pixels) }
-    []
-}
-
-priv fn Desktop.handle(mut s: Desktop, mut v: View, kind: i32, values: [f64], data: str, time: u64)
-    needs { Window, std.sys.Fs, std.sys.Clock } fails { Error, std.sys.IoError } {
-    match kind {
-        1 => {
-            if values[0] > 0.0 && values[1] > 0.0 { v.w = values[0]; v.h = values[1]; s.dirty = true }
-        }
-        2 | 3 | 4 | 5 => s.pointer(mut v,kind,values[0],values[1],values[2],time)?
-        6 | 7 => s.keyboard(data,KeyStroke { down: kind == 6, command: values[0] != 0.0, repeat: values[1] != 0.0 })?
-        8 => s.open_file(data)?
-        10 => { s.release_local(); s.menu = .Closed; s.searching = false }
-        11 => Window.picker(0)
-        12 => { if s.searching && data.len() <= 512 { s.search("${s.query}$data") } }
-        13 => {
-            let i = values[0].to_u64()
-            if i < v.targets.len() { s.trigger(v.targets[i],time)? }
-        }
-        14 => { s.prefs.recordFolder = data.clone(); s.persist = true; s.dirty = true }
-        _ => {}
-    }
+    if draw { s.dirty = true; Window.pixels(rgb(pixels)) }
 }
 
 priv fn pump(mut s: Desktop, commands: std.sync.Channel<Command>, bus: Mutex<Updates>,
     jobs: std.sync.Channel<Job>, replies: std.sync.Channel<Response>, gestures: [Gesture])
-    needs { Window, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
+    needs { Window, UserFiles, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
     let v = View {}
     let values: [f64;4] = [0.0;4]
     let data: [u8;8192] = [0;8192]
@@ -111,7 +84,7 @@ priv fn pump(mut s: Desktop, commands: std.sync.Channel<Command>, bus: Mutex<Upd
         s.flush(commands,bus)
         if time >= last + 13000000 {
             s.tick_ui(time)
-            if v.metal && v.rig.moving { s.dirty = true }
+            if v.gpu && v.rig.moving { s.dirty = true }
             last = time
         }
         if s.dirty {
@@ -128,25 +101,24 @@ priv fn pump(mut s: Desktop, commands: std.sync.Channel<Command>, bus: Mutex<Upd
             index += 1
             continue
         }
-        let kind = Window.event(mut values,mut data,if v.metal && v.rig.moving { 0.003 } else { 0.012 })
+        let kind = Window.event(mut values,mut data,if v.gpu && v.rig.moving { 0.003 } else { 0.012 })
         if kind == 9 || kind < 0 { break }
         if kind == 0 { continue }
         let text = std.text.from_utf8_lossy(data[0..values[3].to_u64()])
-        s.handle(mut v,kind,values,text,time) catch {
+        dispatch_ui(mut s,mut v,kind,values,text,time) catch {
             Error { message } => { s.error = message.clone(); s.dirty = true }
             std.sys.IoError { kind, path } => { s.error = "$path: ${kind.message()}"; s.dirty = true }
         }
     }
 }
 
-pub fn desktop(args: [str]) needs { Window, JitMemory, Audio, Ports, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process }
+pub fn desktop(args: [str]) needs { Window, UserFiles, JitMemory, Audio, Ports, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process }
     fails { Error, std.sys.IoError } {
     let home = home_dir()
     let s = Desktop { home: home.clone(), user_dir: user_home(), dev: (std.sys.Env.var("FM1_DEV") ?? "0") != "0" }
-    let rune = !args.is_empty() && args[0] == "--rune-engine"
     let gestures: Vec<Gesture> = []
     let files: Vec<str> = []
-    let n: u64 = if rune { 1 } else { 0 }
+    let n: u64 = 0
     while n < args.len() {
         let flag = args[n]
         n += 1
@@ -162,21 +134,25 @@ pub fn desktop(args: [str]) needs { Window, JitMemory, Audio, Ports, std.tasks.T
     let replies = std.sync.Channel.new<Response>(4)
     let bus = Mutex.new(Updates {})
     let dev = s.dev
-    let silent = rune && (std.sys.Env.var("FM1_RUNE_SILENT") ?? "") == "1"
     defer std.sync.Channel.release(move commands)
     defer std.sync.Channel.release(move jobs)
     defer std.sync.Channel.release(move replies)
     defer { let _ = Mutex.into_inner(move bus) }
     scope {
-        let player = fork { worker(commands,bus,home,if silent { Mode.Silent } else { Mode.Desktop },dev,"") }
-        let midi_task = fork { if !silent { midi_worker(commands,bus) } }
+        let player = fork { worker(commands,bus,home,Mode.Desktop,dev,"") }
+        let midi_task = fork { midi_worker(commands,bus) }
         let downloads = fork { background(home,jobs,replies) }
         defer std.tasks.Task.join_ok(move downloads)
         defer std.tasks.Task.join_ok(move midi_task)
         defer std.tasks.Task.join_ok(move player)
         defer jobs.close()
         defer commands.close()
-        if rune { rune_engine(mut s,commands,bus,jobs,replies)? }
-        else { pump(mut s,commands,bus,jobs,replies,gestures)? }
+        pump(mut s,commands,bus,jobs,replies,gestures)?
     }
+}
+
+priv fn dispatch_ui(mut s: Desktop, mut v: View, kind: i32, values: [f64], text: str, time: u64)
+    needs { Window, UserFiles, std.sys.Fs } fails { Error, std.sys.IoError } {
+    if kind == 8 { s.open_file(text)? }
+    else { s.handle(mut v,kind,values,text,time)? }
 }

@@ -30,8 +30,8 @@ pub extern service ViewAPI {
     @c_symbol("NSDeviceRGBColorSpace") fn rgb() -> std.ffi.Ptr<u64>
     @c_symbol("objc_msgSend") fn message() -> std.ffi.CFn<fn(u64,u64) -> u64>
     @c_symbol("fm1_view_version") fn version() -> std.ffi.CFn<fn(u64,u64) -> u32>
-    @c_symbol("fm1_view_make") fn make() -> std.ffi.CFn<fn(u64,u64,u64,ViewSize) -> u64>
-    @c_symbol("fm1_view_draw") fn draw() -> std.ffi.CFn<fn(u64,u64,ViewRect) -> ()>
+    @c_symbol("fm1_view_make") fn make() -> std.ffi.CFn<fn(u64,u64,u64,move ViewSize) -> u64>
+    @c_symbol("fm1_view_draw") fn draw() -> std.ffi.CFn<fn(u64,u64,move ViewRect) -> ()>
     @c_symbol("fm1_view_moved") fn moved() -> std.ffi.CFn<fn(u64,u64) -> ()>
     @c_symbol("fm1_view_tick") fn tick() -> std.ffi.CFn<fn(u64,u64,u64) -> ()>
     @c_symbol("fm1_view_pick") fn pick() -> std.ffi.CFn<fn(u64,u64,u64) -> ()>

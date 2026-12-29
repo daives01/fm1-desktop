@@ -6,21 +6,6 @@ pub fn home_dir() -> str needs { std.sys.Env } {
     std.sys.Env.var("FM1_HOME") ?? std.path.join(user_home(), "Library/Application Support/FM-1 Desktop")
 }
 
-pub fn stem(path: str) -> str {
-    let p = std.path.OsPath.from_str(path)
-    let .Some(name) = p.file_stem() else { return "" }
-    std.text.from_utf8_lossy(name)
-}
-
-pub fn title(path: str) -> str {
-    let name = stem(path)
-    if name.len() <= 13 || name.byte(name.len()-13) != '-' { return name }
-    for i in name.len()-12..name.len() {
-        if !std.text.is_ascii_hexdigit(name.byte(i)) { return name }
-    }
-    name[0..name.len()-13].clone()
-}
-
 pub fn state_path(home: str, path: str, bytes: [u8]) -> str {
     let id = stem(path)
     let key = if (std.path.parent(path) ?? "") == std.path.join(home, "Hub") && safe_id(id) {
@@ -31,16 +16,7 @@ pub fn state_path(home: str, path: str, bytes: [u8]) -> str {
 
 pub fn import_file(home: str, path: str) -> str needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     let data = read_firmware(path)?
-    validate(data)?
-    let name = stem(path)
-    if name.is_empty() { fail Error { message: "Missing firmware name" } }
-    let end: u64 = 0
-    for _ in 0..70 {
-        if end == name.len() { break }
-        end = std.text.next_grapheme(name, end)
-    }
-    let hash = sha256(data)
-    let leaf = "${name[0..end]}-${hash[0..12]}.fwsc"
+    let leaf = import_key(path,data)?
     let dest = std.path.join(std.path.join(home, "Firmware"), leaf)
     if !std.sys.Fs.exists(dest)? {
         make_parent(dest)?
@@ -67,16 +43,6 @@ pub fn forget(home: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError }
     }
 }
 
-@derive(std.Json)
-pub struct Entry {
-    pub path: str
-    pub name: str
-    pub key: str
-    pub hub: bool = false
-    pub favorite: bool = false
-    pub update: bool = false
-}
-
 pub fn library(home: str, items: [Item], all: Map<str, Installed>, stars: Vec<str>) -> Vec<Entry> needs { std.sys.Fs } {
     let entries: Vec<Entry> = []
     let dir = std.path.join(home, "Firmware")
@@ -95,11 +61,7 @@ pub fn library(home: str, items: [Item], all: Map<str, Installed>, stars: Vec<st
         let update = index < items.len() && items[index].status(all) == "update"
         entries.push(Entry { path: move path, name: move name, key: id.clone(), hub: true, favorite: stars.contains(id), update })
     }
-    entries.sort_by { a, b =>
-        if a.favorite != b.favorite { if a.favorite { .Less } else { .Greater } }
-        else if a.hub != b.hub { if a.hub { .Greater } else { .Less } }
-        else { std.Ord.cmp(a.key, b.key) }
-    }
+    sort_library(mut entries)
     entries
 }
 
@@ -126,5 +88,64 @@ test "library imports are content-addressed, favorites sort first and deletion p
         remove_entry("home", entries[0])?
         assert std.sys.Fs.exists(state)? && favorites("home").is_empty()
         assert state_path("home", "home/Hub/amb.fwsc", CHECKER) == "home/State/hub-amb"
+    }
+}
+
+pub fn read_prefs(home: str) -> Prefs needs { std.sys.Fs, std.sys.Env } {
+    let data = std.sys.Fs.read_text(std.path.join(home, "Interface.json")) ?? "{}"
+    let c = std.json.Cursor.new(data)
+    Prefs {
+        finish: c.str_or("finish", "Orange") ?? "Orange"
+        reduceMotion: c.bool_or("reduceMotion", false) ?? false
+        library: c.bool_or("library", true) ?? true
+        mirror: c.bool_or("mirror", true) ?? true
+        lastFirmware: c.str_or("lastFirmware", "") ?? ""
+        starterOffered: c.bool_or("starterOffered", false) ?? false
+        recordFolder: c.str_or("recordFolder", std.path.join(user_home(), "Downloads")) ?? std.path.join(user_home(), "Downloads")
+        recordFloat: c.bool_or("recordFloat", false) ?? false
+        recordWaitForSound: c.bool_or("recordWaitForSound", true) ?? true
+    }
+}
+
+pub fn Desktop.reload(mut s: Desktop) needs { std.sys.Fs } {
+    s.installed = installed(s.home)
+    s.stars = favorites(s.home)
+    s.entries = library(s.home, s.items, s.installed, s.stars)
+    s.share_library()
+    s.dirty = true
+}
+
+pub fn Desktop.open_file(mut s: Desktop, path: str) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if s.headless { return }
+    let file = import_file(s.home,path)?
+    s.browse(false)
+    s.reload()
+    s.select_key(std.path.file_name(file) ?? "")
+}
+
+pub layer LocalFiles: UserFiles needs { std.sys.Fs, std.sys.Clock } {
+    fn favorite(mut s: Desktop, key: str) fails { std.sys.IoError } {
+        s.mark_favorite(key)
+        if !s.headless { save_stars(s.home,s.stars)?; s.reload() }
+    }
+
+    fn remove(mut s: Desktop, index: u64) fails { Error, std.sys.IoError } {
+        if s.headless { let key = s.entries[index].key.clone(); s.entries.retain { e => e.key != key } }
+        else { remove_entry(s.home,s.entries[index])?; s.reload() }
+    }
+
+    fn recording_path(s: Desktop, name: str) -> str fails { std.sys.IoError } {
+        let time = std.sys.Clock.wall()
+        let stamp = std.time.format_civil(std.time.local(time) ?? std.time.utc(time), "%Y-%m-%d %H%M%S")
+        let prefix = std.path.join(s.prefs.recordFolder, "$name $stamp")
+        let path = "$prefix.wav"
+        let n: u64 = 1
+        if !s.headless {
+            while std.sys.Fs.exists(path)? {
+                n += 1
+                path = "$prefix ($n).wav"
+            }
+        }
+        path
     }
 }

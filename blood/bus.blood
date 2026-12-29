@@ -1,16 +1,5 @@
 namespace fm1
 
-pub enum Command {
-    Load { path: str }
-    Stop
-    Panic
-    Input { event: Input }
-    Record { path: str, format: Format, wait: bool }
-    Finish
-    Library { names: str, current: i32 }
-    Trace { enabled: bool }
-}
-
 pub struct Updates {
     pub mirror: Mirror = Mirror {}
     pub panic: bool = false
