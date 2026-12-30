@@ -1,6 +1,6 @@
 Package {
     name: "fm1"
-    version: "0.1.1"
+    version: "0.1.2"
     ffi: Ffi {
         symbols: ["fm1_*"]
         common: Link { ld_flags: ["--allow-undefined"] }

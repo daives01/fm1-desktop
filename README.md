@@ -96,7 +96,7 @@ For physical checks, `FM1_CHECK_AUDIO=1` opts the acceptance script into audio p
 For a release, update the version in `blood/package.blood` and `blood/background.blood` together and add the matching heading to `CHANGELOG.md`. The component version follows the package version. Bump it when changing the host-visible buses, channels or view because hosts cache them.
 
 ```sh
-scripts/release.sh 0.1.1
+scripts/release.sh 0.1.2
 ```
 
 This builds a local DMG and `SHA256SUMS`. Set `SIGN_ID` to a Developer ID Application identity for hardened runtime signing and `NOTARY_PROFILE` to a stored notarytool profile for notarization. Only the app uses the JIT entitlement. `--publish` creates a draft GitHub release and accepts repeatable `--asset FILE` arguments. See [SLOOP Desktop](docs/COMPATIBILITY.md#sloop-desktop) for the optional hardware firmware build.
