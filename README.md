@@ -8,7 +8,7 @@ The app, instrument UI, firmware emulator and stereo Audio Unit are written in [
 
 ## Browser player
 
-[Open the player](https://fm1.daniel-ives.com) in a browser with WebAssembly JSPI, such as a current version of Chrome or Edge. Choose **Import** to play a local `.fwsc`, or browse **Firmware Hub** and download a cartridge. Files and favorites stay in the tab. Closing it clears the session. The browser player has no persistent flash saves, Web MIDI, hardware mirror or Audio Unit.
+[Open the player](https://fm1.daniel-ives.com) in a browser with WebAssembly JSPI, such as a current version of Chrome or Edge. It starts with SLOOP from the Firmware Hub, and sound begins with your first click, tap or key press. Choose **Import** to play a local `.fwsc`, or browse **Firmware Hub** and download a cartridge. Files and favorites stay in the tab. Closing it clears the session. The browser player has no persistent flash saves, Web MIDI, hardware mirror or Audio Unit.
 
 Use the keys, drag the encoders or tap the screen to enlarge it. On a phone, rotate to landscape for a wider instrument and use the sidebar button to open the library. **Record** downloads a stereo WAV when stopped. The browser finishes a take at about 128 MiB. The browser translates firmware to WebAssembly as it runs. Playback can still fall behind on a slow computer or phone, especially with demanding firmware.
 

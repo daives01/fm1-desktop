@@ -1,6 +1,7 @@
 namespace fm1
 
 pub fn Desktop.download_error(mut s: Desktop, error: str) {
+    if s.busy == ":starter" && s.selected.is_empty() { s.browse(true) }
     s.error = error.clone()
     s.busy = ""
     s.request = ""
@@ -9,10 +10,11 @@ pub fn Desktop.download_error(mut s: Desktop, error: str) {
 
 pub fn Desktop.begin_download(mut s: Desktop) -> str needs { Browser } fails { Error } {
     let id = std.mem.take(mut s.request)
-    if id == ":refresh" {
+    if id == ":refresh" || (id == ":starter" && s.items.is_empty()) {
         Browser.fetch("$HUB/catalog.json",CATALOG_LIMIT.to_u32())
-        return id
+        return ":refresh"
     }
+    if id == ":starter" { id = "sloop" }
     if id == ":update" {
         for item in s.items {
             if item.status(s.installed) == "update" {
@@ -48,7 +50,7 @@ pub fn Desktop.accept_download(mut s: Desktop, id: str, length: u64) needs { Bro
             let i = find_item(s.items,entry.key) ?? s.items.len()
             entry.update = i < s.items.len() && s.items[i].status(s.installed) == "update"
         }
-        s.busy = ""
+        if s.busy == ":starter" { s.request = ":starter" } else { s.busy = "" }
         return
     }
     let item = s.items[find_item(s.items,id)?]
@@ -62,7 +64,12 @@ pub fn Desktop.accept_download(mut s: Desktop, id: str, length: u64) needs { Bro
     })
     sort_library(mut s.entries)
     if s.busy == ":update" { s.request = ":update"; return }
+    let starter = s.busy == ":starter"
     s.busy = ""
+    if starter {
+        if s.selected.is_empty() { s.select_key(id) }
+        return
+    }
     s.browse(false)
     s.select_key(id)
 }

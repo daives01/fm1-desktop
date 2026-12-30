@@ -145,6 +145,7 @@ priv fn player() needs { Browser, Window, UserFiles } fails { Error, std.sys.IoE
                 if initial {
                     s.prefs.reduceMotion = (flags & 1) != 0
                     initial = false
+                    s.enqueue(":starter")
                 }
                 let compact = drawer_size(values[0],values[1])
                 if compact != drawer {

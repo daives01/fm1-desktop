@@ -1,5 +1,5 @@
 export function playerHost(view, event, files) {
-  let context, worker, nextTime, frame, response
+  let context, worker, nextTime, silentUntil, frame, response
   const chunks = []
 
   function stop() {
@@ -19,6 +19,10 @@ export function playerHost(view, event, files) {
   }
 
   function audio(samples) {
+    if (context.state === "suspended") {
+      silentUntil = Math.max(performance.now(),silentUntil) + samples.length/88.2
+      return
+    }
     const buffer = context.createBuffer(2, samples.length/2, 44100)
     for (let c=0; c<2; c++) {
       const channel = buffer.getChannelData(c)
@@ -38,11 +42,12 @@ export function playerHost(view, event, files) {
 
   function requestFrame(current) {
     if (worker !== current) return
-    const delay = (nextTime - context.currentTime - 0.08) * 1000
+    const delay = context.state === "suspended" ? silentUntil - performance.now()
+      : (nextTime - context.currentTime - 0.08) * 1000
     if (delay <= 0) current.postMessage("next")
-    else if (context.state === "suspended" || context.state === "interrupted") {
+    else if (context.state === "interrupted") {
       context.onstatechange = () => {
-        if (worker === current && context.state === "running") {
+        if (worker === current && context.state !== "interrupted") {
           context.onstatechange = null
           requestFrame(current)
         }
@@ -95,6 +100,7 @@ export function playerHost(view, event, files) {
         context = new AudioContext()
         resume()
         nextTime = 0
+        silentUntil = 0
         const current = worker = new Worker("./worker.mjs", {type:"module"})
         current.onerror = e => { if (worker === current) fail(e.message || "Emulator failed") }
         current.onmessage = ({data}) => {

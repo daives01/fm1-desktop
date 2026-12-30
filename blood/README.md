@@ -103,7 +103,7 @@ scripts/web-build.sh
 scripts/test-web.sh --compare
 ```
 
-The Node test runs SLOOP through the worker module and exercises the compiled UI. The Chromium test routes a private HTTPS origin to `dist/web`, serves a local Hub fixture and substitutes a silent Web Audio sink. It checks imports, search, recording, Hub checksums, touch input, resizing, menus and the 2D fallback. It writes screenshots to `target/ui-check/`. Omit `--compare` to run without the Mac app or hardware GPU, as in CI.
+The Node test runs SLOOP through the worker module and exercises the compiled UI. The Chromium test routes a private HTTPS origin to `dist/web`, serves a local Hub fixture and substitutes a silent Web Audio sink. It checks the SLOOP starter with audio blocked, a failed Hub download, imports, search, recording, Hub checksums, touch input, resizing, menus and the 2D fallback. It writes screenshots to `target/ui-check/`. Omit `--compare` to run without the Mac app or hardware GPU, as in CI.
 
 With `--compare`, the suite also runs the packaged executable headlessly and compares Metal and WebGPU scenes at 2× scale. It checks the empty player, SLOOP, the finish menu, all six finishes and the enlarged display at 1280 × 800 points. It also checks SLOOP at the smallest Mac window size of 900 × 600 points. Each control must agree within 0.05 points per dimension. For the library and instrument separately, the mean absolute difference across RGB channels must stay below 2 out of 255. Fewer than 2% of pixels may differ by more than 20 on average across their channels.
 

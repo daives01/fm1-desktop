@@ -77,6 +77,7 @@ function connect() {
     if (pointer === undefined || pointer === e.pointerId) point(4,e)
   }
   main.onpointerup = e => {
+    player.resume()
     if (e.pointerType === "touch") return point(23,e,e.pointerId)
     if (pointer !== e.pointerId) return
     pointer = undefined
@@ -114,6 +115,7 @@ function connect() {
     if (!e.repeat) held.set(e.code,text)
     event(6,+command,+e.repeat,0,text)
   }
+  window.addEventListener("click",player.resume)
   window.addEventListener("keydown",key)
   window.addEventListener("keyup",key)
   window.addEventListener("blur",release)

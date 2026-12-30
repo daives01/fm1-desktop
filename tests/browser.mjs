@@ -99,15 +99,16 @@ async function check(page, name, scene, keys=[]) {
 
 const browser = await chromium.launch({headless:true,args:["--enable-gpu","--use-angle=metal","--mute-audio"]})
 
-async function open(fallback=false) {
+async function open(fallback=false,offline=false) {
   const page = await browser.newPage({viewport:{width:1280,height:800},deviceScaleFactor:2,hasTouch:fallback})
   page.setDefaultTimeout(30000)
   page.on("pageerror",error => errors.push(error.message))
-  page.on("console",message => { if (message.type()==="error") errors.push(message.text()) })
+  page.on("console",message => { if (message.type()==="error" && !(offline && message.text().includes("503"))) errors.push(message.text()) })
   await page.route("**/*",route => {
     const url = new URL(route.request().url())
     if (url.origin === "https://thefirmwarehub.com") {
       const headers = {"Access-Control-Allow-Origin":"*"}
+      if (offline) return route.fulfill({status:503,headers})
       if (url.pathname === "/catalog.json") return route.fulfill({headers,json:catalog})
       if (url.pathname === "/"+sloop.pkg) return route.fulfill({headers,body:firmware})
     }
@@ -118,8 +119,26 @@ async function open(fallback=false) {
     if (disableGPU) Object.defineProperty(navigator,"gpu",{value:undefined})
     window.blocks = 0
     window.sound = false
+    window.frames_requested = 0
+    let gesture = false
+    for (const type of ["pointerdown","pointerup","keydown"]) window.addEventListener(type,e => {
+      if (e.isTrusted && (type !== "pointerdown" || e.pointerType === "mouse")) gesture = true
+    },true)
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function(data,...rest) {
+      if (data === "next") window.frames_requested++
+      return post.call(this,data,...rest)
+    }
     window.AudioContext = class {
-      get currentTime() { return performance.now()/1000 }
+      state = "suspended"
+      started = 0
+      get currentTime() { return this.state === "running" ? (performance.now()-this.started)/1000 : 0 }
+      async resume() {
+        if (this.state === "running" || !gesture) return
+        this.started = performance.now()
+        this.state = "running"
+        this.onstatechange?.()
+      }
       createBuffer(count,size,rate) {
         const samples = Array.from({length:count},() => new Float32Array(size))
         return {samples,duration:size/rate,getChannelData:i => samples[i]}
@@ -158,7 +177,30 @@ async function tap(page,key) {
   await page.touchscreen.tap(x+width/2,y+height/2)
   await paint(page)
 }
+async function starter(page,press=click) {
+  await page.waitForFunction(() => window.frames_requested >= 200)
+  assert.equal(await page.evaluate(() => window.blocks),0)
+  assert.equal(await control(page,"firmware-0").getAttribute("aria-label"),"SLOOP")
+  await capture(page,"starter")
+  if (press === click) {
+    await control(page,"firmware-0").hover({force:true})
+    await paint(page)
+  }
+  await press(page,"delete-0")
+  await page.waitForFunction(() => window.blocks > 0)
+  await press(page,"yes-0")
+  await control(page,"firmware-0").waitFor({state:"detached"})
+  await page.mouse.move(1,1)
+  let previous, current = await page.screenshot()
+  for (let i=0; i<40 && !previous?.equals(current); i++) {
+    await page.waitForTimeout(100)
+    previous = current
+    current = await page.screenshot()
+  }
+  assert(previous.equals(current),"The ejected cartridge should come to rest")
+}
 async function play(page) {
+  await page.evaluate(() => { window.blocks = 0 })
   const chooser = page.waitForEvent("filechooser")
   await click(page,"import")
   await (await chooser).setFiles(file)
@@ -168,6 +210,7 @@ async function play(page) {
 
 try {
   const page = await open()
+  await starter(page)
   await check(page,"empty","empty")
   await play(page)
   await check(page,"sloop","fixture")
@@ -261,7 +304,16 @@ try {
   await page.locator('[data-key="get-0"][aria-label="Play SLOOP"]').waitFor()
   await page.close()
 
+  const offline = await open(false,true)
+  await offline.locator("#feedback").filter({hasText:"HTTP 503"}).waitFor({state:"attached"})
+  await control(offline,"hub-retry").first().waitFor()
+  await capture(offline,"offline")
+  await click(offline,"back")
+  await play(offline)
+  await offline.close()
+
   const flat = await open(true)
+  await starter(flat,tap)
   await play(flat)
   await capture(flat,"2d")
   await flat.setViewportSize({width:390,height:844})
@@ -285,7 +337,7 @@ try {
   await tap(flat,"yes-0")
   await control(flat,"firmware-0").waitFor({state:"detached"})
   assert.deepEqual(errors,[])
-  console.log("Browser import, Hub, firmware, recording, finishes, resizing and 2D fallback passed")
+  console.log("Browser starter, import, Hub, firmware, recording, finishes, resizing and 2D fallback passed")
 } finally {
   await browser.close()
 }

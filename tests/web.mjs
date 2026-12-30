@@ -72,10 +72,12 @@ const {view,event,run} = interfaceHost()
 const files = new Map([["1",packageBytes]])
 const player = playerHost(view,event,files)
 const targets = new Map(), labels = [], take = []
-let pixels, draw, recording, renderer = 2
+let pixels, draw, recording, request, response, renderer = 2
 const ready = Promise.withResolvers()
 const done = run(await readFile("dist/web/interface.wasm"), {
   ...player.imports,
+  fm1_fetch(p,n) { request = view.text(p,n) },
+  fm1_receive(p,n) { view.bytes(p,n).set(response) },
   fm1_wake() {}, fm1_feedback() {}, fm1_picker() {}, fm1_reveal() {}, fm1_edit() {},
   fm1_begin() { targets.clear(); labels.length = 0 },
   fm1_mesh(v,n,i,m) {
@@ -123,7 +125,8 @@ assert.equal(draw.globals[8],2040)
 assert.equal(draw.meshes.length,55)
 assert.equal(target("search").w,236)
 assert.equal(target("import").y,758)
-assert(labels.includes("Insert a cartridge"))
+assert(labels.includes("Getting SLOOP…"))
+assert.equal(request,"https://thefirmwarehub.com/catalog.json")
 await press("record")
 assert(labels.includes("Load a cartridge before recording"))
 await tick([8,1,firmware.length,0,"sloop-2.8.5.fwsc"])
@@ -137,6 +140,21 @@ assert(labels.includes("Truncated FM-1 package"))
 assert(!files.has("3") && !targets.has("firmware-1"))
 assert.equal(current,active)
 assert(!active.terminated)
+response = Buffer.from(JSON.stringify({firmwares:[{
+  id:"sloop",name:"SLOOP",version:"2.8.5",kind:"sampler",devices:["m-vave-fm-1"],pkg:"fw/sloop-2.8.5.fwsc",
+  size:firmware.length,sha256:createHash("sha256").update(firmware).digest("hex"),
+}]}))
+await tick([20,response.length])
+assert.equal(request,"https://thefirmwarehub.com/fw/sloop-2.8.5.fwsc")
+response = firmware
+await tick([20,response.length])
+assert.equal(target("firmware-1").label,"SLOOP")
+assert.equal(current,active,"The starter should not replace an imported cartridge")
+assert(!active.terminated)
+await tick(point(4,"firmware-1"))
+await press("delete-1")
+await press("yes-1")
+assert(!targets.has("firmware-1") && !files.has("hub/sloop"))
 assert.deepEqual(Buffer.from(active.messages.shift()),firmware)
 assert.equal(target("firmware-0").label,"sloop-2.8.5")
 assert.equal(draw.meshes.at(-1),11)
@@ -194,7 +212,7 @@ assert(active.terminated)
 await press("restart")
 assert(!active.terminated)
 active.messages.shift()
-context.state = "suspended"
+context.state = "interrupted"
 for (let i=0; i<6; i++) await sendFrame()
 active.onmessage({data:{screen,leds,audio:new Float32Array(1024)}})
 await tick()

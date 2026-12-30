@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The Mac app and web player now share the same Blood UI, instrument geometry, controls and cartridge library. The packaged app runs as one executable. Both builds use Blood 0.0.26.
+- The browser player starts with SLOOP from the Firmware Hub, as the Mac app does on a first launch.
 - The browser player supports local imports, an in-app Firmware Hub, touch controls, WAV downloads and a 2D fallback. Its library and favorites last for the current tab. Persistent saves and Web MIDI remain unavailable.
 - The browser player translates firmware to WebAssembly and runs it in real time. On an Apple Silicon Mac, SLOOP went from about 0.4× to 3× real time in Chromium.
 - The window's REC light is red, as on the FM-1.
