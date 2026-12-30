@@ -1012,7 +1012,10 @@ priv fn Region.spill(mut a: Region) {
 }
 
 // SAFETY: Indirect jumps enter only compiled slots of aligned PCs inside RAM or
-// the XIP image. A slot holds the function index and block, or 0 or 1.
+// the XIP image. A slot holds the function index and block, or 0 or 1. The
+// trampoline in engine.mjs enters the next region: bit 62 of the result marks a
+// slot in bits 0-27, with the flags in bits 28-31 and the budget in bits 32-61.
+// iOS 27.0 to 27.2 kills the page on tail calls between instances.
 @overflow(wrap)
 priv fn Region.lookup(mut a: Region, index: u32) {
     a.get(PC); a.constant(0-XIP_BASE); a.op(0x6a); a.tee(T0)
@@ -1029,8 +1032,9 @@ priv fn Region.lookup(mut a: Region, index: u32) {
     a.constant(index); a.op(0x46); a.op(0x0d); a.op(0)
     a.get(T1); a.op(0x45); a.op(0x0d); a.op(1)
     a.spill()
-    a.get(0); a.get(BUDGET); a.get(STOP); a.get(FLAGS); a.get(ENTRY); a.get(T1)
-    a.op(0x13); a.op(0); a.op(0)
+    a.get(FLAGS); a.constant(28); a.op(0x74); a.get(T0); a.op(0x72); a.op(0xad)
+    a.get(BUDGET); a.constant(0x40000000); a.op(0x72); a.op(0xad); a.wide(32); a.op(0x86); a.op(0x84)
+    a.op(0x0f)
 }
 
 priv fn Region.section(mut a: Region, id: u32, body: [u8]) {
@@ -1111,7 +1115,7 @@ pub fn Region.compile(mut a: Region, b: Board, start: u32, index: u32, table: [u
     a.module.clear()
     a.module.push_bytes(b"\x00asm\x01\x00\x00\x00")
     a.section(1,b"\x02\x60\x05\x7f\x7f\x7f\x7f\x7f\x01\x7e\x60\x03\x7f\x7f\x7f\x01\x7f")
-    a.section(2,b"\x02\x01e\x01t\x01\x70\x00\x00\x01e\x01m\x02\x00\x00")
+    a.section(2,b"\x01\x01e\x01m\x02\x00\x00")
     a.section(3,b"\x02\x01\x00")
     a.section(7,b"\x01\x01f\x00\x01")
     let code: Vec<u8> = [2]

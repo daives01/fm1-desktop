@@ -148,7 +148,7 @@ function countCrashes() {
 async function boot() {
   if (!WebAssembly.Suspending) throw Error("This player needs WebAssembly JSPI. Try a current Chrome or Edge.")
   const crashes = countCrashes()
-  if (crashes > 1) throw Error("The browser stopped this page twice, probably to free memory. Close other tabs, then reload to try again.")
+  if (crashes > 1) throw Error("The browser stopped this page twice while the player was starting. Reload to try again. On an iPhone or iPad, updating to iOS 27.3 or later may help.")
   const [response, canvas] = await Promise.all([
     fetch("./interface.wasm"), canvasHost(view,(kind,...args) => kind === 1 ? resize() : event(kind,...args),crashes > 0),
   ])

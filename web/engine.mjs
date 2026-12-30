@@ -1,11 +1,24 @@
-// (index, r, budget, stop, flags, block) => table[index](r, budget, stop, flags, block)
+// (index, r, budget, stop, flags, block) => table[index](r, budget, stop, flags, block),
+// repeated while the result names the next region (see Region.lookup).
+const body = [
+  1, 1, 126,
+  3, 64,
+  32, 1, 32, 2, 32, 3, 32, 4, 32, 5, 32, 0, 17, 0, 0, 34, 6,
+  66, 62, 136, 167, 65, 1, 70, 4, 64,
+  32, 6, 167, 34, 0, 65, 28, 118, 33, 4,
+  32, 0, 65, 255, 1, 113, 33, 5,
+  32, 0, 65, 8, 118, 65, 255, 255, 63, 113, 33, 0,
+  32, 6, 66, 32, 136, 167, 65, 255, 255, 255, 255, 3, 113, 33, 2,
+  12, 1, 11, 11,
+  32, 6, 11,
+]
 const trampoline = Uint8Array.from([
   0, 97, 115, 109, 1, 0, 0, 0,
   1, 20, 2, 96, 5, 127, 127, 127, 127, 127, 1, 126, 96, 6, 127, 127, 127, 127, 127, 127, 1, 126,
   2, 9, 1, 1, 101, 1, 116, 1, 112, 0, 0,
   3, 2, 1, 1,
   7, 5, 1, 1, 102, 0, 0,
-  10, 19, 1, 17, 0, 32, 1, 32, 2, 32, 3, 32, 4, 32, 5, 32, 0, 17, 0, 0, 11,
+  10, body.length + 2, 1, body.length, ...body,
 ])
 
 export async function play(wasm, firmware, input, present, translate = true) {

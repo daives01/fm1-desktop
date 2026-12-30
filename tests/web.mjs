@@ -36,11 +36,16 @@ async function session(translate) {
   return digest.digest("hex")
 }
 const { Module } = WebAssembly
-let translated = 0
-WebAssembly.Module = class extends Module { constructor(bytes) { super(bytes); translated++ } }
+let translated = 0, callers = 0
+WebAssembly.Module = class extends Module { constructor(bytes) {
+  super(bytes)
+  translated++
+  if (Module.imports(this).some(({kind}) => kind !== "memory")) callers++
+} }
 const native = await session(true)
 WebAssembly.Module = Module
 assert(translated > 500, "SLOOP should run as translated WebAssembly")
+assert.equal(callers, 1, "Only the trampoline may call other modules: iOS 27.0 to 27.2 crashes on tail calls between them")
 assert.equal(native, await session(false), "Translated and interpreted output should match")
 console.log("WASM verified with SLOOP 2.8.5, translated and interpreted")
 
