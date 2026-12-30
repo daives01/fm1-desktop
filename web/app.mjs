@@ -13,7 +13,9 @@ let nextFile = 1, animation, pointer
 function resize() {
   const width = Math.max(280,main.clientWidth)
   const height = Math.max(320,main.clientHeight)
-  const scale = Math.min(devicePixelRatio,3,8192/Math.max(width,height),Math.sqrt(9000000/(width*height)))
+  const mobile = matchMedia("(pointer: coarse)").matches
+  const [density,pixels] = mobile ? [2,2500000] : [3,9000000]
+  const scale = Math.min(devicePixelRatio,density,8192/Math.max(width,height),Math.sqrt(pixels/(width*height)))
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches
   const touch = matchMedia("(any-pointer: coarse)").matches
   event(1,width,height,scale,"",+reduced | (+touch << 1))
@@ -125,10 +127,30 @@ function connect() {
   resize()
 }
 
+function settled() { sessionStorage.removeItem("starting") }
+
+function countCrashes() {
+  try {
+    const crashes = Number(sessionStorage.getItem("crashes")) + Number(sessionStorage.getItem("starting"))
+    sessionStorage.setItem("crashes",Math.min(crashes,1))
+    if (crashes > 1) {
+      settled()
+      return crashes
+    }
+    sessionStorage.setItem("starting",1)
+    window.addEventListener("pagehide",settled)
+    document.addEventListener("visibilitychange",() => { if (document.hidden) settled() })
+    setTimeout(settled,60000)
+    return crashes
+  } catch { return 0 }
+}
+
 async function boot() {
   if (!WebAssembly.Suspending) throw Error("This player needs WebAssembly JSPI. Try a current Chrome or Edge.")
+  const crashes = countCrashes()
+  if (crashes > 1) throw Error("The browser stopped this page twice, probably to free memory. Close other tabs, then reload to try again.")
   const [response, canvas] = await Promise.all([
-    fetch("./interface.wasm"), canvasHost(view,(kind,...args) => kind === 1 ? resize() : event(kind,...args)),
+    fetch("./interface.wasm"), canvasHost(view,(kind,...args) => kind === 1 ? resize() : event(kind,...args),crashes > 0),
   ])
   if (!response.ok) throw Error("Could not load the FM-1 interface.")
   connect()

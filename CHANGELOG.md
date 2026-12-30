@@ -6,6 +6,7 @@
 - The browser player starts with SLOOP from the Firmware Hub, as the Mac app does on a first launch.
 - The browser player supports local imports, an in-app Firmware Hub, touch controls, WAV downloads and a 2D fallback. Its library and favorites last for the current tab. Persistent saves and Web MIDI remain unavailable.
 - The browser player translates firmware to WebAssembly and runs it in real time. On an Apple Silicon Mac, SLOOP went from about 0.4× to 3× real time in Chromium.
+- The browser player uses much less graphics memory on phones and tablets, where Safari could reload the page in a loop. If the browser still stops the page while it starts, the player comes back with the 2D instrument, then stops with a message after a second time.
 - The window's REC light is red, as on the FM-1.
 - **SLOOP Desktop d5** (`sloop-desktop-2.8.5-d5.fwsc`) keeps a take through power-off once the transport has been stopped about 1 s with nothing sounding. SLOOP's autosave waited 2.5 s after the last touch and saved at most every 20 s, so switching off soon after STOP lost the take; d5 waits 1 s and saves at most every 5 s. Mirroring is unchanged from d4.
 

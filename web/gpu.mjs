@@ -39,7 +39,7 @@ export async function openGPU(canvas, fallback) {
   context.configure({device, format})
   device.lost.then(info => fallback(info.message))
   device.addEventListener("uncapturederror", event => fallback(event.error.message))
-  const { RENDER_ATTACHMENT, TEXTURE_BINDING, COPY_DST } = GPUTextureUsage
+  const { RENDER_ATTACHMENT, TEXTURE_BINDING, COPY_DST, TRANSIENT_ATTACHMENT = 0 } = GPUTextureUsage
   const buffer = (size, usage) => device.createBuffer({ size, usage: usage | GPUBufferUsage.COPY_DST })
   const texture = (width, height, format, usage, sampleCount = 1) =>
     device.createTexture({ size: [width,height], format, usage: RENDER_ATTACHMENT | usage, sampleCount })
@@ -74,8 +74,8 @@ export async function openGPU(canvas, fallback) {
     canvas.width = w
     canvas.height = h
     targets = {
-      depth: texture(w,h,"depth32float",0,4),
-      msaa: texture(w,h,"rgba16float",0,4),
+      depth: texture(w,h,"depth32float",TRANSIENT_ATTACHMENT,4),
+      msaa: texture(w,h,"rgba16float",TRANSIENT_ATTACHMENT,4),
       hdr: texture(w,h,"rgba16float",TEXTURE_BINDING),
       face: texture(face.width,h,"rgba8unorm",COPY_DST | TEXTURE_BINDING),
       labels: texture(labels.width,labels.height,"rgba8unorm",COPY_DST | TEXTURE_BINDING),

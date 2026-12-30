@@ -44,7 +44,7 @@ function paragraph(ctx, text, x, y, w, h, size) {
   }
 }
 
-export async function canvasHost(view, event) {
+export async function canvasHost(view, event, flat) {
   const canvas = document.querySelector("#panel")
   const desk = document.querySelector("#desk")
   const controls = document.querySelector("#controls")
@@ -65,7 +65,7 @@ export async function canvasHost(view, event) {
   }
   await Promise.all([
     ...[400,500,600].map(weight => document.fonts.load(`${weight} 14px Inter`)),
-    openGPU(desk, fallback).then(renderer => { gpu = renderer }).catch(fallback),
+    !flat && openGPU(desk, fallback).then(renderer => { gpu = renderer }).catch(fallback),
   ])
 
   return {
