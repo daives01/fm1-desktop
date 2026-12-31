@@ -20,6 +20,8 @@ FM1_HOME="$(mktemp -d)" FM1_NO_AU_INSTALL=1 FM1_NO_UPDATE_CHECK=1 \
 
 This launches a live desktop session that can access audio and MIDI. The headless checks below leave those devices alone.
 
+`scripts/install-app.sh` builds the app and installs it under `~/Applications`. `scripts/install-au.sh` installs just the Audio Unit. The `bridge FIRMWARE.fwsc` command serves a host without opening a window or local audio device.
+
 ## Development
 
 The packaged app and the CLI use the same entry point and renderer. [Blood UI](https://github.com/anomalyco/blood/tree/v0.0.26/pkg/ui) lays out surfaces in [layout.blood](layout.blood). A single [Desktop](desktop.blood) owns the text field, cartridge library, panel and preferences. [Actions](actions.blood) and [controls](controls.blood) handle both platforms. The native app exchanges commands and updates with the audio worker in memory.
@@ -76,6 +78,12 @@ scripts/blood.sh test --release --ubsan --timeout 300
 
 The desktop tests cover all 19 reference control pages, melody pitch, octaves, LEDs, saved patterns, input timing, WAV finalization, flash and library isolation, firmware verification and mirror recovery. The processor tests compare interpreter and translated execution at 3,000 checkpoints and exercise instruction replacement in RAM and flash.
 
+`scripts/accept.sh` runs the same suite, then fetches SLOOP and AMB-1 through the Hub and replays a library switch. Set `FM1_CHECK_AUDIO=1` to include live audio playback.
+
+```sh
+FM1_ACCEPT_DIR="$(mktemp -d)" scripts/accept.sh
+```
+
 The [cartridge suite](../scripts/check-cartridges.py) checks decoded RGB pixels at two timestamps, WAV bytes and the frame, LED, input and exit events against [reference digests](../tests/cartridges.json) from desktop revision `0b9c577`. The five-second script plays panel keys, turns an encoder, presses PLAY and sends a MIDI note. GR!MM and ChoralRoot also get an 18-second script with all 27 panel keys. The test checks the firmware hash before executing it.
 
 ```sh
@@ -94,11 +102,15 @@ scripts/test-blood-au.sh "$app/MacOS/fm1-desktop" "$app/PlugIns/FM-1 Desktop.com
 
 The profiler runs at 48 kHz with four seconds of warm-up and eight seconds of measurements. It simulates a host in software. Live audio output, a physical MIDI controller, the hardware mirror and a DAW require separate testing.
 
+To check the mirror on a device running SLOOP Desktop, quit the app and run `fm1-desktop link-check FIRMWARE.fwsc` to measure the handshake, screen updates and animation rate. Then enable mirroring and play while switching firmware. Record the SLOOP Desktop revision and hardware variant with the results.
+
 ### Browser verification
 
-With Node 24, Homebrew LLVM and LLD installed, run these commands after the native suite.
+With Node 24 and Homebrew installed, run these commands after the native suite. The browser suite adds Playwright under `target/browser-tests` and installs its headless Chromium.
 
 ```sh
+brew install llvm lld
+scripts/blood.sh test --release -k 'generated ' --seeds 64
 scripts/web-build.sh
 scripts/test-web.sh --compare
 ```
@@ -106,6 +118,20 @@ scripts/test-web.sh --compare
 The Node test runs SLOOP through the worker module and exercises the compiled UI. The Chromium test routes a private HTTPS origin to `dist/web`, serves a local Hub fixture and substitutes a silent Web Audio sink. It checks the SLOOP starter with audio blocked, a failed Hub download, imports, search, recording, Hub checksums, touch input, resizing, menus and the 2D fallback. It writes screenshots to `target/ui-check/`. Omit `--compare` to run without the Mac app or hardware GPU, as in CI.
 
 With `--compare`, the suite also runs the packaged executable headlessly and compares Metal and WebGPU scenes at 2× scale. It checks the empty player, SLOOP, the finish menu, all six finishes and the enlarged display at 1280 × 800 points. It also checks SLOOP at the smallest Mac window size of 900 × 600 points. Each control must agree within 0.05 points per dimension. For the library and instrument separately, the mean absolute difference across RGB channels must stay below 2 out of 255. Fewer than 2% of pixels may differ by more than 20 on average across their channels.
+
+Serve `dist/web` over HTTPS or localhost to try the build. Pushes to main run the [deployment workflow](../.github/workflows/web.yml), which publishes it to GitHub Pages.
+
+## Releases
+
+Update the version in [package.blood](package.blood) and [background.blood](background.blood) together and add the matching heading to [CHANGELOG.md](../CHANGELOG.md). The component version follows the package version. Bump it when changing the host-visible buses, channels or view because hosts cache them.
+
+```sh
+scripts/release.sh X.Y.Z
+```
+
+This builds a DMG and `SHA256SUMS` in `dist/release/`. Set `SIGN_ID` to a Developer ID Application identity for hardened runtime signing and `NOTARY_PROFILE` to a stored notarytool profile for notarization. Only the app uses the JIT entitlement. `--publish` creates a draft GitHub release and accepts repeatable `--asset FILE` arguments.
+
+`FM1_BUILD_PROFILE=release` or `debug` makes `scripts/package.sh` write that build to `dist/FM-1 Desktop.app`. The default optimized build goes to `dist/blood/`.
 
 ## Source layout
 
